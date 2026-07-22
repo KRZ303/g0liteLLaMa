@@ -1,0 +1,49 @@
+.DS_Store
+
+# Local/generated dependency build output
+node_modules/
+coverage/
+.tui-test/
+tui-traces/
+.vite/
+public/vendor/
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+
+# Local handoff/context prompt. Useful, but not source.
+handoff.md
+
+# Local model binaries hosted separately, never in repo.
+models/*
+!models/README.md
+*.litertlm
+*.litertlm.partial
+*.litertlm.parts/
+
+# Release/runtime artifacts
+dist/*
+!dist/README.md
+litert-runtimes/*
+!litert-runtimes/README.md
+llama-runtimes/*
+!llama-runtimes/README.md
+runtime-config/backends.json
+/g0litellama
+/g0litellama.exe
+
+# Local agent/editor config
+.claude/
+.worktrees/
+
+# Local runtime scratch
+tmp/
+.cache/
+.venv/
+__pycache__/
+*.log
+/.commandcode
+.headroom/memory.db
+/.headroom
+/.tokensave
+CLAUDE.local.md

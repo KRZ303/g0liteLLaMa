@@ -1,0 +1,42 @@
+package proxyroute
+
+import (
+	"net/url"
+	"strings"
+)
+
+const (
+	RoleMain      = "main"
+	RoleEmbedding = "embedding"
+	RoleReranking = "reranking"
+)
+
+func RoleForPath(path string) string {
+	switch {
+	case path == "/v1/embeddings" || strings.HasPrefix(path, "/v1/embeddings/"):
+		return RoleEmbedding
+	case path == "/v1/rerank" || strings.HasPrefix(path, "/v1/rerank/"):
+		return RoleReranking
+	default:
+		return RoleMain
+	}
+}
+
+func JoinURLPath(a, b *url.URL) (string, string) {
+	if a.RawPath == "" && b.RawPath == "" {
+		return joinPath(a.Path, b.Path), ""
+	}
+	return joinPath(a.Path, b.Path), joinPath(a.EscapedPath(), b.EscapedPath())
+}
+
+func joinPath(a, b string) string {
+	aslash := strings.HasSuffix(a, "/")
+	bslash := strings.HasPrefix(b, "/")
+	switch {
+	case aslash && bslash:
+		return a + b[1:]
+	case !aslash && !bslash:
+		return a + "/" + b
+	}
+	return a + b
+}

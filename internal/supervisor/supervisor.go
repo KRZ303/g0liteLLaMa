@@ -1,0 +1,1526 @@
+package supervisor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"g0litellama/internal/litert"
+	"g0litellama/internal/proxyroute"
+	"g0litellama/internal/runnerbackend"
+)
+
+const DefaultMainRunnerID = "main-litert"
+
+const (
+	runnerStartupTimeout      = 3 * time.Minute
+	runnerStartupPollInterval = 250 * time.Millisecond
+	runnerStopGracePeriod     = time.Second
+	defaultHealthInterval     = 15 * time.Second
+	defaultHealthTimeout      = 2 * time.Second
+	defaultHealthFailures     = 3
+	defaultRestartAttempts    = 3
+	defaultRestartBackoff     = time.Second
+	maxRestartBackoff         = 30 * time.Second
+)
+
+const DefaultLlamaExecutableName = "llama-server"
+
+type Runtime string
+
+const (
+	RuntimeLiteRT   Runtime = "litert"
+	RuntimeLlamaCPP Runtime = "llamacpp"
+)
+
+type Role string
+
+const (
+	RoleMain      Role = "main"
+	RoleEmbedding Role = "embedding"
+	RoleReranking Role = "reranking"
+)
+
+type Backend = runnerbackend.Backend
+
+const (
+	BackendCPU      Backend = runnerbackend.CPU
+	BackendGPU      Backend = runnerbackend.GPU
+	BackendNPU      Backend = runnerbackend.NPU
+	BackendMetal    Backend = runnerbackend.Metal
+	BackendVulkan   Backend = runnerbackend.Vulkan
+	BackendCUDA     Backend = runnerbackend.CUDA
+	BackendCUDA12   Backend = runnerbackend.CUDA12
+	BackendCUDA13   Backend = runnerbackend.CUDA13
+	BackendOpenVINO Backend = runnerbackend.OpenVINO
+	BackendSYCL     Backend = runnerbackend.SYCL
+)
+
+type State string
+
+const (
+	StateCreated     State = "created"
+	StateExternal    State = "external"
+	StateStarting    State = "starting"
+	StateRunning     State = "running"
+	StateStopped     State = "stopped"
+	StateExited      State = "exited"
+	StateUnavailable State = "unavailable"
+)
+
+type HealthStatus string
+
+const (
+	HealthUnknown  HealthStatus = "unknown"
+	HealthHealthy  HealthStatus = "healthy"
+	HealthDegraded HealthStatus = "degraded"
+	HealthFailed   HealthStatus = "failed"
+)
+
+type RestartPolicy string
+
+const (
+	RestartNever     RestartPolicy = "never"
+	RestartOnFailure RestartPolicy = "on-failure"
+)
+
+type RuntimeMode string
+
+const (
+	RuntimeModeRelease RuntimeMode = "release"
+	RuntimeModeDebug   RuntimeMode = "debug"
+)
+
+type Config struct {
+	DefaultLiteRT        LiteRTConfig
+	DisableDefaultLiteRT bool
+	Logs                 LogSink
+	StdoutTee            io.Writer
+	StderrTee            io.Writer
+	ImportModel          bool
+	OnStatusChange       func(Snapshot)
+	Logf                 func(string, ...any)
+	// Context owns background health work. Call Close when no parent context
+	// exists, such as in short-lived embedding callers.
+	Context                context.Context
+	HealthInterval         time.Duration
+	HealthTimeout          time.Duration
+	HealthFailureThreshold int
+	HealthProbe            func(context.Context, string) error
+	Now                    func() time.Time
+	RestartMaxAttempts     int
+	RestartBackoff         time.Duration
+	RestartWait            func(context.Context, time.Duration) error
+}
+
+type LiteRTConfig struct {
+	Launch           bool
+	Executable       string
+	Host             string
+	Port             int
+	Upstream         string
+	ModelFile        string
+	ModelID          string
+	HuggingFaceToken string
+	Verbose          bool
+}
+
+type LiteRTPatch struct {
+	Launch           *bool
+	Executable       string
+	Host             string
+	Port             int
+	Upstream         string
+	ModelPath        string
+	ModelID          string
+	HuggingFaceToken *string
+	ImportModel      *bool
+	Verbose          *bool
+}
+
+type DefaultLiteRTConfig struct {
+	Launch           bool
+	Executable       string
+	Host             string
+	Port             int
+	Upstream         string
+	ModelFile        string
+	ModelID          string
+	HuggingFaceToken string
+	ImportModel      bool
+	Verbose          bool
+}
+
+type RunnerSpec struct {
+	ID               string
+	Runtime          Runtime
+	Role             Role
+	Backend          Backend
+	Device           string
+	Executable       string
+	ModelPath        string
+	ModelID          string
+	Host             string
+	Port             int
+	Launch           bool
+	Upstream         string
+	Command          []string
+	CommandLine      string
+	HuggingFaceToken string
+	Verbose          bool
+	RestartPolicy    RestartPolicy
+}
+
+type RunnerPatch struct {
+	Runtime          Runtime
+	Role             Role
+	Backend          Backend
+	Device           *string
+	Executable       string
+	ModelPath        string
+	ModelID          string
+	Host             string
+	Port             *int
+	Launch           *bool
+	Upstream         string
+	Command          []string
+	CommandLine      *string
+	HuggingFaceToken *string
+	Verbose          *bool
+	RestartPolicy    RestartPolicy
+}
+
+type RunnerSnapshot struct {
+	ID              string            `json:"id"`
+	Runtime         Runtime           `json:"runtime"`
+	Role            Role              `json:"role"`
+	Backend         Backend           `json:"backend"`
+	Device          string            `json:"device,omitempty"`
+	Executable      string            `json:"executable,omitempty"`
+	Version         string            `json:"version,omitempty"`
+	ModelPath       string            `json:"modelPath,omitempty"`
+	ModelID         string            `json:"modelId,omitempty"`
+	Host            string            `json:"host,omitempty"`
+	Port            int               `json:"port,omitempty"`
+	Launch          bool              `json:"launch"`
+	Verbose         bool              `json:"verbose"`
+	State           State             `json:"state"`
+	PID             int               `json:"pid,omitempty"`
+	Upstream        string            `json:"upstream,omitempty"`
+	Command         []string          `json:"command,omitempty"`
+	Capabilities    map[string]string `json:"capabilities,omitempty"`
+	LastError       string            `json:"lastError,omitempty"`
+	LogSequence     uint64            `json:"logSequence,omitempty"`
+	Detail          string            `json:"detail,omitempty"`
+	Health          HealthStatus      `json:"health"`
+	LastHealthCheck time.Time         `json:"lastHealthCheck,omitempty"`
+	HealthFailures  int               `json:"healthFailures,omitempty"`
+	RestartPolicy   RestartPolicy     `json:"restartPolicy"`
+	RestartAttempts int               `json:"restartAttempts,omitempty"`
+}
+
+type Snapshot struct {
+	Runners []RunnerSnapshot `json:"runners"`
+	Routes  map[Role]string  `json:"routes"`
+}
+
+type RuntimeStatus struct {
+	State       string `json:"state"`
+	Executable  string `json:"executable,omitempty"`
+	Version     string `json:"version,omitempty"`
+	ModelID     string `json:"modelId,omitempty"`
+	ModelFile   string `json:"modelFile,omitempty"`
+	Upstream    string `json:"upstream,omitempty"`
+	Mode        string `json:"mode,omitempty"`
+	LogSequence uint64 `json:"logSequence,omitempty"`
+	Detail      string `json:"detail,omitempty"`
+}
+
+type LogSink interface {
+	Writer(source string, stream string, tee io.Writer) io.Writer
+	LatestSeq() uint64
+}
+
+type Supervisor struct {
+	opMu sync.Mutex
+	mu   sync.RWMutex
+
+	runners            map[string]*runnerRecord
+	routes             map[Role]string
+	selectedRoutes     map[Role]string
+	logs               LogSink
+	stdoutTee          io.Writer
+	stderrTee          io.Writer
+	defaultLiteRT      LiteRTConfig
+	importModel        bool
+	onStatusChange     func(Snapshot)
+	logf               func(string, ...any)
+	healthContext      context.Context
+	healthCancel       context.CancelFunc
+	healthInterval     time.Duration
+	healthTimeout      time.Duration
+	healthFailures     int
+	healthProbe        func(context.Context, string) error
+	now                func() time.Time
+	restartMaxAttempts int
+	restartBackoff     time.Duration
+	restartWait        func(context.Context, time.Duration) error
+	nextID             int
+}
+
+type runnerRecord struct {
+	snapshot          RunnerSnapshot
+	launch            bool
+	executable        string
+	commandOverride   []string
+	huggingFaceToken  string
+	verbose           bool
+	mode              RuntimeMode
+	cmd               *exec.Cmd
+	done              chan error
+	stopped           bool
+	restarting        bool
+	startSeq          uint64
+	startCancel       context.CancelFunc
+	healthCancel      context.CancelFunc
+	healthUnavailable bool
+	restartPending    bool
+}
+
+type runnerStartConfig struct {
+	snapshot         RunnerSnapshot
+	executable       string
+	commandOverride  []string
+	huggingFaceToken string
+	verbose          bool
+	mode             RuntimeMode
+	importModel      bool
+}
+
+func New(config Config) *Supervisor {
+	healthContext := config.Context
+	if healthContext == nil {
+		healthContext = context.Background()
+	}
+	healthContext, healthCancel := context.WithCancel(healthContext)
+	supervisor := &Supervisor{
+		runners:            map[string]*runnerRecord{},
+		routes:             map[Role]string{},
+		selectedRoutes:     map[Role]string{},
+		logs:               config.Logs,
+		stdoutTee:          config.StdoutTee,
+		stderrTee:          config.StderrTee,
+		defaultLiteRT:      config.DefaultLiteRT,
+		importModel:        config.ImportModel,
+		onStatusChange:     config.OnStatusChange,
+		logf:               config.Logf,
+		healthContext:      healthContext,
+		healthCancel:       healthCancel,
+		healthInterval:     configuredDuration(config.HealthInterval, defaultHealthInterval),
+		healthTimeout:      configuredDuration(config.HealthTimeout, defaultHealthTimeout),
+		healthFailures:     configuredCount(config.HealthFailureThreshold, defaultHealthFailures),
+		healthProbe:        config.HealthProbe,
+		now:                config.Now,
+		restartMaxAttempts: configuredCount(config.RestartMaxAttempts, defaultRestartAttempts),
+		restartBackoff:     configuredDuration(config.RestartBackoff, defaultRestartBackoff),
+		restartWait:        config.RestartWait,
+	}
+	if supervisor.healthProbe == nil {
+		supervisor.healthProbe = supervisor.probeRunnerHealth
+	}
+	if supervisor.now == nil {
+		supervisor.now = time.Now
+	}
+	if supervisor.restartWait == nil {
+		supervisor.restartWait = waitForRestart
+	}
+	if !config.DisableDefaultLiteRT {
+		supervisor.addDefaultLiteRTRunner(config.DefaultLiteRT)
+	}
+	return supervisor
+}
+
+func (s *Supervisor) addDefaultLiteRTRunner(config LiteRTConfig) {
+	host := config.Host
+	if host == "" {
+		host = litert.DefaultRuntimeHost
+	}
+	port := config.Port
+	if port == 0 {
+		port = litert.DefaultRuntimePort
+	}
+	modelID := config.ModelID
+	if modelID == "" {
+		modelID = litert.DefaultModelID
+	}
+
+	state := StateCreated
+	detail := "LiteRT-LM runtime has not been started yet."
+	if !config.Launch {
+		state = StateExternal
+		detail = "g0liteLLaMa is proxying an externally managed LiteRT-LM server."
+	}
+
+	upstream := configuredUpstream(config.Launch, config.Upstream, host, port)
+	record := &runnerRecord{
+		snapshot: RunnerSnapshot{
+			ID:            DefaultMainRunnerID,
+			Runtime:       RuntimeLiteRT,
+			Role:          RoleMain,
+			Backend:       BackendCPU,
+			Executable:    config.Executable,
+			ModelPath:     config.ModelFile,
+			ModelID:       modelID,
+			Host:          host,
+			Port:          port,
+			Launch:        config.Launch,
+			Verbose:       config.Verbose,
+			State:         state,
+			Upstream:      upstream,
+			Detail:        detail,
+			Health:        HealthUnknown,
+			RestartPolicy: RestartNever,
+		},
+		launch:           config.Launch,
+		executable:       config.Executable,
+		huggingFaceToken: strings.TrimSpace(config.HuggingFaceToken),
+		verbose:          config.Verbose,
+		mode:             initialRuntimeMode(config.Verbose),
+	}
+	record.snapshot.Command = runnerCommandPreview(record)
+	s.runners[DefaultMainRunnerID] = record
+	s.applyRouteForRecordLocked(record)
+	s.startHealthMonitor(record)
+}
+
+func (s *Supervisor) CreateRunner(spec RunnerSpec) (string, error) {
+	s.mu.Lock()
+	normalized, err := normalizeRunnerSpec(spec, s.nextRunnerIDLocked(spec))
+	if err != nil {
+		s.mu.Unlock()
+		return "", err
+	}
+	normalized = s.withLiteRTDefaults(normalized)
+	if _, exists := s.runners[normalized.ID]; exists {
+		s.mu.Unlock()
+		return "", fmt.Errorf("runner %q already exists", normalized.ID)
+	}
+	if normalized.Launch {
+		if existingID, ok := s.managedEndpointOwnerLocked(normalized.ID, normalized.Host, normalized.Port); ok {
+			s.mu.Unlock()
+			return "", managedEndpointConflictError(endpointLabel(normalized.Host, normalized.Port), existingID)
+		}
+	}
+
+	record := &runnerRecord{
+		snapshot: RunnerSnapshot{
+			ID:            normalized.ID,
+			Runtime:       normalized.Runtime,
+			Role:          normalized.Role,
+			Backend:       normalized.Backend,
+			Device:        normalized.Device,
+			Executable:    normalized.Executable,
+			ModelPath:     normalized.ModelPath,
+			ModelID:       normalized.ModelID,
+			Host:          normalized.Host,
+			Port:          normalized.Port,
+			Launch:        normalized.Launch,
+			Verbose:       normalized.Verbose,
+			State:         initialState(normalized.Launch),
+			Upstream:      configuredUpstream(normalized.Launch, normalized.Upstream, normalized.Host, normalized.Port),
+			Detail:        initialDetail(normalized.Launch),
+			Health:        HealthUnknown,
+			RestartPolicy: normalized.RestartPolicy,
+		},
+		launch:           normalized.Launch,
+		executable:       normalized.Executable,
+		commandOverride:  append([]string(nil), normalized.Command...),
+		huggingFaceToken: strings.TrimSpace(normalized.HuggingFaceToken),
+		verbose:          normalized.Verbose,
+		mode:             initialRuntimeMode(normalized.Verbose),
+	}
+	record.snapshot.Command = runnerCommandPreview(record)
+
+	s.runners[record.snapshot.ID] = record
+	if !record.launch {
+		s.replaceRouteForRecordLocked(record)
+	} else {
+		s.applyRouteForRecordLocked(record)
+	}
+	s.mu.Unlock()
+	s.publishStatusChange()
+	s.startHealthMonitor(record)
+	return record.snapshot.ID, nil
+}
+
+func (s *Supervisor) Runner(id string) (RunnerSnapshot, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	record, ok := s.runners[id]
+	if !ok {
+		return RunnerSnapshot{}, false
+	}
+
+	return cloneRunnerSnapshot(record.snapshot), true
+}
+
+func (s *Supervisor) UpdateRunner(id string, patch RunnerPatch) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	s.mu.Lock()
+	record := s.runners[id]
+	if record == nil {
+		s.mu.Unlock()
+		return fmt.Errorf("runner %q not found", id)
+	}
+	if record.restarting {
+		s.mu.Unlock()
+		return fmt.Errorf("runner %q is restarting", id)
+	}
+	if record.cmd != nil || record.snapshot.State == StateRunning || record.snapshot.State == StateStarting {
+		s.mu.Unlock()
+		return fmt.Errorf("runner %q cannot be updated while %s", id, record.snapshot.State)
+	}
+	spec := recordSpec(record)
+	applyRunnerPatch(&spec, patch)
+	normalized, err := normalizeRunnerSpec(spec, spec.ID)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	normalized = s.withLiteRTDefaults(normalized)
+	if normalized.Launch {
+		if existingID, ok := s.managedEndpointOwnerLocked(normalized.ID, normalized.Host, normalized.Port); ok {
+			s.mu.Unlock()
+			return managedEndpointConflictError(endpointLabel(normalized.Host, normalized.Port), existingID)
+		}
+	}
+	stopHealth := record.healthCancel
+	record.healthCancel = nil
+
+	oldRole := record.snapshot.Role
+	record.launch = normalized.Launch
+	record.executable = normalized.Executable
+	record.commandOverride = append([]string(nil), normalized.Command...)
+	if patch.HuggingFaceToken != nil {
+		record.huggingFaceToken = strings.TrimSpace(*patch.HuggingFaceToken)
+	}
+	if patch.Verbose != nil {
+		record.verbose = *patch.Verbose
+	}
+	record.mode = initialRuntimeMode(record.verbose)
+	record.snapshot.Runtime = normalized.Runtime
+	record.snapshot.Role = normalized.Role
+	record.snapshot.Backend = normalized.Backend
+	record.snapshot.Executable = normalized.Executable
+	record.snapshot.ModelPath = normalized.ModelPath
+	record.snapshot.ModelID = normalized.ModelID
+	record.snapshot.Host = normalized.Host
+	record.snapshot.Port = normalized.Port
+	record.snapshot.Launch = normalized.Launch
+	record.snapshot.Verbose = record.verbose
+	record.snapshot.RestartPolicy = normalized.RestartPolicy
+	record.snapshot.PID = 0
+	record.snapshot.Upstream = configuredUpstream(
+		normalized.Launch,
+		normalized.Upstream,
+		normalized.Host,
+		normalized.Port,
+	)
+	record.snapshot.State = initialState(normalized.Launch)
+	record.snapshot.Detail = initialDetail(normalized.Launch)
+	record.snapshot.LastError = ""
+	record.snapshot.Command = runnerCommandPreview(record)
+	if oldRole != normalized.Role {
+		s.removeRouteForRoleLocked(oldRole, record.snapshot.ID)
+	}
+	s.applyRouteForRecordLocked(record)
+	s.mu.Unlock()
+	if stopHealth != nil {
+		stopHealth()
+	}
+	s.publishStatusChange()
+	s.startHealthMonitor(record)
+	return nil
+}
+
+func (s *Supervisor) withLiteRTDefaults(spec RunnerSpec) RunnerSpec {
+	if !spec.Launch || spec.Runtime != RuntimeLiteRT {
+		return spec
+	}
+	if strings.TrimSpace(spec.Executable) == "" {
+		spec.Executable = s.defaultLiteRT.Executable
+	}
+	if strings.TrimSpace(spec.ModelPath) == "" {
+		spec.ModelPath = s.defaultLiteRT.ModelFile
+	}
+	return spec
+}
+
+func (s *Supervisor) RouteRunner(role Role, id string) (RunnerSnapshot, error) {
+	if !isRole(role) {
+		return RunnerSnapshot{}, fmt.Errorf("invalid runner role %q", role)
+	}
+
+	s.mu.Lock()
+	runner, err := s.routeRecordLocked(role, id)
+	if err != nil {
+		s.mu.Unlock()
+		return RunnerSnapshot{}, err
+	}
+	s.mu.Unlock()
+	s.publishStatusChange()
+	return runner, nil
+}
+
+func (s *Supervisor) Snapshot() Snapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.snapshotLocked()
+}
+
+func (s *Supervisor) LegacyStatus() RuntimeStatus {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	record := s.runners[DefaultMainRunnerID]
+	if record == nil {
+		return RuntimeStatus{
+			State:  string(StateUnavailable),
+			Detail: "default LiteRT runner is not configured",
+		}
+	}
+
+	snapshot := record.snapshot
+	status := RuntimeStatus{
+		State:       string(snapshot.State),
+		Executable:  snapshot.Executable,
+		Version:     snapshot.Version,
+		ModelID:     snapshot.ModelID,
+		ModelFile:   snapshot.ModelPath,
+		Upstream:    snapshot.Upstream,
+		Mode:        string(record.mode),
+		LogSequence: s.latestLogSeq(),
+		Detail:      snapshot.Detail,
+	}
+	return status
+}
+
+func (s *Supervisor) UpstreamForPath(path string) (string, bool) {
+	role := Role(proxyroute.RoleForPath(path))
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	runnerID := s.routes[role]
+	record := s.runners[runnerID]
+	if record == nil {
+		return "", false
+	}
+	if !isRouteable(record.snapshot.State) || record.snapshot.Upstream == "" {
+		return "", false
+	}
+
+	return record.snapshot.Upstream, true
+}
+
+func (s *Supervisor) StartRunner(ctx context.Context, id string) error {
+	s.opMu.Lock()
+	record, err := s.recordForUpdate(id)
+	if err != nil {
+		s.opMu.Unlock()
+		return err
+	}
+	if s.runnerRestarting(record) {
+		s.opMu.Unlock()
+		return fmt.Errorf("runner %q is restarting", id)
+	}
+	startSeq, start, err := s.prepareRecordStartLocked(id, record, false, false)
+	s.opMu.Unlock()
+	if err != nil || !start {
+		return err
+	}
+
+	return s.startRecord(ctx, record, startSeq)
+}
+
+func (s *Supervisor) StopRunner(ctx context.Context, id string) error {
+	s.opMu.Lock()
+	record, err := s.recordForUpdate(id)
+	if err != nil {
+		s.opMu.Unlock()
+		return err
+	}
+	if s.runnerRestarting(record) {
+		s.opMu.Unlock()
+		return fmt.Errorf("runner %q is restarting", id)
+	}
+	if !s.markRecordStopping(record) {
+		err := s.stopRecord(ctx, record)
+		s.opMu.Unlock()
+		if err == nil {
+			s.clearRunnerLogs(id)
+		}
+		return err
+	}
+	s.opMu.Unlock()
+	err = s.stopRecord(ctx, record)
+	if err == nil {
+		s.clearRunnerLogs(id)
+	}
+	return err
+}
+
+func (s *Supervisor) CloseRunner(ctx context.Context, id string) (RunnerSnapshot, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	record, err := s.recordForUpdate(id)
+	if err != nil {
+		return RunnerSnapshot{}, err
+	}
+	if s.runnerRestarting(record) {
+		return RunnerSnapshot{}, fmt.Errorf("runner %q is restarting", id)
+	}
+	closed := s.runnerSnapshot(record)
+	if err := s.stopRecord(ctx, record); err != nil {
+		return RunnerSnapshot{}, err
+	}
+	if closed.State == StateRunning || closed.State == StateStarting {
+		closed.State = StateStopped
+		closed.Detail = "Runner process was stopped and closed."
+		closed.LastError = ""
+	}
+
+	s.mu.Lock()
+	if s.runners[id] == nil {
+		s.mu.Unlock()
+		return RunnerSnapshot{}, errRunnerNotFound(id)
+	}
+	s.removeRecordLocked(id)
+	s.mu.Unlock()
+	s.publishStatusChange()
+	return closed, nil
+}
+
+func (s *Supervisor) RestartRunner(ctx context.Context, id string) error {
+	s.opMu.Lock()
+	record, err := s.recordForUpdate(id)
+	if err != nil {
+		s.opMu.Unlock()
+		return err
+	}
+	if s.runnerStopping(record) {
+		s.opMu.Unlock()
+		return fmt.Errorf("runner %q is stopping", id)
+	}
+	if !s.markRecordRestarting(record) {
+		s.opMu.Unlock()
+		return fmt.Errorf("runner %q is restarting", id)
+	}
+	s.markRecordStopping(record)
+	s.opMu.Unlock()
+	if err := s.stopRecord(ctx, record); err != nil {
+		s.clearRecordRestarting(record)
+		return err
+	}
+	s.clearRunnerLogs(id)
+	s.opMu.Lock()
+	startSeq, start, err := s.prepareRecordStartLocked(id, record, true, false)
+	s.opMu.Unlock()
+	if err != nil || !start {
+		s.clearRecordRestarting(record)
+		return err
+	}
+	defer s.clearRecordRestarting(record)
+
+	return s.startRecord(ctx, record, startSeq)
+}
+
+func (s *Supervisor) StartDefaultLiteRT(
+	ctx context.Context,
+	mode RuntimeMode,
+	patch LiteRTPatch,
+) error {
+	s.opMu.Lock()
+	record, err := s.recordForUpdate(DefaultMainRunnerID)
+	if err != nil {
+		s.opMu.Unlock()
+		return err
+	}
+	if s.runnerStopping(record) {
+		s.opMu.Unlock()
+		return fmt.Errorf("runner %q is stopping", DefaultMainRunnerID)
+	}
+	if s.runnerRestarting(record) {
+		s.opMu.Unlock()
+		return fmt.Errorf("runner %q is restarting", DefaultMainRunnerID)
+	}
+	if s.runnerState(record) == StateStarting {
+		s.opMu.Unlock()
+		return fmt.Errorf("runner %q is starting", DefaultMainRunnerID)
+	}
+	if err := s.applyDefaultLiteRTPatch(record, mode, patch); err != nil {
+		s.opMu.Unlock()
+		return err
+	}
+	startSeq, start, err := s.prepareRecordStartLocked(DefaultMainRunnerID, record, false, true)
+	s.opMu.Unlock()
+	if err != nil || !start {
+		return err
+	}
+
+	return s.startRecord(ctx, record, startSeq)
+}
+
+func (s *Supervisor) RestartDefaultLiteRT(
+	ctx context.Context,
+	mode RuntimeMode,
+	patch LiteRTPatch,
+) error {
+	s.opMu.Lock()
+	record, err := s.recordForUpdate(DefaultMainRunnerID)
+	if err != nil {
+		s.opMu.Unlock()
+		return err
+	}
+	if s.runnerStopping(record) {
+		s.opMu.Unlock()
+		return fmt.Errorf("runner %q is stopping", DefaultMainRunnerID)
+	}
+	if !s.markRecordRestarting(record) {
+		s.opMu.Unlock()
+		return fmt.Errorf("runner %q is restarting", DefaultMainRunnerID)
+	}
+	s.markRecordStopping(record)
+	s.opMu.Unlock()
+	if err := s.stopRecord(ctx, record); err != nil {
+		s.clearRecordRestarting(record)
+		return err
+	}
+	s.opMu.Lock()
+	if err := s.applyDefaultLiteRTPatch(record, mode, patch); err != nil {
+		s.clearRecordRestarting(record)
+		s.opMu.Unlock()
+		return err
+	}
+	startSeq, start, err := s.prepareRecordStartLocked(DefaultMainRunnerID, record, true, true)
+	s.opMu.Unlock()
+	if err != nil || !start {
+		s.clearRecordRestarting(record)
+		return err
+	}
+	defer s.clearRecordRestarting(record)
+
+	return s.startRecord(ctx, record, startSeq)
+}
+
+func (s *Supervisor) DefaultLiteRTConfig() DefaultLiteRTConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	record := s.runners[DefaultMainRunnerID]
+	if record == nil {
+		return DefaultLiteRTConfig{}
+	}
+
+	return DefaultLiteRTConfig{
+		Launch:           record.launch,
+		Executable:       record.executable,
+		Host:             record.snapshot.Host,
+		Port:             record.snapshot.Port,
+		Upstream:         record.snapshot.Upstream,
+		ModelFile:        record.snapshot.ModelPath,
+		ModelID:          record.snapshot.ModelID,
+		HuggingFaceToken: record.huggingFaceToken,
+		ImportModel:      s.importModel,
+		Verbose:          record.verbose,
+	}
+}
+
+func (s *Supervisor) startRecord(ctx context.Context, record *runnerRecord, startSeq uint64) error {
+	startCtx, cancel := context.WithCancel(ctx)
+	if !s.publishStartCancel(record, startSeq, cancel) {
+		cancel()
+		return fmt.Errorf("runner %q start was stopped", s.runnerSnapshot(record).ID)
+	}
+	defer s.clearStartCancel(record, startSeq, cancel)
+
+	config := s.runnerStartConfig(record)
+	switch config.snapshot.Runtime {
+	case RuntimeLiteRT:
+		return s.startLiteRTRunner(startCtx, record, startSeq, config)
+	case RuntimeLlamaCPP:
+		return s.startLlamaRunner(startCtx, record, startSeq, config)
+	default:
+		err := fmt.Errorf("runtime %q cannot be started yet", config.snapshot.Runtime)
+		s.markStartUnavailable(record, startSeq, err)
+		return err
+	}
+}
+
+func (s *Supervisor) startLlamaRunner(
+	ctx context.Context,
+	record *runnerRecord,
+	startSeq uint64,
+	config runnerStartConfig,
+) error {
+	snapshot := config.snapshot
+	command := append([]string(nil), config.commandOverride...)
+	if len(command) == 0 {
+		exe, err := findExecutable(config.executable, DefaultLlamaExecutableName)
+		if err != nil {
+			s.markStartUnavailable(record, startSeq, err)
+			return err
+		}
+		if strings.TrimSpace(snapshot.ModelPath) == "" {
+			err := errors.New("llama.cpp model path is required")
+			s.markStartUnavailable(record, startSeq, err)
+			return err
+		}
+		if stat, err := os.Stat(snapshot.ModelPath); err != nil || stat.IsDir() {
+			if err == nil {
+				err = fmt.Errorf("%s is a directory", snapshot.ModelPath)
+			}
+			err = fmt.Errorf("llama.cpp model file %q is not usable: %w", snapshot.ModelPath, err)
+			s.markStartUnavailable(record, startSeq, err)
+			return err
+		}
+		command = buildLlamaServerCommand(context.Background(), exe, snapshot).Args
+	}
+
+	exe := command[0]
+	version := detectExecutableVersion(exe)
+	if !s.updateStartingRecord(record, startSeq, func(next *RunnerSnapshot) {
+		next.State = StateStarting
+		next.Executable = exe
+		next.Version = version
+		next.Upstream = litert.BuildUpstreamURL(snapshot.Host, snapshot.Port)
+		next.Command = append([]string(nil), command...)
+		next.Detail = "Starting llama.cpp OpenAI-compatible server."
+		next.LastError = ""
+	}) {
+		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+	}
+
+	processCtx := context.WithoutCancel(ctx)
+	cmd, err := commandContext(processCtx, command, snapshot)
+	if err != nil {
+		s.markStartUnavailable(record, startSeq, err)
+		return err
+	}
+	if s.startStopped(record, startSeq) {
+		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+	}
+	cmd.Stdout = s.writer(snapshot.ID, "stdout", s.stdoutTee)
+	cmd.Stderr = s.writer(snapshot.ID, "stderr", s.stderrTee)
+	if err := startManagedProcess(cmd); err != nil {
+		err := fmt.Errorf("start llama-server: %w", err)
+		s.markStartUnavailable(record, startSeq, err)
+		return err
+	}
+
+	done := make(chan error, 1)
+	upstream := litert.BuildUpstreamURL(snapshot.Host, snapshot.Port)
+	if !s.publishStartedProcess(record, startSeq, cmd, done, upstream, "Waiting for llama.cpp OpenAI-compatible server.") {
+		killUnpublishedProcess(cmd)
+		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+	}
+
+	go s.wait(processCtx, snapshot.ID, cmd, done)
+	if err := s.waitForRunnerReady(ctx, upstream, done); err != nil {
+		s.handleStartupFailure(record, startSeq, done, err)
+		return err
+	}
+	if !s.updateStartingRecord(record, startSeq, func(next *RunnerSnapshot) {
+		next.State = StateRunning
+		next.Detail = "llama.cpp server process is serving."
+		next.LastError = ""
+		next.Health = HealthUnknown
+		next.HealthFailures = 0
+	}) {
+		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+	}
+	s.startHealthMonitor(record)
+	return nil
+}
+
+func (s *Supervisor) startLiteRTRunner(
+	ctx context.Context,
+	record *runnerRecord,
+	startSeq uint64,
+	config runnerStartConfig,
+) error {
+	snapshot := config.snapshot
+	modelFile := snapshot.ModelPath
+	if modelFile == "" {
+		modelFile = litert.FindDefaultModelFile()
+	}
+	command := append([]string(nil), config.commandOverride...)
+	if len(command) == 0 {
+		exe, err := findLiteRTExecutable(config.executable)
+		if err != nil {
+			s.markStartUnavailable(record, startSeq, err)
+			return err
+		}
+		command = litert.BuildServeCommandContext(
+			context.Background(),
+			exe,
+			snapshot.Host,
+			snapshot.Port,
+			config.mode == RuntimeModeDebug || config.verbose,
+		).Args
+	}
+	exe := command[0]
+	version := litert.DetectVersion(exe)
+
+	if !s.updateStartingRecord(record, startSeq, func(next *RunnerSnapshot) {
+		next.State = StateStarting
+		next.Executable = exe
+		next.Version = version
+		next.ModelPath = modelFile
+		next.Upstream = litert.BuildUpstreamURL(snapshot.Host, snapshot.Port)
+		next.Command = append([]string(nil), command...)
+		next.Detail = "Starting LiteRT-LM OpenAI-compatible server."
+		next.LastError = ""
+	}) {
+		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+	}
+
+	if config.importModel {
+		err := litert.EnsureModelImportedWithHuggingFaceToken(
+			ctx,
+			exe,
+			modelFile,
+			snapshot.ModelID,
+			config.huggingFaceToken,
+		)
+		if err != nil {
+			if s.startStopped(record, startSeq) {
+				return err
+			}
+			s.markStartUnavailable(record, startSeq, err)
+			return err
+		}
+	}
+	if s.startStopped(record, startSeq) {
+		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+	}
+
+	serveVerbose := config.mode == RuntimeModeDebug || config.verbose
+	processCtx := context.WithoutCancel(ctx)
+	if len(config.commandOverride) == 0 {
+		command = litert.BuildServeCommandContext(
+			processCtx,
+			exe,
+			snapshot.Host,
+			snapshot.Port,
+			serveVerbose,
+		).Args
+	}
+	cmd, err := commandContext(processCtx, command, snapshot)
+	if err != nil {
+		s.markStartUnavailable(record, startSeq, err)
+		return err
+	}
+	if s.startStopped(record, startSeq) {
+		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+	}
+	cmd.Stdout = s.writer(snapshot.ID, "stdout", s.stdoutTee)
+	cmd.Stderr = s.writer(snapshot.ID, "stderr", s.stderrTee)
+	if err := startManagedProcess(cmd); err != nil {
+		err := fmt.Errorf("start litert-lm serve: %w", err)
+		s.markStartUnavailable(record, startSeq, err)
+		return err
+	}
+
+	done := make(chan error, 1)
+	upstream := litert.BuildUpstreamURL(snapshot.Host, snapshot.Port)
+	if !s.publishStartedProcess(record, startSeq, cmd, done, upstream, "Waiting for LiteRT-LM OpenAI-compatible server.") {
+		killUnpublishedProcess(cmd)
+		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+	}
+
+	go s.wait(processCtx, snapshot.ID, cmd, done)
+	if err := s.waitForRunnerReady(ctx, upstream, done); err != nil {
+		s.handleStartupFailure(record, startSeq, done, err)
+		return err
+	}
+	if !s.updateStartingRecord(record, startSeq, func(next *RunnerSnapshot) {
+		next.State = StateRunning
+		next.Detail = "LiteRT-LM server process is serving."
+		next.LastError = ""
+		next.Health = HealthUnknown
+		next.HealthFailures = 0
+	}) {
+		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+	}
+	s.startHealthMonitor(record)
+	return nil
+}
+
+func (s *Supervisor) runnerStartConfig(record *runnerRecord) runnerStartConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return runnerStartConfig{
+		snapshot:         cloneRunnerSnapshot(record.snapshot),
+		executable:       record.executable,
+		commandOverride:  append([]string(nil), record.commandOverride...),
+		huggingFaceToken: record.huggingFaceToken,
+		verbose:          record.verbose,
+		mode:             record.mode,
+		importModel:      s.importModel,
+	}
+}
+
+// recordForUpdate returns a live runnerRecord pointer. Callers must hold opMu
+// before calling it and keep opMu held while mutating lifecycle fields through
+// that pointer; s.mu only protects each individual read/write.
+func (s *Supervisor) recordForUpdate(id string) (*runnerRecord, error) {
+	s.mu.RLock()
+	record := s.runners[id]
+	s.mu.RUnlock()
+	if record == nil {
+		return nil, fmt.Errorf("runner %q not found", id)
+	}
+	return record, nil
+}
+
+func (s *Supervisor) prepareRecordStartLocked(
+	id string,
+	record *runnerRecord,
+	interruptStarting bool,
+	markValidationUnavailable bool,
+) (uint64, bool, error) {
+	if s.runnerStopping(record) {
+		return 0, false, fmt.Errorf("runner %q is stopping", id)
+	}
+	state := s.runnerState(record)
+	if state == StateRunning {
+		return 0, false, nil
+	}
+	if state == StateStarting && !interruptStarting {
+		return 0, false, fmt.Errorf("runner %q is starting", id)
+	}
+	if err := s.validateManagedEndpointStart(id); err != nil {
+		if markValidationUnavailable {
+			s.markUnavailable(record, err)
+		}
+		return 0, false, err
+	}
+	if !record.launch {
+		s.updateRecord(record, func(snapshot *RunnerSnapshot) {
+			snapshot.State = StateExternal
+			snapshot.Upstream = configuredUpstream(false, snapshot.Upstream, snapshot.Host, snapshot.Port)
+			snapshot.Detail = "g0liteLLaMa is proxying an externally managed runner."
+			snapshot.LastError = ""
+		})
+		return 0, false, nil
+	}
+	return s.beginRecordStart(record), true, nil
+}
+
+func (s *Supervisor) runnerRestarting(record *runnerRecord) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return record.restarting
+}
+
+func (s *Supervisor) markRecordRestarting(record *runnerRecord) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if record.restarting {
+		return false
+	}
+	record.restarting = true
+	return true
+}
+
+func (s *Supervisor) clearRecordRestarting(record *runnerRecord) {
+	s.mu.Lock()
+	record.restarting = false
+	s.mu.Unlock()
+}
+
+func (s *Supervisor) runnerState(record *runnerRecord) State {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return record.snapshot.State
+}
+
+func (s *Supervisor) runnerStopping(record *runnerRecord) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return record.stopped && record.cmd != nil && record.cmd.Process != nil
+}
+
+func (s *Supervisor) markRecordStopping(record *runnerRecord) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if record.cmd != nil && record.cmd.Process != nil {
+		record.stopped = true
+		return true
+	}
+	return false
+}
+
+func (s *Supervisor) runnerSnapshot(record *runnerRecord) RunnerSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return cloneRunnerSnapshot(record.snapshot)
+}
+
+func (s *Supervisor) updateRecord(record *runnerRecord, update func(*RunnerSnapshot)) {
+	s.mu.Lock()
+	update(&record.snapshot)
+	s.applyRouteForRecordLocked(record)
+	s.mu.Unlock()
+	s.publishStatusChange()
+}
+
+func (s *Supervisor) beginRecordStart(record *runnerRecord) uint64 {
+	s.mu.Lock()
+	record.startSeq++
+	startSeq := record.startSeq
+	record.stopped = false
+	record.startCancel = nil
+	record.snapshot.State = StateStarting
+	record.snapshot.Detail = "Runner startup requested."
+	record.snapshot.LastError = ""
+	s.mu.Unlock()
+	s.publishStatusChange()
+	return startSeq
+}
+
+func (s *Supervisor) publishStartCancel(record *runnerRecord, startSeq uint64, cancel context.CancelFunc) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.startStoppedLocked(record, startSeq) {
+		return false
+	}
+	record.startCancel = cancel
+	return true
+}
+
+func (s *Supervisor) clearStartCancel(record *runnerRecord, startSeq uint64, _ context.CancelFunc) {
+	s.mu.Lock()
+	if s.runners[record.snapshot.ID] == record && record.startSeq == startSeq {
+		record.startCancel = nil
+	}
+	s.mu.Unlock()
+}
+
+func (s *Supervisor) updateStartingRecord(record *runnerRecord, startSeq uint64, update func(*RunnerSnapshot)) bool {
+	s.mu.Lock()
+	if s.startStoppedLocked(record, startSeq) {
+		s.mu.Unlock()
+		return false
+	}
+	update(&record.snapshot)
+	s.applyRouteForRecordLocked(record)
+	s.mu.Unlock()
+	s.publishStatusChange()
+	return true
+}
+
+func (s *Supervisor) publishStartedProcess(
+	record *runnerRecord,
+	startSeq uint64,
+	cmd *exec.Cmd,
+	done chan error,
+	upstream string,
+	detail string,
+) bool {
+	s.mu.Lock()
+	if s.startStoppedLocked(record, startSeq) {
+		s.mu.Unlock()
+		return false
+	}
+	record.cmd = cmd
+	record.done = done
+	record.stopped = false
+	record.snapshot.State = StateStarting
+	record.snapshot.PID = cmd.Process.Pid
+	record.snapshot.Command = append([]string(nil), cmd.Args...)
+	record.snapshot.Upstream = upstream
+	record.snapshot.Detail = detail
+	record.snapshot.LastError = ""
+	s.mu.Unlock()
+	s.publishStatusChange()
+	return true
+}
+
+func (s *Supervisor) startStopped(record *runnerRecord, startSeq uint64) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.startStoppedLocked(record, startSeq)
+}
+
+func (s *Supervisor) startStoppedLocked(record *runnerRecord, startSeq uint64) bool {
+	return s.runners[record.snapshot.ID] != record ||
+		record.startSeq != startSeq ||
+		record.stopped
+}
+
+func (s *Supervisor) markStartUnavailable(record *runnerRecord, startSeq uint64, err error) bool {
+	var snapshot RunnerSnapshot
+	if !s.updateStartingRecord(record, startSeq, func(next *RunnerSnapshot) {
+		next.State = StateUnavailable
+		next.LastError = err.Error()
+		next.Detail = err.Error()
+		snapshot = cloneRunnerSnapshot(*next)
+	}) {
+		return false
+	}
+	s.logUnavailable(snapshot, err)
+	return true
+}
+
+func (s *Supervisor) markUnavailable(record *runnerRecord, err error) {
+	s.logUnavailable(s.runnerSnapshot(record), err)
+	s.updateRecord(record, func(snapshot *RunnerSnapshot) {
+		snapshot.State = StateUnavailable
+		snapshot.LastError = err.Error()
+		snapshot.Detail = err.Error()
+	})
+}
+
+func (s *Supervisor) logUnavailable(snapshot RunnerSnapshot, err error) {
+	if s.logf == nil {
+		return
+	}
+	s.logf(
+		"runner lifecycle event=unavailable runner_id=%q runtime=%q role=%q upstream=%q error=%q",
+		snapshot.ID,
+		snapshot.Runtime,
+		snapshot.Role,
+		snapshot.Upstream,
+		err.Error(),
+	)
+}
+
+func (s *Supervisor) applyDefaultLiteRTPatch(
+	record *runnerRecord,
+	mode RuntimeMode,
+	patch LiteRTPatch,
+) error {
+	if !isRuntimeMode(mode) {
+		return fmt.Errorf("runtime mode must be %q or %q", RuntimeModeRelease, RuntimeModeDebug)
+	}
+	if patch.Port != 0 && !isValidPort(patch.Port) {
+		return errors.New("runtime port must be between 1 and 65535")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	record.mode = mode
+	if patch.Launch != nil {
+		record.launch = *patch.Launch
+		record.snapshot.Launch = record.launch
+	}
+	if patch.Executable != "" {
+		record.executable = patch.Executable
+		record.snapshot.Executable = patch.Executable
+	}
+	if patch.Host != "" {
+		record.snapshot.Host = patch.Host
+	}
+	if patch.Port > 0 {
+		record.snapshot.Port = patch.Port
+	}
+	if patch.ModelPath != "" {
+		record.snapshot.ModelPath = patch.ModelPath
+	}
+	if patch.ModelID != "" {
+		record.snapshot.ModelID = patch.ModelID
+	}
+	if patch.HuggingFaceToken != nil {
+		record.huggingFaceToken = strings.TrimSpace(*patch.HuggingFaceToken)
+	}
+	if patch.ImportModel != nil {
+		s.importModel = *patch.ImportModel
+	}
+	if patch.Verbose != nil {
+		record.verbose = *patch.Verbose
+		record.snapshot.Verbose = record.verbose
+	}
+
+	upstream := patch.Upstream
+	if upstream == "" {
+		upstream = record.snapshot.Upstream
+	}
+	record.snapshot.Upstream = configuredUpstream(record.launch, upstream, record.snapshot.Host, record.snapshot.Port)
+	return nil
+}
+
+func (s *Supervisor) writer(id string, stream string, tee io.Writer) io.Writer {
+	if s.logs == nil {
+		return tee
+	}
+	return s.logs.Writer("runner:"+id, stream, tee)
+}
+
+func (s *Supervisor) clearRunnerLogs(id string) {
+	if clearer, ok := s.logs.(interface{ ClearSource(string) }); ok {
+		clearer.ClearSource("runner:" + id)
+	}
+}
+
+func (s *Supervisor) publishStatusChange() {
+	if s.onStatusChange == nil {
+		return
+	}
+	s.onStatusChange(s.Snapshot())
+}
+
+func (s *Supervisor) snapshotLocked() Snapshot {
+	runners := make([]RunnerSnapshot, 0, len(s.runners))
+	for _, record := range s.runners {
+		snapshot := cloneRunnerSnapshot(record.snapshot)
+		if s.logs != nil && snapshot.LogSequence == 0 {
+			snapshot.LogSequence = s.logs.LatestSeq()
+		}
+		runners = append(runners, snapshot)
+	}
+	sort.Slice(runners, func(i int, j int) bool {
+		return runners[i].ID < runners[j].ID
+	})
+
+	routes := make(map[Role]string, len(s.routes))
+	for role, id := range s.routes {
+		routes[role] = id
+	}
+
+	return Snapshot{
+		Runners: runners,
+		Routes:  routes,
+	}
+}
+
+func cloneRunnerSnapshot(snapshot RunnerSnapshot) RunnerSnapshot {
+	snapshot.Command = append([]string(nil), snapshot.Command...)
+	if snapshot.Capabilities != nil {
+		capabilities := make(map[string]string, len(snapshot.Capabilities))
+		for key, value := range snapshot.Capabilities {
+			capabilities[key] = value
+		}
+		snapshot.Capabilities = capabilities
+	}
+	return snapshot
+}
+
+func recordSpec(record *runnerRecord) RunnerSpec {
+	return RunnerSpec{
+		ID:               record.snapshot.ID,
+		Runtime:          record.snapshot.Runtime,
+		Role:             record.snapshot.Role,
+		Backend:          record.snapshot.Backend,
+		Device:           record.snapshot.Device,
+		Executable:       record.executable,
+		ModelPath:        record.snapshot.ModelPath,
+		ModelID:          record.snapshot.ModelID,
+		Host:             record.snapshot.Host,
+		Port:             record.snapshot.Port,
+		Launch:           record.launch,
+		Upstream:         record.snapshot.Upstream,
+		Command:          append([]string(nil), record.commandOverride...),
+		HuggingFaceToken: record.huggingFaceToken,
+		Verbose:          record.verbose,
+		RestartPolicy:    record.snapshot.RestartPolicy,
+	}
+}
+
+func applyRunnerPatch(spec *RunnerSpec, patch RunnerPatch) {
+	if patch.Runtime != "" {
+		spec.Runtime = patch.Runtime
+	}
+	if patch.Role != "" {
+		spec.Role = patch.Role
+	}
+	if patch.Backend != "" {
+		spec.Backend = patch.Backend
+	}
+	if patch.Device != nil {
+		spec.Device = *patch.Device
+	}
+	if patch.Executable != "" {
+		spec.Executable = patch.Executable
+	}
+	if patch.ModelPath != "" {
+		spec.ModelPath = patch.ModelPath
+	}
+	if patch.ModelID != "" {
+		spec.ModelID = patch.ModelID
+	}
+	if patch.Host != "" {
+		spec.Host = patch.Host
+	}
+	if patch.Port != nil {
+		spec.Port = *patch.Port
+	}
+	if patch.Launch != nil {
+		spec.Launch = *patch.Launch
+	}
+	if patch.Upstream != "" {
+		spec.Upstream = patch.Upstream
+	}
+	if patch.CommandLine != nil {
+		spec.Command = nil
+		spec.CommandLine = *patch.CommandLine
+	} else if patch.Command != nil {
+		spec.Command = append([]string(nil), patch.Command...)
+		spec.CommandLine = ""
+	}
+	if patch.HuggingFaceToken != nil {
+		spec.HuggingFaceToken = strings.TrimSpace(*patch.HuggingFaceToken)
+	}
+	if patch.Verbose != nil {
+		spec.Verbose = *patch.Verbose
+	}
+	if patch.RestartPolicy != "" {
+		spec.RestartPolicy = patch.RestartPolicy
+	}
+}
+
+func (s *Supervisor) latestLogSeq() uint64 {
+	if s.logs == nil {
+		return 0
+	}
+	return s.logs.LatestSeq()
+}
+
+func (s *Supervisor) nextRunnerIDLocked(spec RunnerSpec) string {
+	if strings.TrimSpace(spec.ID) != "" {
+		return strings.TrimSpace(spec.ID)
+	}
+	s.nextID++
+	role := spec.Role
+	if role == "" {
+		role = RoleMain
+	}
+	runtimeName := spec.Runtime
+	if runtimeName == "" {
+		runtimeName = RuntimeLiteRT
+	}
+	return string(role) + "-" + string(runtimeName) + "-" + strconv.Itoa(s.nextID)
+}

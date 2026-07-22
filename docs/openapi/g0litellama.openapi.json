@@ -1,0 +1,2772 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "g0liteLLaMa API",
+    "version": "0.2.0",
+    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic is transparent except for the documented main-model rerank adapter. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. CORS allow headers are emitted only for normalized allowed origins; preflight requests from disallowed origins return 403 without CORS allow headers."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:9379"
+    }
+  ],
+  "x-g0litellama-proxy-paths": [
+    {
+      "path": "/v1/chat/completions",
+      "role": "main",
+      "behavior": "Proxied to the active main runner."
+    },
+    {
+      "path": "/v1/completions",
+      "role": "main",
+      "behavior": "Proxied to the active main runner."
+    },
+    {
+      "path": "/v1/responses",
+      "role": "main",
+      "behavior": "Proxied to the active main runner when supported upstream."
+    },
+    {
+      "path": "/v1/embeddings",
+      "role": "embedding",
+      "behavior": "Proxied to the active embedding runner, including subpaths."
+    },
+    {
+      "path": "/v1/rerank",
+      "role": "reranking or selected main",
+      "behavior": "Proxied to a dedicated reranking runner. If model names a main runner/model, or no reranking runner is routed, the prompt-backed adapter calls that main runner's /v1/chat/completions and returns positional relevance scores."
+    },
+    {
+      "path": "/v1/models",
+      "role": "main or local aggregation",
+      "behavior": "Returns a local OpenAI-shaped model list when a runner controller is present; local aggregation errors use an OpenAI-compatible error envelope. Otherwise proxied."
+    }
+  ],
+  "paths": {
+    "/g0litellama/v1/health": {
+      "get": {
+        "summary": "Read cheap local liveness",
+        "description": "Reports only that the local process is serving requests. Does not probe runners, hardware, files, or model catalogs.",
+        "responses": {
+          "200": {
+            "description": "Local process liveness",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/status": {
+      "get": {
+        "summary": "Read process and runtime status",
+        "responses": {
+          "200": {
+            "description": "Status snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/hardware": {
+      "get": {
+        "summary": "Read host hardware and acceleration inventory",
+        "description": "Returns partial best-effort inventory. Collection uses the request deadline or a 15-second default deadline.",
+        "responses": {
+          "200": {
+            "description": "Best-effort hardware inventory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HardwareInventory"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/backend-readiness": {
+      "get": {
+        "summary": "Read hardware and probe based backend readiness",
+        "responses": {
+          "200": {
+            "description": "Backend readiness report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendReadinessReport"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/backend-probes": {
+      "post": {
+        "summary": "Run release-owned backend probes",
+        "description": "Creates a cancellable backendProbe task. Empty requests probe selected installed runtime candidates. Explicit probe commands are accepted except repo setup scripts. Each probe command has a two-minute default deadline.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BackendProbeRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Backend probe task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/models": {
+      "get": {
+        "summary": "Read local model catalog",
+        "description": "When the command bus is configured, returns the /g0litellama/v1/state/models projection. Direct catalog response is compatibility startup behavior for no-command-bus processes.",
+        "responses": {
+          "200": {
+            "description": "Model catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelCatalogResponse"
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/models/download": {
+      "post": {
+        "summary": "Download one catalog model",
+        "description": "Downloads one catalog model through the shared modelDownload operation. HTTP waits for completion and preserves the model response; TUI and HTTP share task progress, cancellation, and one terminal state.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelDownloadRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated model entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelDownloadResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "502": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/models/delete": {
+      "post": {
+        "summary": "Delete confirmed catalog model files",
+        "description": "Deletes only selected catalog target files under the configured model root, preserves placeholder files, and rejects active managed runners.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Deleted model entries refreshed to missing state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelDeleteResponse"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "409": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/maintenance/reset": {
+      "post": {
+        "summary": "Factory reset app state and backend probe config",
+        "description": "Requires confirm=RESET APP STATE. Clears command bus state, persisted actions/events/snapshots/tasks/settings, and runtime-config/backends.json. Does not delete models or runtime folders. Rejects active managed runners.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaintenanceResetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reset completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceResetResponse"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "409": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/runtime-installs": {
+      "get": {
+        "summary": "List platform runtime install candidates",
+        "description": "Returns Go-owned application-home-local LiteRT-LM and llama.cpp runtime install definitions. These routes do not call install.sh, install.ps1, configure.sh, or configure.ps1.",
+        "responses": {
+          "200": {
+            "description": "Runtime install candidates",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RuntimeInstallCandidatesResponse" } } }
+          },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/runtime-installs/{key}/install": {
+      "parameters": [ { "$ref": "#/components/parameters/RuntimeInstallKey" } ],
+      "post": {
+        "summary": "Install one application-home-local runtime",
+        "description": "Creates a cancellable runtimeInstall task. LiteRT-LM installs through uv with UV_TOOL_DIR and UV_TOOL_BIN_DIR under litert-runtimes. llama.cpp downloads assets, verifies SHA256, extracts through a temporary directory, then moves into llama-runtimes.",
+        "responses": {
+          "200": { "description": "Runtime install task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/runtime-installs/{key}/select": {
+      "parameters": [ { "$ref": "#/components/parameters/RuntimeInstallKey" } ],
+      "post": {
+        "summary": "Select one installed application-home-local runtime",
+        "description": "Writes the matching runtime root .selected marker only for an installed candidate.",
+        "responses": {
+          "200": { "description": "Selected runtime candidate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RuntimeInstallCandidateResponse" } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/runtime-installs/{key}": {
+      "parameters": [ { "$ref": "#/components/parameters/RuntimeInstallKey" } ],
+      "delete": {
+        "summary": "Delete one application-home-local runtime",
+        "description": "Requires confirm=DELETE RUNTIME. Creates a cancellable runtimeDelete task. Delete is confined to the candidate target folder under litert-runtimes or llama-runtimes and clears .selected only when it points at that folder. Rejects active managed runners.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RuntimeDeleteRequest" } } }
+        },
+        "responses": {
+          "200": { "description": "Runtime delete task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "409": { "$ref": "#/components/responses/StructuredError" },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/runners": {
+      "get": {
+        "summary": "List runners and active role routes",
+        "responses": {
+          "200": {
+            "description": "Runner snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerSnapshotResponse"
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a runner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerSpec"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created runner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/runners/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RunnerID"
+        }
+      ],
+      "patch": {
+        "summary": "Update a runner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated runner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/runners/{id}/start": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RunnerID"
+        }
+      ],
+      "post": {
+        "summary": "Start a runner through the native action bus",
+        "responses": {
+          "200": {
+            "description": "Committed runner start action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/runners/{id}/restart": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RunnerID"
+        }
+      ],
+      "post": {
+        "summary": "Restart a runner",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/RunnerResponse"
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "502": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/runners/{id}/stop": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RunnerID"
+        }
+      ],
+      "post": {
+        "summary": "Stop a runner",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/RunnerResponse"
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "502": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/runners/{id}/close": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RunnerID"
+        }
+      ],
+      "post": {
+        "summary": "Stop and remove a runner",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/RunnerResponse"
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "502": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/runners/{id}/route": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RunnerID"
+        }
+      ],
+      "post": {
+        "summary": "Pin a runner to a role route",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerRouteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/RunnerResponse"
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "502": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/multimodal": {
+      "post": {
+        "summary": "Run a native multimodal prompt",
+        "description": "JSON request body is capped at 10 MiB. Each decoded attachment is capped at 7 MiB, so one maximum-size attachment fits inside the JSON body cap after base64 expansion and normal request overhead. WebSocket api.request uses the same multimodal caps and HTTP statuses.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MultimodalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Multimodal text response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MultimodalResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON, malformed base64, missing prompt, or oversized decoded attachment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "JSON request body exceeds 10 MiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Configured multimodal runner failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Multimodal runner is not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/actions": {
+      "post": {
+        "summary": "Dispatch one action to the shared command bus",
+        "description": "Only documented action types and object payload schemas are accepted. Unknown fields, invalid IDs, enums, numeric bounds, malformed payloads, and projection:refresh are rejected with structured 400 errors before dispatch. runners:registry-set is normally system-emitted durable registry persistence, but its documented payload is validated when submitted through /actions.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActionEnvelope"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Committed action result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/events": {
+      "get": {
+        "summary": "Read persisted bus events",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Event"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/events/stream": {
+      "get": {
+        "summary": "Stream committed bus actions as SSE",
+        "description": "Server-Sent Events stream. Pass after=<revision> to replay persisted events before live streaming when an event log backend is configured. Default data payloads contain EventStreamEnvelope. The response header X-G0LiteLLaMa-Event-Stream-Mode is replayable when an event log backend is configured and best-effort otherwise. In best-effort mode, a revision jump is reported as an SSE gap event with data {\"after\": <lastSeen>, \"revision\": <nextSeen>} and the stream closes; missed events cannot be replayed.",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Replay events with revision greater than this value before live streaming when persisted event data is available."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream",
+            "headers": {
+              "X-G0LiteLLaMa-Event-Stream-Mode": {
+                "description": "replayable when an event log backend is configured; best-effort when missed events cannot be replayed",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "replayable",
+                    "best-effort"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/state": {
+      "get": {
+        "summary": "Read full app state projection",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/StateSnapshot"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/state/runners": {
+      "get": {
+        "summary": "Read runner state projection",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/RunnerSnapshotResponse"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/state/models": {
+      "get": {
+        "summary": "Read model catalog state projection",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/ModelCatalogResponse"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/state/chat/sessions/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read one chat session projection",
+        "responses": {
+          "200": {
+            "description": "Chat session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSession"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/chat/sessions": { "get": { "summary": "Read chat session projection", "responses": { "200": { "description": "Chat state", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChatState" } } } }, "503": { "$ref": "#/components/responses/StructuredError" } } }, "post": { "summary": "Create a chat session through the native action bus", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NewChatSessionRequest" } } } }, "responses": { "201": { "description": "Committed chat session create action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/chat/sessions/{id}": { "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } ], "get": { "summary": "Read one chat session projection", "responses": { "200": { "description": "Chat session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChatSession" } } } }, "404": { "$ref": "#/components/responses/StructuredError" }, "503": { "$ref": "#/components/responses/StructuredError" } } }, "patch": { "summary": "Rename a chat session through the native action bus", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RenameChatSessionRequest" } } } }, "responses": { "200": { "description": "Committed chat session rename action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } }, "delete": { "summary": "Close a chat session through the native action bus", "responses": { "200": { "description": "Committed chat session close action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/tasks/{id}/cancel": { "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } ], "post": { "summary": "Cancel a task through the native action bus", "description": "Changes pending or running tasks to terminal cancelled and cancels registered work. Later completion or failure does not overwrite cancellation; missing or terminal tasks retain their state.", "requestBody": { "required": false, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaskCancelRequest" } } } }, "responses": { "200": { "description": "Committed task cancel action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/tasks/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read one task projection",
+        "responses": {
+          "200": {
+            "description": "Task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/settings": { "get": { "summary": "Read persisted app settings", "responses": { "200": { "description": "Settings", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Settings" } } } } } }, "patch": { "summary": "Update persisted app settings through the native action bus", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SettingsUpdateRequest" } } } }, "responses": { "200": { "description": "Committed settings update action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/ws": {
+      "get": {
+        "summary": "WebSocket control and API tunnel",
+        "description": "Upgrade endpoint. Client and server message shapes are documented in WebSocketClientMessage and WebSocketServerMessage. The hand-rolled protocol supports JSON text frames plus RFC 6455 close, ping, and pong control frames. Binary, continuation, extension, and fragmented frames are unsupported; client frames must be masked. Text frames are bounded to 16 MiB and control frames to 125 bytes; oversized text frames receive an error message `websocket frame is too large`. The server sends periodic ping frames, expects pong before the missed-pong deadline, and closes the connection plus cancels active api.request/runtime.start/runtime.restart work on a missed pong. Client ping frames receive matching pong frames. Supported native targets tunneled through api.request use the same request body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON and GET /g0litellama/v1/ws cannot be tunneled. Concurrent api.request work is bounded per connection; overflow receives api.error `too many active api requests`. api.cancel cancels active api.request work and id-bearing compatibility runtime.start/runtime.restart work. The runtime.* messages are deprecated compatibility messages for the default LiteRT runtime; prefer runner routes for lifecycle control.",
+        "responses": {
+          "101": {
+            "description": "WebSocket upgrade"
+          },
+          "400": {
+            "description": "Handshake error"
+          }
+        }
+      }
+    },
+    "/v1": {
+      "x-any-method": true,
+      "summary": "Transparent OpenAI-compatible proxy root",
+      "description": "Selected runner receives the original request body. Upstream status, headers, and body are preserved except local GET /v1/models and the main-model /v1/rerank adapter when a runner controller is present. Local adapter errors use OpenAIError. Runner upstream base paths are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output."
+    },
+    "/v1/rerank": {
+      "post": {
+        "summary": "Rerank documents with a dedicated reranker or selected main model",
+        "description": "A dedicated reranking route receives the request unchanged. If model matches a main runner/model, or no dedicated reranker is routed, g0liteLLaMa prompts the selected main model through /v1/chat/completions with a minimum 16384-token output allowance. A valid non-empty partial JSON index ranking is completed by appending omitted documents in input order. Returned positional scores are not calibrated probabilities.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RerankRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ranked documents",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RerankResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid adapter request",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
+          },
+          "502": {
+            "description": "Main upstream failed or returned an invalid ranking",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
+          }
+        }
+      }
+    },
+    "/v1/{path}": {
+      "x-any-method": true,
+      "summary": "Transparent OpenAI-compatible proxy wildcard",
+      "description": "Role routing: embeddings paths use embedding runner, rerank paths use reranking runner unless the documented main-model rerank adapter selects a main runner, and everything else under /v1 uses main. Runner upstream base paths are preserved without duplicate boundary slashes. Local /v1/models and rerank-adapter errors return application/json with OpenAIError. Proxied upstream statuses, headers, and bodies are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output; 501 means no routed runner.",
+      "parameters": [
+        {
+          "name": "path",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    }
+  },
+  "components": {
+    "parameters": {
+      "RunnerID": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RuntimeInstallKey": {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "StructuredError": {
+        "description": "Structured JSON API error",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RequestTooLarge": {
+        "description": "Native control/admin request body exceeds 1 MiB",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PlainTextError": {
+        "description": "Plain text error",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RunnerResponse": {
+        "description": "Runner snapshot wrapper",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/RunnerResponse"
+            }
+          }
+        }
+      },
+      "RunnerSnapshotResponse": {
+        "description": "Runner state projection",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/RunnerSnapshotResponse"
+            }
+          }
+        }
+      },
+      "ModelCatalogResponse": {
+        "description": "Model catalog projection",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ModelCatalogResponse"
+            }
+          }
+        }
+      },
+      "StateSnapshot": {
+        "description": "Full app state projection",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/StateSnapshot"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "HealthResponse": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "bad_request",
+              "not_found",
+              "conflict",
+              "internal_error",
+              "unsupported"
+            ]
+          }
+        },
+        "required": [
+          "error",
+          "code"
+        ]
+      },
+      "OpenAIError": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "invalid_request_error",
+                  "api_error"
+                ]
+              },
+              "param": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "code": {
+                "type": "string",
+                "enum": [
+                  "bad_request",
+                  "not_found",
+                  "conflict",
+                  "internal_error",
+                  "unsupported"
+                ]
+              }
+            },
+            "required": [
+              "message",
+              "type",
+              "param",
+              "code"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "RerankRequest": {
+        "type": "object",
+        "properties": {
+          "model": { "type": "string", "description": "Runner ID or model ID. A matching main runner selects the prompt-backed adapter." },
+          "query": { "type": "string", "minLength": 1 },
+          "documents": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "top_n": { "type": "integer", "minimum": 0, "description": "Zero or omission returns all documents; otherwise cannot exceed the document count." }
+        },
+        "required": [ "query", "documents" ]
+      },
+      "RerankResult": {
+        "type": "object",
+        "properties": {
+          "index": { "type": "integer", "minimum": 0 },
+          "relevance_score": { "type": "number", "description": "Dedicated-runner score, or a prompt-adapter positional score in (0, 1] that is not a calibrated probability." }
+        },
+        "required": [ "index", "relevance_score" ]
+      },
+      "RerankResponse": {
+        "type": "object",
+        "properties": {
+          "model": { "type": "string" },
+          "results": { "type": "array", "items": { "$ref": "#/components/schemas/RerankResult" } },
+          "usage": { "type": "object", "additionalProperties": true }
+        },
+        "required": [ "model", "results" ]
+      },
+      "HardwareInventory": {
+        "type": "object",
+        "properties": {
+          "os": { "type": "string" },
+          "osVersion": { "type": "string" },
+          "architecture": { "type": "string" },
+          "cpu": { "$ref": "#/components/schemas/HardwareCPU" },
+          "gpus": { "type": "array", "items": { "$ref": "#/components/schemas/HardwareGPU" } },
+          "accelerators": { "type": "array", "items": { "$ref": "#/components/schemas/HardwareAccelerator" } }
+        },
+        "required": [ "os", "architecture", "cpu", "gpus", "accelerators" ]
+      },
+      "HardwareCPU": {
+        "type": "object",
+        "properties": {
+          "model": { "type": "string" },
+          "logicalCores": { "type": "integer" }
+        },
+        "required": [ "logicalCores" ]
+      },
+      "HardwareGPU": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "vendor": { "type": "string", "enum": [ "NVIDIA", "Intel", "AMD", "Apple", "Qualcomm", "Microsoft Basic/Software", "unknown" ] },
+          "kind": { "type": "string", "enum": [ "integrated", "discrete", "virtual/software", "unknown" ] },
+          "accelerators": { "type": "array", "items": { "type": "string" } },
+          "cuda": { "$ref": "#/components/schemas/HardwareCUDA" }
+        },
+        "required": [ "id", "name", "vendor", "kind", "accelerators" ]
+      },
+      "HardwareCUDA": {
+        "type": "object",
+        "properties": {
+          "driverSupportedVersion": { "type": "string" },
+          "toolkitVersion": { "type": "string" },
+          "driverSupportedMajor": { "type": "integer" },
+          "toolkitMajor": { "type": "integer" },
+          "driverSupportedSource": { "type": "string" },
+          "toolkitSource": { "type": "string" }
+        }
+      },
+      "HardwareAccelerator": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "state": { "type": "string" },
+          "source": { "type": "string" }
+        },
+        "required": [ "id", "state" ]
+      },
+      "BackendReadinessReport": {
+        "type": "object",
+        "properties": {
+          "backends": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/BackendReadinessRecord" }
+          },
+          "doctorMessages": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "required": [ "backends" ]
+      },
+      "BackendReadinessRecord": {
+        "type": "object",
+        "properties": {
+          "runtime": { "type": "string" },
+          "backend": { "type": "string" },
+          "state": {
+            "type": "string",
+            "enum": [ "available", "likely", "missing", "unsupported", "unknown" ]
+          },
+          "reason": { "type": "string" },
+          "sources": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "doctorMessages": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "required": [ "runtime", "backend", "state", "reason", "sources" ]
+      },
+      "BackendProbeRequest": {
+        "type": "object",
+        "properties": {
+          "probes": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/BackendProbe" }
+          },
+          "markFailed": { "type": "boolean" }
+        }
+      },
+      "BackendProbe": {
+        "type": "object",
+        "properties": {
+          "runtime": { "type": "string" },
+          "backend": { "type": "string" },
+          "command": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "model": { "type": "string" }
+        },
+        "required": [ "runtime", "backend" ]
+      },
+      "StatusResponse": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "persistence": {
+            "type": "string",
+            "enum": [
+              "sqlite",
+              "memory"
+            ],
+            "description": "sqlite when durable event-log persistence is active; memory when startup fell back to in-memory state"
+          },
+          "persistenceError": {
+            "type": "string",
+            "description": "Sticky SQLite flush error; omitted while persistence is healthy or memory-backed."
+          },
+          "backends": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackendStatus"
+            }
+          },
+          "detail": {
+            "type": "string"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/RuntimeStatus"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          }
+        },
+        "required": [
+          "state",
+          "persistence",
+          "backends",
+          "capabilities"
+        ]
+      },
+      "BackendStatus": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "RuntimeStatus": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "executable": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "modelFile": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string",
+            "format": "uri",
+            "description": "For external runners (launch false), must be an absolute http or https URL with scheme and host."
+          },
+          "mode": {
+            "type": "string"
+          },
+          "logSequence": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "Capabilities": {
+        "type": "object",
+        "properties": {
+          "multimodal": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "endpoint": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "imageBackends": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "audioBackends": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ModelCatalogResponse": {
+        "type": "object",
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelEntry"
+            }
+          }
+        },
+        "required": [
+          "models"
+        ]
+      },
+      "ModelEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "targetPath": {
+            "type": "string"
+          },
+          "runtime": {
+            "type": "string",
+            "enum": [
+              "litert",
+              "llamacpp"
+            ]
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "main",
+              "embedding",
+              "reranking"
+            ]
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "present",
+              "downloading",
+              "error"
+            ]
+          },
+          "bytesDownloaded": {
+            "type": "integer"
+          },
+          "sizeBytes": {
+            "type": "integer"
+          },
+          "lastError": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Pinned SHA-256 verified before the downloaded file replaces its final path."
+          }
+        }
+      },
+      "ModelDownloadRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ModelDownloadSource"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "ModelDownloadSource": {
+        "type": "object",
+        "description": "Optional model download source. Omit or use type=huggingface for the catalog default. Nextcloud public share tokens are used only for in-memory Basic auth and are redacted from errors and persisted model state.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "huggingface",
+              "nextcloud"
+            ],
+            "default": "huggingface"
+          },
+          "publicShareUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "Nextcloud public share URL using /s/{share-token}; used only when type is nextcloud."
+          }
+        }
+      },
+      "ModelDownloadResponse": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "$ref": "#/components/schemas/ModelEntry"
+          }
+        },
+        "required": [
+          "model"
+        ]
+      },
+      "ModelDeleteRequest": {
+        "type": "object",
+        "properties": {
+          "confirm": {
+            "type": "string",
+            "const": "DELETE MODELS",
+            "description": "Required confirmation string."
+          },
+          "ids": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 1
+          }
+        },
+        "required": [ "confirm", "ids" ]
+      },
+      "ModelDeleteResponse": {
+        "type": "object",
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ModelEntry" }
+          }
+        },
+        "required": [ "models" ]
+      },
+      "MaintenanceResetRequest": {
+        "type": "object",
+        "properties": {
+          "confirm": {
+            "type": "string",
+            "const": "RESET APP STATE",
+            "description": "Required confirmation string."
+          }
+        },
+        "required": [ "confirm" ]
+      },
+      "MaintenanceResetResponse": {
+        "type": "object",
+        "properties": {
+          "cleared": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "required": [ "cleared" ]
+      },
+      "RuntimeInstallCandidate": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string" },
+          "kind": { "type": "string", "enum": [ "litert", "llamacpp" ] },
+          "backend": { "type": "string" },
+          "label": { "type": "string" },
+          "targetFolder": { "type": "string" },
+          "sourceUrl": { "type": "string", "description": "Latest-release endpoint for dynamically resolved llama.cpp assets, or the direct source for pinned packages." },
+          "sourcePackage": { "type": "string" },
+          "sha256": { "type": "string", "description": "Pinned digest when known before install; latest llama.cpp assets resolve and verify GitHub's release digest at install time." },
+          "installed": { "type": "boolean" },
+          "selected": { "type": "boolean" },
+          "missingPrerequisites": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": [ "key", "kind", "backend", "label", "targetFolder", "installed", "selected" ]
+      },
+      "RuntimeInstallCandidatesResponse": {
+        "type": "object",
+        "properties": {
+          "candidates": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RuntimeInstallCandidate" }
+          }
+        },
+        "required": [ "candidates" ]
+      },
+      "RuntimeInstallCandidateResponse": {
+        "type": "object",
+        "properties": {
+          "candidate": { "$ref": "#/components/schemas/RuntimeInstallCandidate" }
+        },
+        "required": [ "candidate" ]
+      },
+      "RuntimeDeleteRequest": {
+        "type": "object",
+        "properties": {
+          "confirm": {
+            "type": "string",
+            "const": "DELETE RUNTIME",
+            "description": "Required confirmation string."
+          }
+        },
+        "required": [ "confirm" ]
+      },
+      "RunnerSnapshotResponse": {
+        "type": "object",
+        "properties": {
+          "runners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunnerSnapshot"
+            }
+          },
+          "routes": {
+            "type": "object",
+            "description": "Currently active proxy route by role. Only routeable running or external runners appear here; durable explicit selections are in StateSnapshot.runnerRegistry.routes.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RunnerSnapshot": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "runtime": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "device": {
+            "type": "string",
+            "description": "Selected runtime device. OpenVINO values are CPU, GPU, GPU.<index>, or NPU; other llama.cpp backends use IDs reported by --list-devices."
+          },
+          "executable": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "modelPath": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "launch": {
+            "type": "boolean"
+          },
+          "verbose": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "created",
+              "external",
+              "starting",
+              "running",
+              "stopped",
+              "exited",
+              "unavailable"
+            ],
+            "description": "Live runner lifecycle. Restored managed runners are created until explicitly started. Invalid definitions or missing managed artifacts remain unavailable."
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "upstream": {
+            "type": "string"
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "capabilities": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "lastError": {
+            "type": "string",
+            "description": "Restore or runtime failure detail; populated for unavailable runners."
+          },
+          "logSequence": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string",
+            "description": "Human-readable live or restore state detail."
+          },
+          "health": {
+            "type": "string",
+            "enum": [ "unknown", "healthy", "degraded", "failed" ],
+            "description": "Bounded OpenAI-compatible readiness probe state."
+          },
+          "lastHealthCheck": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "healthFailures": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "restartPolicy": {
+            "type": "string",
+            "enum": [ "never", "on-failure" ]
+          },
+          "restartAttempts": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "RunnerDefinition": {
+        "type": "object",
+        "description": "Durable runner intent. Deliberately excludes live process and observation fields such as PID, lifecycle state, version, capabilities, errors, and log sequence.",
+        "properties": {
+          "id": { "type": "string" },
+          "runtime": { "type": "string" },
+          "role": { "type": "string" },
+          "backend": { "type": "string" },
+          "device": { "type": "string" },
+          "executable": { "type": "string" },
+          "modelPath": { "type": "string" },
+          "modelId": { "type": "string" },
+          "host": { "type": "string" },
+          "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "launch": { "type": "boolean" },
+          "upstream": { "type": "string" },
+          "command": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "verbose": { "type": "boolean" },
+          "restartPolicy": {
+            "type": "string",
+            "enum": [ "never", "on-failure" ],
+            "description": "Managed runner recovery policy. Defaults to never; on-failure has bounded attempts and backoff."
+          }
+        },
+        "required": [ "id", "runtime", "role", "backend", "launch" ]
+      },
+      "RunnerRegistry": {
+        "type": "object",
+        "description": "Versioned durable runner intent and explicit selected routes. Persisted registries currently use version 1; version 0 has no restored registry. A selected route may not be active while its runner is created, stopped, or unavailable.",
+        "properties": {
+          "version": { "type": "integer", "minimum": 0, "description": "Current persisted registry version is 1; 0 means no restored registry." },
+          "runners": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RunnerDefinition" }
+          },
+          "routes": {
+            "type": "object",
+            "description": "Explicit selected runner ID by role, including selections that are not currently active proxy routes.",
+            "additionalProperties": { "type": "string" }
+          }
+        },
+        "required": [ "version" ]
+      },
+      "RunnerRegistrySetPayload": {
+        "type": "object",
+        "description": "Payload for runners:registry-set. Normal production writes are system-emitted by runner-controller persistence.",
+        "properties": {
+          "registry": { "$ref": "#/components/schemas/RunnerRegistry" }
+        },
+        "required": [ "registry" ]
+      },
+      "RunnerSpec": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "runtime": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "backend": {
+            "type": "string",
+            "enum": [
+              "cpu",
+              "gpu",
+              "npu",
+              "metal",
+              "vulkan",
+              "cuda",
+              "cuda12",
+              "cuda13",
+              "openvino",
+              "sycl"
+            ]
+          },
+          "device": {
+            "type": "string",
+            "description": "Selected runtime device. OpenVINO values are CPU, GPU, GPU.<index>, or NPU; other llama.cpp backends use IDs reported by --list-devices."
+          },
+          "executable": {
+            "type": "string",
+            "description": "Managed LiteRT runners default to the selected LiteRT executable under the application home when omitted."
+          },
+          "modelPath": {
+            "type": "string",
+            "description": "Managed LiteRT runners default to the LiteRT model under the configured model folder when omitted."
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "launch": {
+            "type": "boolean"
+          },
+          "upstream": {
+            "type": "string"
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "commandLine": {
+            "type": "string"
+          },
+          "huggingfaceToken": {
+            "type": "string"
+          },
+          "verbose": {
+            "type": "boolean"
+          },
+          "restartPolicy": {
+            "type": "string",
+            "enum": [ "never", "on-failure" ],
+            "description": "Managed runner recovery policy. Defaults to never; on-failure has bounded attempts and backoff."
+          }
+        }
+      },
+      "RunnerPatch": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RunnerSpec"
+          }
+        ]
+      },
+      "RunnerResponse": {
+        "type": "object",
+        "properties": {
+          "runner": {
+            "$ref": "#/components/schemas/RunnerSnapshot"
+          }
+        },
+        "required": [
+          "runner"
+        ]
+      },
+      "RunnerRouteRequest": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "main",
+              "embedding",
+              "reranking"
+            ]
+          }
+        },
+        "required": [
+          "role"
+        ]
+      },
+      "MultimodalRequest": {
+        "type": "object",
+        "description": "Native multimodal JSON request. Request body is capped at 10 MiB; each decoded attachment is capped at 7 MiB.",
+        "properties": {
+          "prompt": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "visionBackend": {
+            "type": "string"
+          },
+          "audioBackend": {
+            "type": "string"
+          },
+          "maxNumTokens": {
+            "type": "integer"
+          },
+          "topK": {
+            "type": "integer"
+          },
+          "topP": {
+            "type": "number"
+          },
+          "temperature": {
+            "type": "number"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "noTemplate": {
+            "type": "boolean"
+          },
+          "filterChannelContentFromKvCache": {
+            "type": "boolean"
+          },
+          "enableSpeculativeDecoding": {
+            "type": "string"
+          },
+          "cache": {
+            "type": "string"
+          },
+          "verbose": {
+            "type": "boolean"
+          },
+          "fromHuggingFaceRepo": {
+            "type": "string"
+          },
+          "huggingfaceToken": {
+            "type": "string"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            }
+          }
+        }
+      },
+      "Attachment": {
+        "type": "object",
+        "description": "Inline attachment. dataBase64 may be plain base64 or a data: URL; decoded bytes are capped at 7 MiB.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "dataBase64": {
+            "type": "string"
+          }
+        }
+      },
+      "MultimodalResponse": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "ActionEnvelope": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "tui",
+              "api",
+              "task",
+              "openai-proxy",
+              "system"
+            ]
+          },
+          "correlationId": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": "string"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "payload": {
+            "description": "Payload shape is selected by the parent ActionEnvelope.type value; the payload object does not repeat that field, so this schema cannot use a formal OpenAPI discriminator on ActionPayload.",
+            "$ref": "#/components/schemas/ActionPayload"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "ActionPayload": {
+        "description": "Validated public action payload shapes. Select the schema by the containing ActionEnvelope.type value; a formal OpenAPI discriminator is not used because the discriminator field is on ActionEnvelope, not inside payload. proxy:* actions are normally emitted by proxy observation. projection:refresh is rejected by /actions. runners:registry-set is normally system-emitted durable persistence, but its payload is validated when accepted by /actions.",
+        "x-g0litellama-discriminator": {
+          "propertyName": "ActionEnvelope.type",
+          "mapping": {
+            "chat:new-session": "0",
+            "chat:select-session": "1",
+            "chat:rename-session": "2",
+            "chat:close-session": "3",
+            "chat:update-session": "4",
+            "ui:select-tab": "5",
+            "wizard:state": "6",
+            "settings:update": "7",
+            "proxy:request-start": "8",
+            "proxy:response-chunk": "9",
+            "proxy:response-end": "9",
+            "proxy:response-error": "9",
+            "runner:start": "10",
+            "task:create": "11",
+            "task:progress": "11",
+            "task:complete": "11",
+            "task:fail": "11",
+            "task:cancel": "11",
+            "runners:registry-set": "12"
+          }
+        },
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "runnerId": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatMessage"
+            }
+          },
+        "draft": {
+          "type": "string"
+        },
+        "thinkingText": {
+          "type": "string"
+        },
+        "showThinking": {
+          "type": "boolean"
+        },
+        "scrollOffset": {
+            "type": "integer"
+          },
+          "scrollPinned": {
+            "type": "boolean"
+          },
+          "busy": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "assistantIndex": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      {
+        "type": "object",
+            "properties": {
+              "tab_id": {
+                "type": "string",
+                "description": "Root workspace ID (install, setup, wizard, dashboard, chat, or runners) or a supported runner tab ID."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "string"
+              },
+              "backend": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              },
+              "optionOverrides": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "profile": {
+                "$ref": "#/components/schemas/WizardProfile"
+              },
+              "resetProfile": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "chatDefaults": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "wizardDefaults": {
+                "$ref": "#/components/schemas/WizardProfile"
+              },
+              "wizardProfiles": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/WizardProfile" }
+              },
+              "ui": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "correlationId": {
+                "type": "string"
+              },
+              "data": {
+                "type": "string",
+                "description": "Optional explicit debug sample; omitted by default."
+              },
+              "dataBytes": {
+                "type": "integer"
+              },
+              "index": {
+                "type": "integer"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "statusCode": {
+                "type": "integer"
+              },
+              "contentType": {
+                "type": "string"
+              },
+              "totalBytes": {
+                "type": "integer"
+              },
+              "chunkCount": {
+                "type": "integer"
+              },
+              "error": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "runnerId": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "taskId": {
+                "type": "string"
+              },
+              "parentId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "statePath": {
+                "type": "string"
+              },
+              "progress": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "summary": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/RunnerRegistrySetPayload"
+          }
+        ]
+      },
+      "ActionResponse": {
+        "type": "object",
+        "properties": {
+          "actionId": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "actionId",
+          "revision"
+        ]
+      },
+      "Event": {
+        "type": "object",
+        "description": "Persisted action event. System-generated runners:registry-set events may appear with a RunnerRegistrySetPayload payload; current /actions validation accepts that type too.",
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "actionId": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "description": "For type runners:registry-set, this has RunnerRegistrySetPayload shape.",
+            "additionalProperties": true
+          },
+          "createdAt": {
+            "type": "integer"
+          }
+        }
+      },
+      "EventStreamEnvelope": {
+        "type": "object",
+        "description": "Default SSE data payload for committed actions. Replayed events are reconstructed from stored event rows, so action id, type, source, payload, time, and revision are reliable; fields not stored in the event row may be empty. Streams can include system-generated runners:registry-set actions with RunnerRegistrySetPayload.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ActionEnvelope"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        }
+      },
+      "StateSnapshot": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "viewport": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "runners": {
+            "$ref": "#/components/schemas/RunnerSnapshotResponse"
+          },
+          "runnerRegistry": {
+            "$ref": "#/components/schemas/RunnerRegistry"
+          },
+          "models": {
+            "$ref": "#/components/schemas/ModelCatalogResponse"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/RuntimeStatus"
+          },
+          "chat": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "wizard": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "tasks": {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "ui": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "ChatState": { "type": "object", "properties": { "sessions": { "type": "object", "additionalProperties": { "$ref": "#/components/schemas/ChatSession" } }, "activeSessionId": { "type": "string" } } }, "ChatSession": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "runnerId": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+        "draft": {
+          "type": "string"
+        },
+        "thinkingText": {
+          "type": "string"
+        },
+        "showThinking": {
+          "type": "boolean"
+        },
+        "scrollOffset": {
+            "type": "integer"
+          },
+          "scrollPinned": {
+            "type": "boolean"
+          },
+          "busy": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "assistantIndex": {
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Task": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Known task kinds include runnerStart, runtimeInstall, runtimeDelete, modelDownload, and backendProbe. The field is open for forward-compatible kinds."
+          },
+          "status": {
+            "type": "string",
+            "description": "completed, failed, and cancelled are terminal. A task:cancel action changes only pending or running tasks to cancelled; later completion or failure does not overwrite it.",
+            "enum": [
+              "pending",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "statePath": {
+            "type": "string"
+          },
+          "progress": {
+            "type": "object",
+            "properties": {
+              "percent": {
+                "type": "number"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          "summary": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "NewChatSessionRequest": { "type": "object", "properties": { "label": { "type": "string" } } }, "RenameChatSessionRequest": { "type": "object", "properties": { "label": { "type": "string" } }, "required": [ "label" ] }, "TaskCancelRequest": { "type": "object", "properties": { "message": { "type": "string" } } }, "WizardProfile": { "type": "object", "properties": { "runtime": { "type": "string", "enum": [ "litert", "llamacpp" ] }, "backend": { "type": "string" }, "device": { "type": "string" }, "role": { "type": "string", "enum": [ "main", "embedding", "reranking" ] }, "modelId": { "type": "string" }, "variant": { "type": "string" }, "offloadMode": { "type": "string", "enum": [ "fit-to-memory", "offload-all" ] }, "optionOverrides": { "type": "object", "additionalProperties": { "type": "string" } }, "customArgs": { "type": "array", "items": { "type": "string" } }, "removedDefaults": { "type": "array", "items": { "type": "string" } } } }, "SettingsUpdateRequest": { "type": "object", "properties": { "chatDefaults": { "type": "object", "additionalProperties": true }, "wizardDefaults": { "$ref": "#/components/schemas/WizardProfile" }, "wizardProfiles": { "type": "array", "items": { "$ref": "#/components/schemas/WizardProfile" } }, "ui": { "type": "object", "additionalProperties": true } } }, "Settings": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer"
+          },
+          "chatDefaults": {
+            "type": "object",
+            "properties": {
+              "targetRole": {
+                "type": "string"
+              },
+              "stream": {
+                "type": "boolean"
+              },
+              "thinking": {
+                "type": "boolean"
+              }
+            }
+          },
+          "wizardDefaults": {
+            "$ref": "#/components/schemas/WizardProfile"
+          },
+          "wizardProfiles": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/WizardProfile" }
+          },
+          "ui": {
+            "type": "object",
+            "properties": {
+              "activeTab": {
+                "type": "string",
+                "description": "Persisted root workspace ID, including install, setup, wizard, dashboard, chat, or runners."
+              }
+            }
+          }
+        }
+      },
+      "WebSocketClientMessage": {
+        "description": "JSON text message accepted after upgrade. The connection also accepts RFC 6455 close, ping, and pong control frames; client ping receives server pong, and client pong satisfies server keepalive.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "status.get"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "enum": [
+                  "runtime.start",
+                  "runtime.restart"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "description": "Optional request id. When present, api.cancel can cancel this deprecated compatibility runtime control operation. Prefer runner start/restart routes for new clients."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "release",
+                  "debug"
+                ]
+              },
+              "config": {
+                "$ref": "#/components/schemas/RuntimeControlConfig"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "runtime.stop",
+                "description": "Deprecated compatibility message for the default LiteRT runtime. Prefer POST /g0litellama/v1/runners/{id}/stop."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "logs.subscribe"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/WebSocketAPIRequest"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "api.cancel"
+              },
+              "id": {
+                "type": "string",
+                "description": "Request id to cancel. Applies to active api.request work and id-bearing deprecated compatibility runtime.start/runtime.restart work."
+              }
+            }
+          }
+        ]
+      },
+      "RuntimeControlConfig": {
+        "type": "object",
+        "properties": {
+          "upstream": {
+            "type": "string"
+          },
+          "runtimeExe": {
+            "type": "string"
+          },
+          "runtimeHost": {
+            "type": "string"
+          },
+          "runtimePort": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "modelFile": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "huggingfaceToken": {
+            "type": "string"
+          },
+          "importModel": {
+            "type": "boolean"
+          },
+          "launchRuntime": {
+            "type": "boolean"
+          },
+          "runtimeVerbose": {
+            "type": "boolean"
+          }
+        }
+      },
+      "WebSocketAPIRequest": {
+        "type": "object",
+        "description": "HTTP-like request through the WebSocket tunnel. OpenAI-compatible /v1 targets preserve runner upstream base paths; local /v1/models aggregation errors return the same OpenAIError JSON envelope as direct HTTP. Invalid selected runner targets return api.response.start status 502 followed by `invalid upstream target`. Supported native /g0litellama/v1/* targets use the same request body caps as direct native HTTP requests; multimodal requests are capped at 10 MiB per JSON body and 7 MiB per decoded attachment; oversized bounded native requests return api.response.start status 413 followed by the native error body. GET /g0litellama/v1/events/stream returns api.response.start status 501 with structured JSON body {\"error\":\"streaming native route not supported through api.request\",\"code\":\"unsupported\"}; GET /g0litellama/v1/ws cannot be tunneled. Concurrent api.request work is bounded per connection; overflow receives api.error `too many active api requests`.",
+        "properties": {
+          "type": {
+            "const": "api.request"
+          },
+          "id": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Must be /v1, /v1/*, or a supported /g0litellama/v1/* route; /g0litellama/v1/events/stream and /g0litellama/v1/ws cannot be tunneled."
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "bodyBase64": {
+            "type": "string"
+          }
+        }
+      },
+      "WebSocketServerMessage": {
+        "description": "Server text messages include status/log updates, generic control errors, api.error for request failures such as `too many active api requests`, and api.response.* envelopes. The server also sends RFC 6455 ping frames for keepalive and pong frames in response to client ping frames.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "status"
+              },
+              "status": {
+                "$ref": "#/components/schemas/StatusResponse"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "log"
+              },
+              "entry": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "enum": [
+                  "error",
+                  "api.error"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "api.response.start"
+              },
+              "id": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "api.response.chunk"
+              },
+              "id": {
+                "type": "string"
+              },
+              "dataBase64": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "api.response.end"
+              },
+              "id": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

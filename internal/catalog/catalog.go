@@ -1,0 +1,690 @@
+package catalog
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"g0litellama/internal/redact"
+)
+
+const defaultBaseURL = "https://huggingface.co"
+
+const (
+	DownloadSourceHuggingFace = "huggingface"
+	DownloadSourceNextcloud   = "nextcloud"
+)
+
+var ErrInvalidDownloadSource = errors.New("invalid model download source")
+
+var (
+	ErrMissingSHA256  = errors.New("catalog entry missing SHA-256")
+	ErrSHA256Mismatch = errors.New("model checksum mismatch")
+)
+
+type State string
+
+const (
+	StateMissing     State = "missing"
+	StatePresent     State = "present"
+	StateDownloading State = "downloading"
+	StateError       State = "error"
+)
+
+type Entry struct {
+	ID              string `json:"id"`
+	Repo            string `json:"repo"`
+	Filename        string `json:"filename"`
+	TargetPath      string `json:"targetPath"`
+	Runtime         string `json:"runtime"`
+	Role            string `json:"role"`
+	Required        bool   `json:"required"`
+	State           State  `json:"state"`
+	BytesDownloaded int64  `json:"bytesDownloaded,omitempty"`
+	SizeBytes       int64  `json:"sizeBytes,omitempty"`
+	SHA256          string `json:"sha256"`
+	LastError       string `json:"lastError,omitempty"`
+}
+
+type DownloadSource struct {
+	Type           string `json:"type,omitempty"`
+	PublicShareURL string `json:"publicShareUrl,omitempty"`
+}
+
+type DownloadRequest struct {
+	ID     string         `json:"id"`
+	Source DownloadSource `json:"source,omitempty"`
+}
+
+type DownloadOptions struct {
+	Source DownloadSource
+}
+
+type DownloadOption func(*DownloadOptions)
+
+func WithDownloadSource(source DownloadSource) DownloadOption {
+	return func(options *DownloadOptions) {
+		options.Source = source
+	}
+}
+
+type Catalog struct {
+	mu          sync.Mutex
+	entries     map[string]Entry
+	downloading map[string]bool
+	order       []string
+	baseURL     string
+	modelRoot   string
+	client      *http.Client
+	checksums   map[string]string
+	verified    map[string]verifiedFile
+}
+
+type verifiedFile struct {
+	size    int64
+	modTime int64
+	sum     string
+}
+
+type Option func(*Catalog)
+
+func WithBaseURL(baseURL string) Option {
+	return func(c *Catalog) {
+		c.baseURL = strings.TrimRight(baseURL, "/")
+	}
+}
+
+// WithEntrySHA256 overrides one pinned digest. It is for isolated download
+// fixtures whose bytes intentionally differ from the production source.
+func WithEntrySHA256(id string, checksum string) Option {
+	return func(c *Catalog) {
+		c.checksums[id] = checksum
+	}
+}
+
+func NewDefault(modelRoot string, options ...Option) *Catalog {
+	if modelRoot == "" {
+		modelRoot = FindModelRoot()
+	}
+
+	catalog := &Catalog{
+		entries:     map[string]Entry{},
+		downloading: map[string]bool{},
+		order:       []string{},
+		baseURL:     defaultBaseURL,
+		modelRoot:   filepath.Clean(modelRoot),
+		client:      http.DefaultClient,
+		checksums:   map[string]string{},
+		verified:    map[string]verifiedFile{},
+	}
+	for _, option := range options {
+		option(catalog)
+	}
+
+	catalog.add(Entry{
+		ID:         "gemma4-gguf",
+		Repo:       "unsloth/gemma-4-E2B-it-qat-GGUF",
+		Filename:   "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+		TargetPath: filepath.Join(modelRoot, "llamacpp", "main", "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"),
+		Runtime:    "llamacpp",
+		Role:       "main",
+		Required:   true,
+		SHA256:     "cd4526493dccbfd6791bee8822e37e30340074d1d4d9aada52ce09afefd6a33a",
+	})
+	catalog.add(Entry{
+		ID:         "qwen35-2b-gguf",
+		Repo:       "unsloth/Qwen3.5-2B-GGUF",
+		Filename:   "Qwen3.5-2B-IQ4_NL.gguf",
+		TargetPath: filepath.Join(modelRoot, "llamacpp", "main", "Qwen3.5-2B-IQ4_NL.gguf"),
+		Runtime:    "llamacpp",
+		Role:       "main",
+		Required:   true,
+		SHA256:     "e430d87ebc5abbb269c2e2461f1a49b9c5dc79847c13c786dc3615d0b116c4ba",
+	})
+	catalog.add(Entry{
+		ID:         "qwen35-08b-gguf",
+		Repo:       "unsloth/Qwen3.5-0.8B-GGUF",
+		Filename:   "Qwen3.5-0.8B-UD-Q8_K_XL.gguf",
+		TargetPath: filepath.Join(modelRoot, "llamacpp", "main", "Qwen3.5-0.8B-UD-Q8_K_XL.gguf"),
+		Runtime:    "llamacpp",
+		Role:       "main",
+		Required:   true,
+		SHA256:     "167183aecc0735359970e977c21a88c7d69112be06aa5d2df27c0d2a23662805",
+	})
+	catalog.add(Entry{
+		ID:         "qwen3-embedding-q8-mungert",
+		Repo:       "Mungert/Qwen3-Embedding-0.6B-GGUF",
+		Filename:   "Qwen3-Embedding-0.6B-q8_0.gguf",
+		TargetPath: filepath.Join(modelRoot, "llamacpp", "embedding", "Qwen3-Embedding-0.6B-q8_0.gguf"),
+		Runtime:    "llamacpp",
+		Role:       "embedding",
+		Required:   true,
+		SHA256:     "a0e820fb3f8f448d3582862f9161bfaf58a63f89b46353f061e017597655821c",
+	})
+	catalog.add(Entry{
+		ID:         "qwen3-embedding-iq4-mungert",
+		Repo:       "Mungert/Qwen3-Embedding-0.6B-GGUF",
+		Filename:   "Qwen3-Embedding-0.6B-iq4_nl.gguf",
+		TargetPath: filepath.Join(modelRoot, "llamacpp", "embedding", "Qwen3-Embedding-0.6B-iq4_nl.gguf"),
+		Runtime:    "llamacpp",
+		Role:       "embedding",
+		Required:   true,
+		SHA256:     "2cb2b1feb724fa6feb997133a5577fe9bdc9f1fbaad38f0bd8ac77652507cd7e",
+	})
+	catalog.add(Entry{
+		ID:         "qwen3-reranker-q4km",
+		Repo:       "Voodisss/Qwen3-Reranker-0.6B-GGUF-llama_cpp",
+		Filename:   "Qwen3-Reranker-0.6B-Q4_K_M.gguf",
+		TargetPath: filepath.Join(modelRoot, "llamacpp", "reranking", "Qwen3-Reranker-0.6B-Q4_K_M.gguf"),
+		Runtime:    "llamacpp",
+		Role:       "reranking",
+		Required:   true,
+		SHA256:     "c04f5f5657c52e04538c455e8c62817db3d3b795b39e9f547f8581510445f075",
+	})
+	catalog.add(Entry{
+		ID:         "gemma4-litert",
+		Repo:       "litert-community/gemma-4-E2B-it-litert-lm",
+		Filename:   "gemma-4-E2B-it.litertlm",
+		TargetPath: filepath.Join(modelRoot, "litert", "main", "gemma-4-E2B-it.litertlm"),
+		Runtime:    "litert",
+		Role:       "main",
+		Required:   true,
+		SHA256:     "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+	})
+	catalog.refreshLocked()
+	return catalog
+}
+
+func DefaultSetupModelIDs() []string {
+	return []string{"gemma4-litert", "qwen3-embedding-iq4-mungert", "qwen3-reranker-q4km"}
+}
+
+func FindModelRoot() string {
+	for _, candidate := range modelRootCandidates() {
+		if stat, err := os.Stat(candidate); err == nil && stat.IsDir() {
+			return candidate
+		}
+	}
+	return "models"
+}
+
+func (c *Catalog) Entries() []Entry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.refreshLocked()
+	return c.entriesLocked()
+}
+
+func (c *Catalog) Download(ctx context.Context, id string, options ...DownloadOption) (Entry, error) {
+	downloadOptions := DownloadOptions{}
+	for _, option := range options {
+		option(&downloadOptions)
+	}
+
+	c.mu.Lock()
+	entry, ok := c.entries[id]
+	if !ok {
+		c.mu.Unlock()
+		return Entry{}, fmt.Errorf("model catalog entry %q not found", id)
+	}
+	if c.downloading[id] {
+		c.mu.Unlock()
+		return entry, fmt.Errorf("model catalog entry %q is already downloading", id)
+	}
+	c.downloading[id] = true
+	entry.State = StateDownloading
+	entry.LastError = ""
+	c.entries[id] = entry
+	c.mu.Unlock()
+
+	updated, err := c.download(ctx, entry, downloadOptions.Source)
+	if err != nil {
+		safeErr := redactedDownloadError(err, downloadOptions.Source)
+		c.mu.Lock()
+		delete(c.downloading, id)
+		entry = c.entries[id]
+		entry.State = StateError
+		entry.LastError = safeErr.Error()
+		c.entries[id] = entry
+		c.mu.Unlock()
+		return entry, safeErr
+	}
+
+	c.mu.Lock()
+	delete(c.downloading, id)
+	c.entries[id] = updated
+	c.mu.Unlock()
+	return updated, nil
+}
+
+func (c *Catalog) Delete(ctx context.Context, id string) (Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return Entry{}, err
+	}
+	c.mu.Lock()
+	entry, ok := c.entries[id]
+	if !ok {
+		c.mu.Unlock()
+		return Entry{}, fmt.Errorf("model catalog entry %q not found", id)
+	}
+	if c.downloading[id] {
+		c.mu.Unlock()
+		return entry, fmt.Errorf("model catalog entry %q is downloading", id)
+	}
+	if err := ensureInside(c.modelRoot, entry.TargetPath); err != nil {
+		c.mu.Unlock()
+		return entry, err
+	}
+	targetPath := entry.TargetPath
+	c.mu.Unlock()
+
+	if stat, err := os.Lstat(targetPath); err == nil {
+		if stat.IsDir() {
+			return entry, fmt.Errorf("refuse to delete model directory %q", targetPath)
+		}
+		if err := os.Remove(targetPath); err != nil {
+			return entry, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return entry, err
+	}
+	if err := ctx.Err(); err != nil {
+		return entry, err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.verified, targetPath)
+	c.refreshLocked()
+	return c.entries[id], nil
+}
+
+func (c *Catalog) ValidateDeletes(ctx context.Context, ids []string) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	entries := make([]Entry, 0, len(ids))
+	for _, id := range ids {
+		entry, ok := c.entries[id]
+		if !ok {
+			return nil, fmt.Errorf("model catalog entry %q not found", id)
+		}
+		if c.downloading[id] {
+			return nil, fmt.Errorf("model catalog entry %q is downloading", id)
+		}
+		if err := ensureInside(c.modelRoot, entry.TargetPath); err != nil {
+			return nil, err
+		}
+		if stat, err := os.Lstat(entry.TargetPath); err == nil && stat.IsDir() {
+			return nil, fmt.Errorf("refuse to delete model directory %q", entry.TargetPath)
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func (c *Catalog) add(entry Entry) {
+	if checksum, ok := c.checksums[entry.ID]; ok {
+		entry.SHA256 = checksum
+	}
+	entry.State = StateMissing
+	c.entries[entry.ID] = entry
+	c.order = append(c.order, entry.ID)
+}
+
+func (c *Catalog) refreshLocked() {
+	for id, entry := range c.entries {
+		stat, err := os.Stat(entry.TargetPath)
+		if err == nil && !stat.IsDir() {
+			entry.SizeBytes = stat.Size()
+			entry.BytesDownloaded = stat.Size()
+			if err := c.verifyExistingLocked(entry); err != nil {
+				delete(c.verified, entry.TargetPath)
+				entry.State = StateError
+				entry.LastError = err.Error()
+			} else {
+				entry.State = StatePresent
+				entry.LastError = ""
+			}
+		} else if entry.State != StateDownloading && entry.State != StateError {
+			entry.State = StateMissing
+			entry.SizeBytes = 0
+			entry.BytesDownloaded = 0
+			delete(c.verified, entry.TargetPath)
+		}
+		c.entries[id] = entry
+	}
+}
+
+func (c *Catalog) entriesLocked() []Entry {
+	entries := make([]Entry, 0, len(c.order))
+	for _, id := range c.order {
+		entries = append(entries, c.entries[id])
+	}
+	return entries
+}
+
+func (c *Catalog) download(ctx context.Context, entry Entry, source DownloadSource) (Entry, error) {
+	if _, err := expectedSHA256(entry); err != nil {
+		return Entry{}, err
+	}
+	if err := c.verifyExisting(entry); err != nil && !errors.Is(err, ErrSHA256Mismatch) {
+		return Entry{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(entry.TargetPath), 0o755); err != nil {
+		return Entry{}, fmt.Errorf("create model directory: %w", err)
+	}
+
+	partialPath := entry.TargetPath + ".part"
+	completed := false
+	defer func() {
+		if !completed {
+			_ = os.Remove(partialPath)
+		}
+	}()
+
+	requestURL, authUser, authPassword, err := c.downloadURL(entry, source)
+	if err != nil {
+		return Entry{}, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	if err != nil {
+		return Entry{}, fmt.Errorf("create model download request: %w", err)
+	}
+	if authUser != "" {
+		request.SetBasicAuth(authUser, authPassword)
+	} else if token := huggingFaceToken(); token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	response, err := c.client.Do(request)
+	if err != nil {
+		return Entry{}, fmt.Errorf("download model %q: %w", entry.ID, err)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		return Entry{}, fmt.Errorf(
+			"download model %q: status %d: %s",
+			entry.ID,
+			response.StatusCode,
+			redact.FromEnv(strings.TrimSpace(string(body))),
+		)
+	}
+
+	file, err := os.OpenFile(partialPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return Entry{}, fmt.Errorf("open partial model file: %w", err)
+	}
+	hash := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(file, hash), response.Body)
+	closeErr := file.Close()
+	if copyErr != nil {
+		return Entry{}, fmt.Errorf("write partial model file: %w", copyErr)
+	}
+	if closeErr != nil {
+		return Entry{}, fmt.Errorf("close partial model file: %w", closeErr)
+	}
+	actual := hex.EncodeToString(hash.Sum(nil))
+	expected, _ := expectedSHA256(entry)
+	if actual != expected {
+		return Entry{}, fmt.Errorf("%w for model %q: expected %s, got %s", ErrSHA256Mismatch, entry.ID, expected, actual)
+	}
+	if err := os.Rename(partialPath, entry.TargetPath); err != nil {
+		return Entry{}, fmt.Errorf("rename partial model file: %w", err)
+	}
+	completed = true
+
+	entry.State = StatePresent
+	entry.BytesDownloaded = written
+	entry.SizeBytes = contentLength(response, written)
+	entry.LastError = ""
+	c.cacheVerified(entry.TargetPath, written, actual)
+	return entry, nil
+}
+
+func expectedSHA256(entry Entry) (string, error) {
+	checksum := strings.ToLower(strings.TrimSpace(entry.SHA256))
+	if checksum == "" {
+		return "", fmt.Errorf("%w for model %q", ErrMissingSHA256, entry.ID)
+	}
+	if len(checksum) != sha256.Size*2 {
+		return "", fmt.Errorf("invalid pinned SHA-256 for model %q", entry.ID)
+	}
+	if _, err := hex.DecodeString(checksum); err != nil {
+		return "", fmt.Errorf("invalid pinned SHA-256 for model %q", entry.ID)
+	}
+	return checksum, nil
+}
+
+func (c *Catalog) verifyExisting(entry Entry) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.verifyExistingLocked(entry)
+}
+
+func (c *Catalog) verifyExistingLocked(entry Entry) error {
+	stat, err := os.Stat(entry.TargetPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat existing model file: %w", err)
+	}
+	if stat.IsDir() {
+		return fmt.Errorf("existing model target %q is a directory", entry.TargetPath)
+	}
+	expected, err := expectedSHA256(entry)
+	if err != nil {
+		return err
+	}
+	key := verifiedFile{size: stat.Size(), modTime: stat.ModTime().UnixNano(), sum: expected}
+	cached, ok := c.verified[entry.TargetPath]
+	if ok && cached == key {
+		return nil
+	}
+
+	file, err := os.Open(entry.TargetPath)
+	if err != nil {
+		return fmt.Errorf("open existing model file: %w", err)
+	}
+	hash := sha256.New()
+	_, copyErr := io.Copy(hash, file)
+	closeErr := file.Close()
+	if copyErr != nil {
+		return fmt.Errorf("hash existing model file: %w", copyErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close existing model file: %w", closeErr)
+	}
+	actual := hex.EncodeToString(hash.Sum(nil))
+	if actual != expected {
+		return fmt.Errorf("%w for existing model %q: expected %s, got %s", ErrSHA256Mismatch, entry.ID, expected, actual)
+	}
+	c.verified[entry.TargetPath] = key
+	return nil
+}
+
+func (c *Catalog) cacheVerified(targetPath string, size int64, checksum string) {
+	stat, err := os.Stat(targetPath)
+	if err != nil || stat.IsDir() || stat.Size() != size {
+		return
+	}
+	c.mu.Lock()
+	c.verified[targetPath] = verifiedFile{size: size, modTime: stat.ModTime().UnixNano(), sum: checksum}
+	c.mu.Unlock()
+}
+
+func (c *Catalog) downloadURL(entry Entry, source DownloadSource) (string, string, string, error) {
+	switch downloadSourceType(source) {
+	case DownloadSourceHuggingFace:
+		return c.huggingFaceDownloadURL(entry)
+	case DownloadSourceNextcloud:
+		return c.nextcloudDownloadURL(entry, source)
+	default:
+		return "", "", "", fmt.Errorf("%w: unsupported source type", ErrInvalidDownloadSource)
+	}
+}
+
+func (c *Catalog) huggingFaceDownloadURL(entry Entry) (string, string, string, error) {
+	if c.baseURL == "" {
+		return "", "", "", errors.New("model download base URL is not configured")
+	}
+	base, err := url.Parse(c.baseURL)
+	if err != nil {
+		return "", "", "", fmt.Errorf("parse model download base URL: %w", err)
+	}
+	base.Path = strings.TrimRight(base.Path, "/") + "/" + entry.Repo + "/resolve/main/" + entry.Filename
+	base.RawQuery = ""
+	base.Fragment = ""
+	return base.String(), "", "", nil
+}
+
+func (c *Catalog) nextcloudDownloadURL(entry Entry, source DownloadSource) (string, string, string, error) {
+	share, token, err := parseNextcloudShare(source.PublicShareURL)
+	if err != nil {
+		return "", "", "", err
+	}
+	relativePath := filepath.ToSlash(c.modelRelativePath(entry))
+	share.Path = "/" + strings.TrimPrefix(path.Join(strings.TrimSuffix(share.Path, "/"), "public.php", "webdav", relativePath), "/")
+	share.RawQuery = ""
+	share.Fragment = ""
+	share.RawPath = ""
+	return share.String(), token, "", nil
+}
+
+func parseNextcloudShare(rawURL string) (*url.URL, string, error) {
+	shareURL, err := url.ParseRequestURI(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: malformed nextcloud public share URL", ErrInvalidDownloadSource)
+	}
+	if shareURL.Scheme != "http" && shareURL.Scheme != "https" || shareURL.Host == "" {
+		return nil, "", fmt.Errorf("%w: malformed nextcloud public share URL", ErrInvalidDownloadSource)
+	}
+	parts := strings.Split(strings.Trim(shareURL.Path, "/"), "/")
+	for index, part := range parts {
+		if part != "s" || index+1 >= len(parts) || index+2 != len(parts) || strings.TrimSpace(parts[index+1]) == "" {
+			continue
+		}
+		prefix := parts[:index]
+		if len(prefix) > 0 && prefix[len(prefix)-1] == "index.php" {
+			prefix = prefix[:len(prefix)-1]
+		}
+		shareURL.Path = "/" + strings.Join(prefix, "/")
+		shareURL.User = nil
+		return shareURL, parts[index+1], nil
+	}
+	return nil, "", fmt.Errorf("%w: malformed nextcloud public share URL", ErrInvalidDownloadSource)
+}
+
+func downloadSourceType(source DownloadSource) string {
+	sourceType := strings.TrimSpace(strings.ToLower(source.Type))
+	if sourceType == "" {
+		return DownloadSourceHuggingFace
+	}
+	return sourceType
+}
+
+func (c *Catalog) modelRelativePath(entry Entry) string {
+	if rel, err := filepath.Rel(c.modelRoot, filepath.Clean(entry.TargetPath)); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return rel
+	}
+	clean := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(entry.TargetPath)), "/")
+	return strings.TrimPrefix(clean, "models/")
+}
+
+func redactedDownloadError(err error, source DownloadSource) error {
+	if err == nil {
+		return nil
+	}
+	redacted := redactDownloadText(err.Error(), source)
+	if errors.Is(err, ErrInvalidDownloadSource) {
+		return fmt.Errorf("%w: %s", ErrInvalidDownloadSource, strings.TrimPrefix(redacted, ErrInvalidDownloadSource.Error()+": "))
+	}
+	if redacted == err.Error() {
+		return err
+	}
+	return errors.New(redacted)
+}
+
+func redactDownloadText(text string, source DownloadSource) string {
+	text = redact.FromEnv(text)
+	if source.PublicShareURL != "" {
+		text = redact.Secrets(text, source.PublicShareURL)
+		if _, token, err := parseNextcloudShare(source.PublicShareURL); err == nil {
+			text = redact.Secrets(text, token, base64.StdEncoding.EncodeToString([]byte(token+":")))
+		}
+	}
+	return text
+}
+
+func huggingFaceToken() string {
+	if token := strings.TrimSpace(os.Getenv("HF_TOKEN")); token != "" {
+		return token
+	}
+	return strings.TrimSpace(os.Getenv("HUGGING_FACE_HUB_TOKEN"))
+}
+
+func contentLength(response *http.Response, fallback int64) int64 {
+	value := strings.TrimSpace(response.Header.Get("content-length"))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || parsed < 0 {
+		return fallback
+	}
+	return parsed
+}
+
+func modelRootCandidates() []string {
+	candidates := []string{"models", filepath.Join("..", "models"), filepath.Join("..", "..", "models")}
+	if currentExe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(currentExe)
+		candidates = append(candidates,
+			filepath.Join(dir, "models"),
+			filepath.Join(dir, "..", "models"),
+			filepath.Join(dir, "..", "..", "models"),
+			filepath.Join(dir, "..", "..", "..", "models"),
+		)
+	}
+	return candidates
+}
+
+func ensureInside(root string, target string) error {
+	absRoot, err := filepath.Abs(filepath.Clean(root))
+	if err != nil {
+		return err
+	}
+	absTarget, err := filepath.Abs(filepath.Clean(target))
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return err
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("path %q is outside model root %q", target, root)
+	}
+	return nil
+}

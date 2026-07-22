@@ -1,0 +1,812 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"g0litellama/internal/backendreadiness"
+	"g0litellama/internal/catalog"
+	"g0litellama/internal/control"
+	"g0litellama/internal/hardware"
+	"g0litellama/internal/proxy"
+	"g0litellama/internal/runtimeconfig"
+	"g0litellama/internal/store"
+)
+
+const (
+	// Native JSON/admin requests are small control messages, not model traffic.
+	maxNativeRequestBytes        = 1 << 20
+	maxMultimodalRequestBytes    = 10 << 20
+	maxMultimodalAttachmentBytes = 7 << 20
+)
+
+type BackendStatus struct {
+	Backend string `json:"backend"`
+	State   string `json:"state"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+type StatusResponse struct {
+	State            string                 `json:"state"`
+	Backends         []BackendStatus        `json:"backends"`
+	Detail           string                 `json:"detail,omitempty"`
+	Persistence      string                 `json:"persistence"`
+	PersistenceError string                 `json:"persistenceError,omitempty"`
+	Runtime          *runtimeStatusResponse `json:"runtime,omitempty"`
+	Capabilities     Capabilities           `json:"capabilities"`
+}
+
+type BackendReporter func(context.Context) ([]BackendStatus, error)
+
+type HardwareCollector interface {
+	Inventory(context.Context) (hardware.Inventory, error)
+}
+
+type WebSocketKeepaliveConfig struct {
+	PingInterval time.Duration
+	PongTimeout  time.Duration
+}
+
+type Options struct {
+	Proxy              *proxy.Proxy
+	AllowedOrigins     []string
+	RuntimeReporter    func() control.RuntimeStatus
+	RuntimeController  control.RuntimeController
+	RunnerController   control.RunnerController
+	Logs               *LogBroadcaster
+	StatusEvents       *StatusBroadcaster
+	BackendReporter    BackendReporter
+	BackendConfigPath  string
+	HardwareCollector  HardwareCollector
+	MultimodalRunner   MultimodalRunner
+	ModelCatalog       *catalog.Catalog
+	RuntimeInstaller   control.RuntimeInstaller
+	Operations         control.Operations
+	CommandBus         *store.CommandBus
+	Maintenance        control.MaintenanceService
+	WebSocketKeepalive *WebSocketKeepaliveConfig
+}
+
+type Server struct {
+	proxy              *proxy.Proxy
+	allowedOrigins     map[string]struct{}
+	runtimeReporter    func() control.RuntimeStatus
+	runtimeController  control.RuntimeController
+	runnerController   control.RunnerController
+	logs               *LogBroadcaster
+	statusEvents       *StatusBroadcaster
+	backendReporter    BackendReporter
+	backendConfigPath  string
+	backendStatusMu    sync.Mutex
+	backendStatusCache []BackendStatus
+	backendStatusAt    time.Time
+	backendStatusBusy  bool
+	hardwareCollector  HardwareCollector
+	multimodalRunner   MultimodalRunner
+	modelCatalog       *catalog.Catalog
+	runtimeInstaller   control.RuntimeInstaller
+	operations         control.Operations
+	commandBus         *store.CommandBus
+	maintenance        control.MaintenanceService
+	wsKeepalive        WebSocketKeepaliveConfig
+	lifecycleCtx       context.Context
+	lifecycleCancel    context.CancelFunc
+	closeOnce          sync.Once
+	webSocketMu        sync.Mutex
+	webSocketConns     map[net.Conn]struct{}
+	webSocketWG        sync.WaitGroup
+	webSocketsClosed   bool
+}
+
+func New(options Options) *Server {
+	allowedOrigins := options.AllowedOrigins
+	if len(allowedOrigins) == 0 {
+		allowedOrigins = []string{
+			"http://127.0.0.1:5173",
+			"http://localhost:5173",
+		}
+	}
+
+	originSet := make(map[string]struct{}, len(allowedOrigins))
+	for _, origin := range allowedOrigins {
+		if normalized := normalizeOrigin(origin); normalized != "" {
+			originSet[normalized] = struct{}{}
+		}
+	}
+
+	logs := options.Logs
+	if logs == nil {
+		logs = NewLogBroadcaster(256)
+	}
+	statusEvents := options.StatusEvents
+	if statusEvents == nil {
+		statusEvents = NewStatusBroadcaster()
+	}
+	hardwareCollector := options.HardwareCollector
+	if hardwareCollector == nil {
+		collector := hardware.NewCollector()
+		hardwareCollector = collector
+	}
+	wsKeepalive := defaultWebSocketKeepaliveConfig()
+	if options.WebSocketKeepalive != nil {
+		wsKeepalive = *options.WebSocketKeepalive
+		if wsKeepalive.PingInterval <= 0 {
+			wsKeepalive.PingInterval = defaultWebSocketKeepaliveConfig().PingInterval
+		}
+		if wsKeepalive.PongTimeout <= 0 {
+			wsKeepalive.PongTimeout = defaultWebSocketKeepaliveConfig().PongTimeout
+		}
+	}
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
+	operationBus := options.CommandBus
+	if operationBus == nil {
+		operationBus = store.NewCommandBus(store.AppState{})
+	}
+
+	s := &Server{
+		proxy:             options.Proxy,
+		allowedOrigins:    originSet,
+		runtimeReporter:   options.RuntimeReporter,
+		runtimeController: options.RuntimeController,
+		runnerController:  options.RunnerController,
+		logs:              logs,
+		statusEvents:      statusEvents,
+		backendReporter:   options.BackendReporter,
+		backendConfigPath: options.BackendConfigPath,
+		hardwareCollector: hardwareCollector,
+		multimodalRunner:  options.MultimodalRunner,
+		modelCatalog:      options.ModelCatalog,
+		runtimeInstaller:  options.RuntimeInstaller,
+		operations:        options.Operations,
+		commandBus:        options.CommandBus,
+		maintenance:       options.Maintenance,
+		wsKeepalive:       wsKeepalive,
+		lifecycleCtx:      lifecycleCtx,
+		lifecycleCancel:   lifecycleCancel,
+		webSocketConns:    make(map[net.Conn]struct{}),
+	}
+	if s.operations == nil {
+		s.operations = control.NewOperations(control.OperationsOptions{
+			Context:          lifecycleCtx,
+			CommandBus:       operationBus,
+			RunnerController: options.RunnerController,
+			ModelCatalog:     options.ModelCatalog,
+			RuntimeInstaller: options.RuntimeInstaller,
+			Maintenance:      options.Maintenance,
+		})
+	}
+	s.wireProxyObservation()
+	return s
+}
+
+func (s *Server) Close() {
+	s.closeOnce.Do(func() {
+		s.lifecycleCancel()
+		if s.operations != nil {
+			s.operations.Close()
+		}
+
+		s.webSocketMu.Lock()
+		s.webSocketsClosed = true
+		connections := make([]net.Conn, 0, len(s.webSocketConns))
+		for conn := range s.webSocketConns {
+			connections = append(connections, conn)
+		}
+		s.webSocketMu.Unlock()
+		for _, conn := range connections {
+			_ = conn.Close()
+		}
+		s.webSocketWG.Wait()
+	})
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	s.registerNativeRoutes(mux)
+	mux.HandleFunc("/v1/", s.handleProxy)
+	mux.HandleFunc("/v1", s.handleProxy)
+
+	return s.withCORS(mux)
+}
+
+func (s *Server) handleHardware(w http.ResponseWriter, r *http.Request) {
+	if !RequireActionMethod(w, r, http.MethodGet) {
+		return
+	}
+	inventory, err := s.hardwareCollector.Inventory(r.Context())
+	if err != nil {
+		WriteActionAPIError(w, err)
+		return
+	}
+	WriteActionJSON(w, inventory)
+}
+
+func (s *Server) handleBackendReadiness(w http.ResponseWriter, r *http.Request) {
+	if !RequireActionMethod(w, r, http.MethodGet) {
+		return
+	}
+	inventory, err := s.hardwareCollector.Inventory(r.Context())
+	if err != nil {
+		WriteActionAPIError(w, err)
+		return
+	}
+	status, err := runtimeconfig.Load(s.backendConfigPath)
+	if err != nil {
+		WriteActionAPIError(w, err)
+		return
+	}
+	WriteActionJSON(w, backendreadiness.Evaluate(inventory, status))
+}
+
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		WriteActionAPIError(w, ErrActionMethodNotAllowed)
+		return
+	}
+	if s.commandBus != nil {
+		s.handleGetStateModels(w, r)
+		return
+	}
+	if s.modelCatalog == nil {
+		WriteActionAPIError(w, actionAPIError(http.StatusServiceUnavailable, "model catalog is not configured"))
+		return
+	}
+
+	w.Header().Set("content-type", "application/json")
+	if err := json.NewEncoder(w).Encode(struct {
+		Models []catalog.Entry `json:"models"`
+	}{
+		Models: s.modelCatalog.Entries(),
+	}); err != nil {
+		WriteActionAPIError(w, actionAPIError(http.StatusInternalServerError, "encode model catalog"))
+	}
+}
+
+func (s *Server) handleRunners(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && s.commandBus != nil {
+		s.handleGetStateRunners(w, r)
+		return
+	}
+	body, err := readNativeRequestBody(w, r)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errNativeRequestTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		WriteActionAPIError(w, actionAPIError(status, "read runner request"))
+		return
+	}
+
+	writeRawAPIResponse(
+		w,
+		s.runnerAPIResponse(r.Context(), r.Method, r.URL.Path, body),
+	)
+}
+
+func (s *Server) handleRunnerAction(w http.ResponseWriter, r *http.Request) {
+	body, err := readNativeRequestBody(w, r)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errNativeRequestTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		WriteActionAPIError(w, actionAPIError(status, "read runner request"))
+		return
+	}
+
+	writeRawAPIResponse(
+		w,
+		s.runnerAPIResponse(r.Context(), r.Method, r.URL.Path, body),
+	)
+}
+
+type rawAPIResponse struct {
+	status      int
+	contentType string
+	body        []byte
+}
+
+type openAIModelsResponse struct {
+	Object string              `json:"object"`
+	Data   []openAIModelRecord `json:"data"`
+}
+
+type openAIModelRecord struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Created int64  `json:"created"`
+	OwnedBy string `json:"owned_by"`
+}
+
+type openAIErrorResponse struct {
+	Error openAIError `json:"error"`
+}
+
+type openAIError struct {
+	Message string  `json:"message"`
+	Type    string  `json:"type"`
+	Param   *string `json:"param"`
+	Code    string  `json:"code"`
+}
+
+func (s *Server) runnerAPIResponse(
+	ctx context.Context,
+	method string,
+	path string,
+	body []byte,
+) rawAPIResponse {
+	if s.runnerController == nil {
+		return actionAPIErrorResponse(
+			http.StatusServiceUnavailable,
+			"runner controller is not configured",
+		)
+	}
+
+	switch {
+	case path == "/g0litellama/v1/runners":
+		return s.runnerCollectionAPIResponse(ctx, method, body)
+	case strings.HasPrefix(path, "/g0litellama/v1/runners/"):
+		return s.runnerResourceAPIResponse(ctx, method, path, body)
+	default:
+		return actionAPIErrorResponse(http.StatusNotFound, "not found")
+	}
+}
+
+func (s *Server) runnerCollectionAPIResponse(
+	ctx context.Context,
+	method string,
+	body []byte,
+) rawAPIResponse {
+	switch method {
+	case http.MethodGet:
+		return jsonAPIResponse(http.StatusOK, runnerSnapshotListResponseFromControl(s.runnerController.Snapshot()))
+	case http.MethodPost:
+		var spec runnerSpecRequest
+		if err := json.Unmarshal(body, &spec); err != nil {
+			return actionAPIErrorResponse(http.StatusBadRequest, "decode runner request")
+		}
+		runner, err := s.runRunnerOperation(ctx, func(request control.OperationRequest) (control.Operation, error) {
+			return s.operations.CreateRunner(ctx, request, spec.toControl())
+		})
+		if err != nil {
+			return actionAPIErrorResponse(http.StatusBadRequest, err.Error())
+		}
+		return jsonAPIResponse(
+			http.StatusCreated,
+			struct {
+				Runner runnerSnapshotResponse `json:"runner"`
+			}{
+				Runner: runnerSnapshotResponseFromControl(runner),
+			},
+		)
+	default:
+		return actionAPIErrorResponse(http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) runnerResourceAPIResponse(
+	ctx context.Context,
+	method string,
+	path string,
+	body []byte,
+) rawAPIResponse {
+	if method == http.MethodPatch {
+		id, ok := parseRunnerResourcePath(path)
+		if !ok {
+			return actionAPIErrorResponse(http.StatusNotFound, "not found")
+		}
+		var patch runnerPatchRequest
+		if err := json.Unmarshal(body, &patch); err != nil {
+			return actionAPIErrorResponse(http.StatusBadRequest, "decode runner patch")
+		}
+		runner, err := s.runRunnerOperation(ctx, func(request control.OperationRequest) (control.Operation, error) {
+			return s.operations.UpdateRunner(ctx, request, id, patch.toControl())
+		})
+		if err != nil {
+			if errors.Is(err, control.ErrRunnerNotFound) {
+				return actionAPIErrorResponse(http.StatusNotFound, err.Error())
+			}
+			return actionAPIErrorResponse(http.StatusBadRequest, err.Error())
+		}
+		return jsonAPIResponse(
+			http.StatusOK,
+			struct {
+				Runner runnerSnapshotResponse `json:"runner"`
+			}{
+				Runner: runnerSnapshotResponseFromControl(runner),
+			},
+		)
+	}
+
+	if method != http.MethodPost {
+		return actionAPIErrorResponse(http.StatusMethodNotAllowed, "method not allowed")
+	}
+
+	id, action, ok := parseRunnerActionPath(path)
+	if !ok {
+		return actionAPIErrorResponse(http.StatusNotFound, "not found")
+	}
+
+	var (
+		runner control.RunnerSnapshot
+		err    error
+	)
+	switch action {
+	case "start", "stop", "restart", "close":
+		runner, err = s.runRunnerOperation(ctx, func(request control.OperationRequest) (control.Operation, error) {
+			return s.operations.RunnerAction(ctx, request, action, id)
+		})
+	case "route":
+		var request struct {
+			Role string `json:"role"`
+		}
+		if err := json.Unmarshal(body, &request); err != nil {
+			return actionAPIErrorResponse(http.StatusBadRequest, "decode runner route request")
+		}
+		runner, err = s.runRunnerOperation(ctx, func(operationRequest control.OperationRequest) (control.Operation, error) {
+			return s.operations.RouteRunner(ctx, operationRequest, request.Role, id)
+		})
+	default:
+		return actionAPIErrorResponse(http.StatusNotFound, "not found")
+	}
+	if err != nil {
+		if errors.Is(err, control.ErrRunnerNotFound) {
+			return actionAPIErrorResponse(http.StatusNotFound, err.Error())
+		}
+		if action == "route" {
+			return actionAPIErrorResponse(http.StatusBadRequest, err.Error())
+		}
+		return actionAPIErrorResponse(http.StatusBadGateway, err.Error())
+	}
+
+	return jsonAPIResponse(
+		http.StatusOK,
+		struct {
+			Runner runnerSnapshotResponse `json:"runner"`
+		}{
+			Runner: runnerSnapshotResponseFromControl(runner),
+		},
+	)
+}
+
+func parseRunnerResourcePath(path string) (string, bool) {
+	trimmed := strings.TrimPrefix(path, "/g0litellama/v1/runners/")
+	if trimmed == "" || strings.Contains(trimmed, "/") {
+		return "", false
+	}
+
+	id, err := url.PathUnescape(trimmed)
+	if err != nil || strings.TrimSpace(id) == "" {
+		return "", false
+	}
+	return id, true
+}
+
+func parseRunnerActionPath(path string) (string, string, bool) {
+	trimmed := strings.TrimPrefix(path, "/g0litellama/v1/runners/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", false
+	}
+
+	id, err := url.PathUnescape(parts[0])
+	if err != nil || strings.TrimSpace(id) == "" {
+		return "", "", false
+	}
+	return id, parts[1], true
+}
+
+func jsonAPIResponse(status int, value any) rawAPIResponse {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return textAPIResponse(http.StatusInternalServerError, "encode response\n")
+	}
+	return rawAPIResponse{
+		status:      status,
+		contentType: "application/json",
+		body:        append(body, '\n'),
+	}
+}
+
+func textAPIResponse(status int, body string) rawAPIResponse {
+	return rawAPIResponse{
+		status:      status,
+		contentType: "text/plain; charset=utf-8",
+		body:        []byte(body),
+	}
+}
+
+func openAIErrorAPIResponse(status int, message string) rawAPIResponse {
+	return jsonAPIResponse(status, openAIErrorResponse{
+		Error: openAIError{
+			Message: message,
+			Type:    openAIErrorType(status),
+			Code:    actionAPIErrorCode(status),
+		},
+	})
+}
+
+func openAIErrorType(status int) string {
+	if status >= 500 {
+		return "api_error"
+	}
+	return "invalid_request_error"
+}
+
+func (s *Server) runRunnerOperation(ctx context.Context, start func(control.OperationRequest) (control.Operation, error)) (control.RunnerSnapshot, error) {
+	if s.operations == nil {
+		return control.RunnerSnapshot{}, errors.New("operations are not configured")
+	}
+	actionID, err := generateID()
+	if err != nil {
+		return control.RunnerSnapshot{}, fmt.Errorf("generate action id: %w", err)
+	}
+	op, err := start(control.OperationRequest{ID: actionID, Source: store.SourceAPI})
+	if err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	op.Start()
+	result := <-op.Done
+	op.Finish()
+	var panicErr *control.OperationPanicError
+	if errors.As(result.Err, &panicErr) {
+		panic(panicErr.Value)
+	}
+	return result.Runner, result.Err
+}
+
+func (s *Server) openAIModelsAPIResponse(method string) rawAPIResponse {
+	if method != http.MethodGet {
+		return openAIErrorAPIResponse(http.StatusMethodNotAllowed, "method not allowed")
+	}
+	if s.runnerController == nil {
+		return openAIErrorAPIResponse(http.StatusBadGateway, "runner controller is not configured")
+	}
+
+	snapshot := s.runnerController.Snapshot()
+	runnersByID := map[string]control.RunnerSnapshot{}
+	for _, runner := range snapshot.Runners {
+		runnersByID[runner.ID] = runner
+	}
+	seen := map[string]bool{}
+	models := []openAIModelRecord{}
+	for _, role := range []string{"main", "embedding", "reranking"} {
+		runner := runnersByID[snapshot.Routes[role]]
+		modelID := strings.TrimSpace(runner.ModelID)
+		if modelID == "" {
+			modelID = strings.TrimSpace(runner.ID)
+		}
+		if modelID == "" || seen[modelID] {
+			continue
+		}
+		seen[modelID] = true
+		models = append(models, openAIModelRecord{
+			ID:      modelID,
+			Object:  "model",
+			OwnedBy: "g0litellama",
+		})
+	}
+	return jsonAPIResponse(http.StatusOK, openAIModelsResponse{
+		Object: "list",
+		Data:   models,
+	})
+}
+
+func writeRawAPIResponse(w http.ResponseWriter, response rawAPIResponse) {
+	w.Header().Set("content-type", response.contentType)
+	w.WriteHeader(response.status)
+	if len(response.body) == 0 {
+		return
+	}
+	_, _ = w.Write(response.body)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if !RequireActionMethod(w, r, http.MethodGet) {
+		return
+	}
+	WriteActionJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if !RequireActionMethod(w, r, http.MethodGet) {
+		return
+	}
+	w.Header().Set("content-type", "application/json")
+	response := s.statusResponse(r.Context())
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		WriteActionAPIError(w, actionAPIError(http.StatusInternalServerError, "encode status response"))
+	}
+}
+
+func (s *Server) statusResponse(ctx context.Context) StatusResponse {
+	state := "available"
+	detail := "g0liteLLaMa ready. Backend probing is pending."
+	var runtimeStatus *runtimeStatusResponse
+	runtimeState := ""
+
+	if nextStatus, ok := s.runtimeStatus(); ok {
+		responseStatus := runtimeStatusResponseFromControl(nextStatus)
+		runtimeStatus = &responseStatus
+		runtimeState = nextStatus.State
+		if nextStatus.Detail != "" {
+			detail = nextStatus.Detail
+		}
+		if isUnavailableRuntimeState(nextStatus.State) {
+			state = "unavailable"
+		}
+	}
+
+	if s.proxy != nil {
+		if lastErr := s.proxy.LastError(); lastErr != "" {
+			detail = strings.TrimSpace(detail + " last upstream error: " + lastErr)
+		}
+	}
+
+	persistence := "memory"
+	persistenceError := ""
+	if s.commandBus != nil && s.commandBus.HasEventLog() {
+		persistence = "sqlite"
+		if err := s.commandBus.PersistenceError(); err != nil {
+			persistenceError = err.Error()
+		}
+	}
+
+	return StatusResponse{
+		State:            state,
+		Backends:         s.backendStatuses(ctx, runtimeState),
+		Detail:           detail,
+		Persistence:      persistence,
+		PersistenceError: persistenceError,
+		Runtime:          runtimeStatus,
+		Capabilities:     s.capabilities(runtimeState),
+	}
+}
+
+func (s *Server) runtimeStatus() (control.RuntimeStatus, bool) {
+	if s.runtimeController != nil {
+		status := s.runtimeController.Status()
+		if s.logs != nil && status.LogSequence == 0 {
+			status.LogSequence = s.logs.LatestSeq()
+		}
+		return status, true
+	}
+	if s.runtimeReporter != nil {
+		status := s.runtimeReporter()
+		if s.logs != nil && status.LogSequence == 0 {
+			status.LogSequence = s.logs.LatestSeq()
+		}
+		return status, true
+	}
+
+	return control.RuntimeStatus{}, false
+}
+
+func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v1/models" && (s.runnerController != nil || s.proxy == nil) {
+		writeRawAPIResponse(w, s.openAIModelsAPIResponse(r.Method))
+		return
+	}
+	if r.URL.Path == "/v1/rerank" && s.handleMainModelRerank(w, r) {
+		return
+	}
+	if s.proxy == nil {
+		http.Error(w, "upstream proxy is not configured", http.StatusBadGateway)
+		return
+	}
+	if !s.proxy.HasTargetForPath(r.URL.Path) {
+		http.Error(w, "no routed runner for "+r.URL.Path, http.StatusNotImplemented)
+		return
+	}
+
+	s.proxy.ServeHTTP(w, r)
+}
+
+func (s *Server) handleModelDownload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		WriteActionAPIError(w, ErrActionMethodNotAllowed)
+		return
+	}
+	if s.modelCatalog == nil {
+		WriteActionAPIError(w, actionAPIError(http.StatusServiceUnavailable, "model catalog is not configured"))
+		return
+	}
+
+	var request catalog.DownloadRequest
+	if err := decodeNativeRequestJSON(w, r, &request); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errNativeRequestTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		WriteActionAPIError(w, actionAPIError(status, "decode model download request"))
+		return
+	}
+	if strings.TrimSpace(request.ID) == "" {
+		WriteActionAPIError(w, actionAPIError(http.StatusBadRequest, "model id is required"))
+		return
+	}
+
+	if s.operations == nil {
+		WriteActionAPIError(w, actionAPIError(http.StatusServiceUnavailable, "operations are not configured"))
+		return
+	}
+	id, err := generateID()
+	if err != nil {
+		WriteActionAPIError(w, actionAPIError(http.StatusInternalServerError, "generate action id"))
+		return
+	}
+	op, err := s.operations.DownloadModel(r.Context(), control.OperationRequest{ID: id, Source: store.SourceAPI}, request)
+	if err == nil {
+		op.Start()
+		result := <-op.Done
+		op.Finish()
+		entry := result.Model
+		err = result.Err
+		if err == nil {
+			w.Header().Set("content-type", "application/json")
+			if err := json.NewEncoder(w).Encode(struct {
+				Model catalog.Entry `json:"model"`
+			}{
+				Model: entry,
+			}); err != nil {
+				WriteActionAPIError(w, actionAPIError(http.StatusInternalServerError, "encode model download response"))
+			}
+			return
+		}
+	}
+	if err != nil {
+		if errors.Is(err, catalog.ErrInvalidDownloadSource) {
+			WriteActionAPIError(w, actionAPIError(http.StatusBadRequest, err.Error()))
+			return
+		}
+		WriteActionAPIError(w, actionAPIError(http.StatusBadGateway, err.Error()))
+		return
+	}
+
+}
+
+func (s *Server) withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		allowed := s.isAllowedOrigin(origin)
+		if allowed {
+			w.Header().Set("Access-Control-Allow-Origin", normalizeOrigin(origin))
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Headers", "content-type")
+			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS")
+		}
+
+		if r.Method == http.MethodOptions {
+			if origin != "" && !allowed {
+				http.Error(w, "origin is not allowed", http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) isAllowedOrigin(origin string) bool {
+	normalized := normalizeOrigin(origin)
+	if normalized == "" {
+		return false
+	}
+
+	_, ok := s.allowedOrigins[normalized]
+	return ok
+}
+
+func normalizeOrigin(origin string) string {
+	return strings.TrimRight(strings.TrimSpace(origin), "/")
+}

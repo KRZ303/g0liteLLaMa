@@ -1,0 +1,534 @@
+package supervisoradapter
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"g0litellama/internal/control"
+	"g0litellama/internal/store"
+	"g0litellama/internal/supervisor"
+)
+
+// RegistryPersistence is the controller consistency boundary: a successful
+// desired-state change is not reported until its durable registry is accepted.
+type RegistryPersistence func(context.Context, store.RunnerRegistry) error
+
+type RuntimeController struct {
+	supervisor      *supervisor.Supervisor
+	persistRegistry RegistryPersistence
+}
+
+var _ control.RuntimeController = RuntimeController{}
+
+func NewRuntimeController(runtimeSupervisor *supervisor.Supervisor) RuntimeController {
+	return RuntimeController{supervisor: runtimeSupervisor}
+}
+
+func (c RuntimeController) WithRegistryPersistence(persist RegistryPersistence) RuntimeController {
+	c.persistRegistry = persist
+	return c
+}
+
+func (c RuntimeController) Start(
+	ctx context.Context,
+	mode control.RuntimeMode,
+	config control.RuntimeControlConfig,
+) error {
+	if err := c.supervisor.StartDefaultLiteRT(
+		ctx,
+		toSupervisorRuntimeMode(mode),
+		toSupervisorLiteRTPatch(config),
+	); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c RuntimeController) Stop(ctx context.Context) error {
+	if err := c.supervisor.StopRunner(ctx, supervisor.DefaultMainRunnerID); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c RuntimeController) Restart(
+	ctx context.Context,
+	mode control.RuntimeMode,
+	config control.RuntimeControlConfig,
+) error {
+	if err := c.supervisor.RestartDefaultLiteRT(
+		ctx,
+		toSupervisorRuntimeMode(mode),
+		toSupervisorLiteRTPatch(config),
+	); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c RuntimeController) Status() control.RuntimeStatus {
+	return toControlRuntimeStatus(c.supervisor.LegacyStatus())
+}
+
+type RunnerController struct {
+	supervisor      *supervisor.Supervisor
+	liteRTDefaults  func() (string, string)
+	persistRegistry RegistryPersistence
+}
+
+var _ control.RunnerController = RunnerController{}
+
+func (c RunnerController) WithRegistryPersistence(persist RegistryPersistence) RunnerController {
+	c.persistRegistry = persist
+	return c
+}
+
+func NewRunnerController(runtimeSupervisor *supervisor.Supervisor, defaults ...func() (string, string)) RunnerController {
+	controller := RunnerController{supervisor: runtimeSupervisor}
+	if len(defaults) > 0 {
+		controller.liteRTDefaults = defaults[0]
+	}
+	return controller
+}
+
+func (c RunnerController) Snapshot() control.RunnerSnapshotResponse {
+	return toControlRunnerSnapshotResponse(c.supervisor.Snapshot())
+}
+
+func (c RunnerController) CreateRunner(
+	ctx context.Context,
+	spec control.RunnerSpec,
+) (control.RunnerSnapshot, error) {
+	spec = c.withCreateDefaults(spec)
+	previous := c.supervisor.RunnerRegistry()
+	id, err := c.supervisor.CreateRunner(toSupervisorRunnerSpec(spec))
+	if err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	runner, err := c.runner(id)
+	if err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	if err := c.persistChange(ctx, previous); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	return runner, nil
+}
+
+func (c RunnerController) UpdateRunner(
+	ctx context.Context,
+	id string,
+	patch control.RunnerPatch,
+) (control.RunnerSnapshot, error) {
+	current, err := c.runner(id)
+	if err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	patch = c.withUpdateDefaults(current, patch)
+	previous := c.supervisor.RunnerRegistry()
+	if err := c.supervisor.UpdateRunner(id, toSupervisorRunnerPatch(patch)); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	runner, err := c.runner(id)
+	if err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	if err := c.persistChange(ctx, previous); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	return runner, nil
+}
+
+func (c RunnerController) withCreateDefaults(spec control.RunnerSpec) control.RunnerSpec {
+	runtimeName := spec.Runtime
+	if runtimeName == "" {
+		runtimeName = string(supervisor.RuntimeLiteRT)
+	}
+	if !spec.Launch || runtimeName != string(supervisor.RuntimeLiteRT) || c.liteRTDefaults == nil {
+		return spec
+	}
+	executable, modelPath := c.liteRTDefaults()
+	if spec.Executable == "" {
+		spec.Executable = executable
+	}
+	if spec.ModelPath == "" {
+		spec.ModelPath = modelPath
+	}
+	return spec
+}
+
+func (c RunnerController) withUpdateDefaults(current control.RunnerSnapshot, patch control.RunnerPatch) control.RunnerPatch {
+	if c.liteRTDefaults == nil {
+		return patch
+	}
+	runtimeName := current.Runtime
+	if patch.Runtime != "" {
+		runtimeName = patch.Runtime
+	}
+	launch := current.Launch
+	if patch.Launch != nil {
+		launch = *patch.Launch
+	}
+	if !launch || runtimeName != string(supervisor.RuntimeLiteRT) {
+		return patch
+	}
+	executable, modelPath := c.liteRTDefaults()
+	if patch.Executable == "" && (current.Executable == "" || current.Runtime != runtimeName) {
+		patch.Executable = executable
+	}
+	if patch.ModelPath == "" && (current.ModelPath == "" || current.Runtime != runtimeName) {
+		patch.ModelPath = modelPath
+	}
+	return patch
+}
+
+func (c RunnerController) RouteRunner(
+	ctx context.Context,
+	role string,
+	id string,
+) (control.RunnerSnapshot, error) {
+	previous := c.supervisor.RunnerRegistry()
+	runner, err := c.supervisor.RouteRunner(supervisor.Role(role), id)
+	if err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	if err := c.persistChange(ctx, previous); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	return toControlRunnerSnapshot(runner), nil
+}
+
+func (c RunnerController) StartRunner(
+	ctx context.Context,
+	id string,
+) (control.RunnerSnapshot, error) {
+	if _, err := c.runner(id); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	if err := c.supervisor.StartRunner(ctx, id); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	runner, err := c.runner(id)
+	if err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	return runner, nil
+}
+
+func (c RunnerController) StopRunner(
+	ctx context.Context,
+	id string,
+) (control.RunnerSnapshot, error) {
+	if _, err := c.runner(id); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	if err := c.supervisor.StopRunner(ctx, id); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	runner, err := c.runner(id)
+	if err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	return runner, nil
+}
+
+func (c RunnerController) RestartRunner(
+	ctx context.Context,
+	id string,
+) (control.RunnerSnapshot, error) {
+	if _, err := c.runner(id); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	if err := c.supervisor.RestartRunner(ctx, id); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	runner, err := c.runner(id)
+	if err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	return runner, nil
+}
+
+func (c RunnerController) CloseRunner(
+	ctx context.Context,
+	id string,
+) (control.RunnerSnapshot, error) {
+	if _, err := c.runner(id); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	previous := c.supervisor.RunnerRegistry()
+	runner, err := c.supervisor.CloseRunner(ctx, id)
+	if err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	if err := c.persistChange(ctx, previous); err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	return toControlRunnerSnapshot(runner), nil
+}
+
+func (c RunnerController) persistChange(ctx context.Context, previous supervisor.RunnerRegistry) error {
+	if err := c.persist(ctx); err != nil {
+		return errors.Join(err, c.restoreRegistry(previous))
+	}
+	return nil
+}
+
+func (c RunnerController) restoreRegistry(registry supervisor.RunnerRegistry) error {
+	issues := c.supervisor.RestoreRegistry(registry)
+	var err error
+	for _, issue := range issues {
+		err = errors.Join(err, issue.Err)
+	}
+	return err
+}
+
+func (c RunnerController) persist(ctx context.Context) error {
+	if c.persistRegistry == nil {
+		return nil
+	}
+	return c.persistRegistry(ctx, toStoreRunnerRegistry(c.supervisor.RunnerRegistry()))
+}
+
+func (c RuntimeController) persist(ctx context.Context) error {
+	if c.persistRegistry == nil {
+		return nil
+	}
+	return c.persistRegistry(ctx, toStoreRunnerRegistry(c.supervisor.RunnerRegistry()))
+}
+
+func (c RunnerController) runner(id string) (control.RunnerSnapshot, error) {
+	runner, ok := c.supervisor.Runner(id)
+	if !ok {
+		return control.RunnerSnapshot{}, fmt.Errorf("%w: %s", control.ErrRunnerNotFound, id)
+	}
+	return toControlRunnerSnapshot(runner), nil
+}
+
+func toSupervisorRuntimeMode(mode control.RuntimeMode) supervisor.RuntimeMode {
+	if mode == control.RuntimeModeDebug {
+		return supervisor.RuntimeModeDebug
+	}
+
+	return supervisor.RuntimeModeRelease
+}
+
+func toSupervisorLiteRTPatch(config control.RuntimeControlConfig) supervisor.LiteRTPatch {
+	return supervisor.LiteRTPatch{
+		Launch:           config.LaunchRuntime,
+		Executable:       config.RuntimeExe,
+		Host:             config.RuntimeHost,
+		Port:             intValue(config.RuntimePort),
+		Upstream:         config.Upstream,
+		ModelPath:        config.ModelFile,
+		ModelID:          config.ModelID,
+		HuggingFaceToken: config.HuggingFaceToken,
+		ImportModel:      config.ImportModel,
+		Verbose:          config.RuntimeVerbose,
+	}
+}
+
+func toControlRuntimeStatus(status supervisor.RuntimeStatus) control.RuntimeStatus {
+	return control.RuntimeStatus{
+		State:       status.State,
+		Executable:  status.Executable,
+		Version:     status.Version,
+		ModelID:     status.ModelID,
+		ModelFile:   status.ModelFile,
+		Upstream:    status.Upstream,
+		Mode:        status.Mode,
+		LogSequence: status.LogSequence,
+		Detail:      status.Detail,
+	}
+}
+
+func toSupervisorRunnerSpec(spec control.RunnerSpec) supervisor.RunnerSpec {
+	return supervisor.RunnerSpec{
+		ID:               spec.ID,
+		Runtime:          supervisor.Runtime(spec.Runtime),
+		Role:             supervisor.Role(spec.Role),
+		Backend:          supervisor.Backend(spec.Backend),
+		Device:           spec.Device,
+		Executable:       spec.Executable,
+		ModelPath:        spec.ModelPath,
+		ModelID:          spec.ModelID,
+		Host:             spec.Host,
+		Port:             spec.Port,
+		Launch:           spec.Launch,
+		Upstream:         spec.Upstream,
+		Command:          append([]string(nil), spec.Command...),
+		CommandLine:      spec.CommandLine,
+		HuggingFaceToken: spec.HuggingFaceToken,
+		Verbose:          spec.Verbose,
+		RestartPolicy:    supervisor.RestartPolicy(spec.RestartPolicy),
+	}
+}
+
+// RestoreRunnerRegistry converts persisted intent into supervisor-owned types
+// before startup exposes chat or runner state.
+func RestoreRunnerRegistry(runtimeSupervisor *supervisor.Supervisor, registry store.RunnerRegistry) []supervisor.RestoreIssue {
+	return runtimeSupervisor.RestoreRegistry(toSupervisorRunnerRegistry(registry))
+}
+
+// RestoreRunnerRegistryKeepingDefault retains the configured default runner
+// while restoring persisted definitions for headless startup.
+func RestoreRunnerRegistryKeepingDefault(runtimeSupervisor *supervisor.Supervisor, registry store.RunnerRegistry) []supervisor.RestoreIssue {
+	return runtimeSupervisor.RestoreRegistryKeepingDefault(toSupervisorRunnerRegistry(registry))
+}
+
+func toStoreRunnerRegistry(registry supervisor.RunnerRegistry) store.RunnerRegistry {
+	result := store.RunnerRegistry{
+		Version: registry.Version,
+		Runners: make([]store.RunnerDefinition, 0, len(registry.Runners)),
+		Routes:  make(map[string]string, len(registry.Routes)),
+	}
+	for _, runner := range registry.Runners {
+		result.Runners = append(result.Runners, store.RunnerDefinition{
+			ID:            runner.ID,
+			Runtime:       string(runner.Runtime),
+			Role:          string(runner.Role),
+			Backend:       string(runner.Backend),
+			Device:        runner.Device,
+			Executable:    runner.Executable,
+			ModelPath:     runner.ModelPath,
+			ModelID:       runner.ModelID,
+			Host:          runner.Host,
+			Port:          runner.Port,
+			Launch:        runner.Launch,
+			Upstream:      runner.Upstream,
+			Command:       append([]string(nil), runner.Command...),
+			Verbose:       runner.Verbose,
+			RestartPolicy: string(runner.RestartPolicy),
+		})
+	}
+	for role, id := range registry.Routes {
+		result.Routes[string(role)] = id
+	}
+	return result
+}
+
+func toSupervisorRunnerRegistry(registry store.RunnerRegistry) supervisor.RunnerRegistry {
+	result := supervisor.RunnerRegistry{
+		Version: registry.Version,
+		Runners: make([]supervisor.RunnerDefinition, 0, len(registry.Runners)),
+		Routes:  make(map[supervisor.Role]string, len(registry.Routes)),
+	}
+	for _, runner := range registry.Runners {
+		result.Runners = append(result.Runners, supervisor.RunnerDefinition{
+			ID:            runner.ID,
+			Runtime:       supervisor.Runtime(runner.Runtime),
+			Role:          supervisor.Role(runner.Role),
+			Backend:       supervisor.Backend(runner.Backend),
+			Device:        runner.Device,
+			Executable:    runner.Executable,
+			ModelPath:     runner.ModelPath,
+			ModelID:       runner.ModelID,
+			Host:          runner.Host,
+			Port:          runner.Port,
+			Launch:        runner.Launch,
+			Upstream:      runner.Upstream,
+			Command:       append([]string(nil), runner.Command...),
+			Verbose:       runner.Verbose,
+			RestartPolicy: supervisor.RestartPolicy(runner.RestartPolicy),
+		})
+	}
+	for role, id := range registry.Routes {
+		result.Routes[supervisor.Role(role)] = id
+	}
+	return result
+}
+
+func toSupervisorRunnerPatch(patch control.RunnerPatch) supervisor.RunnerPatch {
+	return supervisor.RunnerPatch{
+		Runtime:          supervisor.Runtime(patch.Runtime),
+		Role:             supervisor.Role(patch.Role),
+		Backend:          supervisor.Backend(patch.Backend),
+		Device:           patch.Device,
+		Executable:       patch.Executable,
+		ModelPath:        patch.ModelPath,
+		ModelID:          patch.ModelID,
+		Host:             patch.Host,
+		Port:             cloneInt(patch.Port),
+		Launch:           patch.Launch,
+		Upstream:         patch.Upstream,
+		Command:          append([]string(nil), patch.Command...),
+		CommandLine:      patch.CommandLine,
+		HuggingFaceToken: patch.HuggingFaceToken,
+		Verbose:          patch.Verbose,
+		RestartPolicy:    supervisor.RestartPolicy(patch.RestartPolicy),
+	}
+}
+
+func cloneInt(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
+}
+
+func intValue(value *int) int {
+	if value == nil {
+		return 0
+	}
+	return *value
+}
+
+func toControlRunnerSnapshotResponse(snapshot supervisor.Snapshot) control.RunnerSnapshotResponse {
+	runners := make([]control.RunnerSnapshot, 0, len(snapshot.Runners))
+	for _, runner := range snapshot.Runners {
+		runners = append(runners, toControlRunnerSnapshot(runner))
+	}
+	routes := make(map[string]string, len(snapshot.Routes))
+	for role, id := range snapshot.Routes {
+		routes[string(role)] = id
+	}
+	return control.RunnerSnapshotResponse{
+		Runners: runners,
+		Routes:  routes,
+	}
+}
+
+// Keep this conversion explicit: supervisor owns typed runtime state while control owns application contracts.
+func toControlRunnerSnapshot(snapshot supervisor.RunnerSnapshot) control.RunnerSnapshot {
+	return control.RunnerSnapshot{
+		ID:              snapshot.ID,
+		Runtime:         string(snapshot.Runtime),
+		Role:            string(snapshot.Role),
+		Backend:         string(snapshot.Backend),
+		Device:          snapshot.Device,
+		Executable:      snapshot.Executable,
+		Version:         snapshot.Version,
+		ModelPath:       snapshot.ModelPath,
+		ModelID:         snapshot.ModelID,
+		Host:            snapshot.Host,
+		Port:            snapshot.Port,
+		Launch:          snapshot.Launch,
+		Verbose:         snapshot.Verbose,
+		State:           string(snapshot.State),
+		PID:             snapshot.PID,
+		Upstream:        snapshot.Upstream,
+		Command:         append([]string(nil), snapshot.Command...),
+		Capabilities:    cloneStringMap(snapshot.Capabilities),
+		LastError:       snapshot.LastError,
+		LogSequence:     snapshot.LogSequence,
+		Detail:          snapshot.Detail,
+		Health:          string(snapshot.Health),
+		LastHealthCheck: snapshot.LastHealthCheck,
+		HealthFailures:  snapshot.HealthFailures,
+		RestartPolicy:   string(snapshot.RestartPolicy),
+		RestartAttempts: snapshot.RestartAttempts,
+	}
+}
+
+func cloneStringMap(values map[string]string) map[string]string {
+	if values == nil {
+		return nil
+	}
+	clone := make(map[string]string, len(values))
+	for key, value := range values {
+		clone[key] = value
+	}
+	return clone
+}
