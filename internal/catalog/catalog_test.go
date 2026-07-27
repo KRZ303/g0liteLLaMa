@@ -123,7 +123,10 @@ func TestDownloadUsesHuggingFaceTokenAndAtomicRename(t *testing.T) {
 	defer server.Close()
 
 	catalog := NewDefault(root, WithBaseURL(server.URL), WithEntrySHA256("gemma4-gguf", testSHA256("model-data")))
-	entry, err := catalog.Download(context.Background(), "gemma4-gguf")
+	var progressBytes, progressTotal int64
+	entry, err := catalog.Download(context.Background(), "gemma4-gguf", WithDownloadProgress(func(completed, total int64) {
+		progressBytes, progressTotal = completed, total
+	}))
 	if err != nil {
 		t.Fatalf("download: %v", err)
 	}
@@ -146,6 +149,9 @@ func TestDownloadUsesHuggingFaceTokenAndAtomicRename(t *testing.T) {
 	}
 	if entry.BytesDownloaded != 10 || entry.SizeBytes != 10 {
 		t.Fatalf("bytes = %d/%d, want 10/10", entry.BytesDownloaded, entry.SizeBytes)
+	}
+	if progressBytes != 10 || progressTotal != 10 || entry.Source != DownloadSourceHuggingFace {
+		t.Fatalf("progress/source = %d/%d %q", progressBytes, progressTotal, entry.Source)
 	}
 }
 

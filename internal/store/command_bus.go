@@ -5,10 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 )
+
+var ErrChatRevisionConflict = errors.New("chat session revision conflict")
 
 // CommandBusOption configures a CommandBus.
 type CommandBusOption func(*CommandBus)
@@ -93,7 +96,7 @@ type StoredAction struct {
 // optional persistence backends.
 func NewCommandBus(initial AppState, opts ...CommandBusOption) *CommandBus {
 	b := &CommandBus{
-		state:            cloneAppState(initial),
+		state:            MigrateChatState(initial),
 		snapshotInterval: defaultSnapshotInterval,
 	}
 	for _, o := range opts {
@@ -125,6 +128,9 @@ func (b *CommandBus) Dispatch(_ context.Context, action ActionEnvelope) (AppStat
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err := validateChatRevision(b.state, action); err != nil {
+		return cloneAppState(b.state), err
+	}
 
 	newState := RootReduce(cloneAppState(b.state), action)
 
@@ -136,6 +142,45 @@ func (b *CommandBus) Dispatch(_ context.Context, action ActionEnvelope) (AppStat
 	b.commitDispatchLocked(newState, stored, action, plan)
 
 	return cloneAppState(b.state), nil
+}
+
+func validateChatRevision(state AppState, action ActionEnvelope) error {
+	var id string
+	var expected *uint64
+	switch action.Type {
+	case ActionTypeRenameChatSession:
+		var payload RenameChatSessionPayload
+		if json.Unmarshal(action.Payload, &payload) != nil {
+			return nil
+		}
+		id, expected = payload.ID, payload.ExpectedRevision
+	case ActionTypeCloseChatSession:
+		var payload CloseChatSessionPayload
+		if json.Unmarshal(action.Payload, &payload) != nil {
+			return nil
+		}
+		id, expected = payload.ID, payload.ExpectedRevision
+	case ActionTypeUpdateChatSession:
+		var payload UpdateChatSessionPayload
+		if json.Unmarshal(action.Payload, &payload) != nil {
+			return nil
+		}
+		id, expected = payload.ID, payload.ExpectedRevision
+	default:
+		return nil
+	}
+	if expected == nil {
+		return nil
+	}
+	session, ok := state.Chat.Sessions[id]
+	if !ok || session.Revision != *expected {
+		actual := uint64(0)
+		if ok {
+			actual = session.Revision
+		}
+		return fmt.Errorf("%w: session %q expected %d, actual %d", ErrChatRevisionConflict, id, *expected, actual)
+	}
+	return nil
 }
 
 // Close persists a final snapshot of the current state on graceful shutdown,

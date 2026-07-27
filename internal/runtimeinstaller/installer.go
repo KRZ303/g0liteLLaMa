@@ -34,6 +34,9 @@ type Candidate struct {
 	Key                  string   `json:"key"`
 	Kind                 Kind     `json:"kind"`
 	Backend              string   `json:"backend"`
+	Platform             string   `json:"platform"`
+	Version              string   `json:"version"`
+	UpdateState          string   `json:"updateState"`
 	Label                string   `json:"label"`
 	TargetFolder         string   `json:"targetFolder"`
 	SourceURL            string   `json:"sourceUrl,omitempty"`
@@ -573,16 +576,29 @@ func (i *Installer) candidate(def Definition) Candidate {
 	if def.LatestAsset != "" {
 		sourceURL = i.llamaReleaseURL
 	}
+	installed := i.installed(def)
+	version := "latest"
+	updateState := "check-on-update"
+	if _, pinned, ok := strings.Cut(def.Package, "=="); ok {
+		version = pinned
+		updateState = "current"
+	}
+	if !installed {
+		updateState = "not-installed"
+	}
 	return Candidate{
 		Key:                  def.Key,
 		Kind:                 def.Kind,
 		Backend:              def.Backend,
+		Platform:             i.goos + "/" + i.goarch,
+		Version:              version,
+		UpdateState:          updateState,
 		Label:                def.Label,
 		TargetFolder:         i.targetFolder(def),
 		SourceURL:            sourceURL,
 		SourcePackage:        def.Package,
 		SHA256:               def.SHA256,
-		Installed:            i.installed(def),
+		Installed:            installed,
 		Selected:             i.selectedFolder(def.Kind) == def.Folder,
 		MissingPrerequisites: missing,
 	}

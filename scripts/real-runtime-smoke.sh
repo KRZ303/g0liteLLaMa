@@ -265,10 +265,14 @@ g0liteLLaMa_pid="$!"
 owned_pids=("$g0liteLLaMa_pid")
 g0liteLLaMa_pgid="$(ps -o pgid= -p "$g0liteLLaMa_pid" 2>/dev/null | tr -d ' ' || true)"
 
+# The status route reports "starting" while the core is up but the runtime is
+# not ready to serve inference, so only "available" means ready here. Keep the
+# last observed state so a timeout says which state it stalled in.
 wait_for_available_status() {
   local deadline=$((SECONDS + ready_timeout))
   local status_json
   local current_pgid
+  local last_state="unknown"
 
   while (( SECONDS < deadline )); do
     current_pgid="$(ps -o pgid= -p "$g0liteLLaMa_pid" 2>/dev/null | tr -d ' ' || true)"
@@ -281,19 +285,21 @@ wait_for_available_status() {
       return 1
     fi
 
-    if status_json="$(curl --silent --show-error --max-time 5 "$g0liteLLaMa_url/g0litellama/v1/status" 2>/dev/null)" &&
-      STATUS_JSON="$status_json" bun --eval '
+    if status_json="$(curl --silent --show-error --max-time 5 "$g0liteLLaMa_url/g0litellama/v1/status" 2>/dev/null)"; then
+      last_state="$(STATUS_JSON="$status_json" bun --eval '
         const status = JSON.parse(process.env.STATUS_JSON);
-        process.exit(status.state === "available" ? 0 : 1);
-      '; then
-      printf '%s\n' "$status_json"
-      return 0
+        process.stdout.write(String(status.state ?? "unknown"));
+      ' 2>/dev/null || printf 'unparseable')"
+      if [[ "$last_state" == "available" ]]; then
+        printf '%s\n' "$status_json"
+        return 0
+      fi
     fi
 
     sleep 1
   done
 
-  printf 'g0liteLLaMa did not become available within %s seconds.\n' "$ready_timeout" >&2
+  printf 'g0liteLLaMa did not become available within %s seconds (last state: %s).\n' "$ready_timeout" "$last_state" >&2
   return 1
 }
 

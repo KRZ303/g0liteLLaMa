@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
+	"g0litellama/internal/proxy"
 	"g0litellama/internal/proxyroute"
 	"g0litellama/internal/store"
 )
@@ -66,7 +67,11 @@ func (o *ObservingRoundTripper) RoundTrip(r *http.Request) (*http.Response, erro
 
 	resp, err := o.inner.RoundTrip(r)
 	if err != nil {
-		o.dispatchError(cid, err)
+		observedError := err
+		if proxy.IsRunnerTargeted(r.Context()) {
+			observedError = proxy.ErrRunnerTargetUnavailable
+		}
+		o.dispatchError(cid, observedError)
 		return resp, err
 	}
 
@@ -85,9 +90,10 @@ func (o *ObservingRoundTripper) RoundTrip(r *http.Request) (*http.Response, erro
 
 func (o *ObservingRoundTripper) dispatchRequestStart(r *http.Request, cid store.ActionID, role string) {
 	payload := store.ProxyRequestStartPayload{
-		Method: r.Method,
-		Path:   r.URL.Path,
-		Role:   role,
+		Method:   r.Method,
+		Path:     r.URL.Path,
+		Role:     role,
+		Targeted: proxy.IsRunnerTargeted(r.Context()),
 	}
 	rawPayload, ok := marshalObservationPayload(payload)
 	if !ok {

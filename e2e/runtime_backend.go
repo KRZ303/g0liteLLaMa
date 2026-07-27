@@ -10,10 +10,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
+	"g0litellama/internal/litert"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/server"
 	"g0litellama/internal/supervisor"
@@ -107,6 +109,13 @@ func RunRuntimeBackendCombo(
 
 	var result RuntimeBackendResult
 	if err := withOptionalIsolatedHome(combo, func() error {
+		backendProof := ""
+		if combo.Runtime == "litert" {
+			backendProof, err = runLiteRTBackendProbe(ctx, combo)
+			if err != nil {
+				return err
+			}
+		}
 		if err := runtimeSupervisor.StartRunner(ctx, runnerID); err != nil {
 			return fmt.Errorf("start runner: %w", err)
 		}
@@ -146,7 +155,7 @@ func RunRuntimeBackendCombo(
 		result = RuntimeBackendResult{
 			RunnerID:     runnerID,
 			Endpoint:     endpoint,
-			ResponseText: responseText,
+			ResponseText: strings.TrimPrefix(backendProof+"; "+responseText, "; "),
 		}
 		return nil
 	}); err != nil {
@@ -156,6 +165,34 @@ func RunRuntimeBackendCombo(
 		return RuntimeBackendResult{}, err
 	}
 	return result, nil
+}
+
+func runLiteRTBackendProbe(ctx context.Context, combo RuntimeBackendCombo) (string, error) {
+	if err := litert.EnsureModelImported(ctx, combo.Executable, combo.ModelPath, combo.ModelID); err != nil {
+		return "", fmt.Errorf("import LiteRT model for backend probe: %w", err)
+	}
+	command := liteRTBackendProbeCommand(ctx, combo)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("LiteRT %s real response: %w: %s", combo.ConfigBackend, err, strings.TrimSpace(string(output)))
+	}
+	response := strings.TrimSpace(string(output))
+	if !strings.Contains(strings.ToUpper(response), "OK") {
+		return "", fmt.Errorf("LiteRT %s real response did not contain OK: %s", combo.ConfigBackend, response)
+	}
+	return "LiteRT " + combo.ConfigBackend + " real response: " + response, nil
+}
+
+func liteRTBackendProbeCommand(ctx context.Context, combo RuntimeBackendCombo) *exec.Cmd {
+	temperature := 0.0
+	return litert.BuildRunCommandContext(ctx, combo.Executable, litert.RunRequest{
+		ModelID:      combo.ModelID,
+		Backend:      combo.ConfigBackend,
+		Prompt:       "Reply with exactly OK.",
+		MaxNumTokens: 16384,
+		Temperature:  &temperature,
+		Cache:        "disk",
+	})
 }
 
 func runtimeBackendPath(role string) string {
@@ -268,7 +305,11 @@ func postChatCompletion(ctx context.Context, endpoint string, modelID string) (s
 		"messages": []map[string]string{
 			{"role": "user", "content": "Say OK."},
 		},
-		"stream": false,
+		"stream":   false,
+		"thinking": false,
+		"chat_template_kwargs": map[string]any{
+			"enable_thinking": false,
+		},
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode chat payload: %w", err)

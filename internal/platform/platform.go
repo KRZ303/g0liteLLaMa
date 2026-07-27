@@ -19,7 +19,7 @@ func BackendEvidenceForRuntime(runtimeState string) []BackendEvidence {
 	case "running", "external":
 		litertBackendState = "available"
 		litertBackendDetail = "LiteRT-LM can select this backend via the request model field."
-	case "unavailable", "exited", "stopped":
+	case "unavailable", "exited", "stopped", "created":
 		litertBackendState = "unavailable"
 		litertBackendDetail = "LiteRT-LM runtime is not available."
 	}

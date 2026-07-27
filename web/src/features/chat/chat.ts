@@ -1,0 +1,353 @@
+import type { Runner } from '../../lib/workspace';
+
+export const MAX_CHAT_MESSAGES = 500;
+export const CHAT_PAINT_INTERVAL_MS = 50;
+export const CHAT_PERSIST_INTERVAL_MS = 300;
+
+export type ChatMessageStatus = 'final' | 'partial' | 'interrupted' | 'error';
+
+export interface ChatMessage {
+  role: string;
+  content: string;
+  status?: ChatMessageStatus;
+}
+
+export interface ChatSession {
+  id: string;
+  label: string;
+  source: string;
+  revision: number;
+  messages: ChatMessage[];
+  draft: string;
+  systemPrompt: string;
+  targetRole: string;
+  runnerId: string;
+  temperature?: number;
+  topP?: number;
+  maxTokens?: number;
+  stream: boolean;
+  thinking: boolean;
+  thinkingText: string;
+  showThinking: boolean;
+  busy: boolean;
+  status: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ChatState {
+  version: number;
+  activeSessionId: string;
+  sessions: Record<string, ChatSession>;
+}
+
+export interface RunnerAvailability {
+  state: 'ready' | 'unselected' | 'missing' | 'stopped' | 'unready' | 'incompatible';
+  detail: string;
+  runner?: Runner;
+}
+
+export interface ChatStreamDelta {
+  content: string;
+  reasoning: string;
+  done: boolean;
+}
+
+interface StreamBatcherOptions {
+  onPaint(content: string, reasoning: string): void;
+  onPersist(): void;
+  schedule?: (callback: () => void, delay: number) => ReturnType<typeof setTimeout>;
+  cancel?: (timer: ReturnType<typeof setTimeout>) => void;
+  paintIntervalMs?: number;
+  persistIntervalMs?: number;
+}
+
+export interface StreamBatcher {
+  push(delta: Pick<ChatStreamDelta, 'content' | 'reasoning'>): void;
+  finish(): void;
+  cancel(): void;
+}
+
+export interface SendGuard {
+  begin(sessionID: string): AbortController | undefined;
+  release(controller: AbortController): void;
+  abort(): void;
+  current(): AbortController | undefined;
+}
+
+export function parseChatState(value: unknown): ChatState {
+  const state = record(value);
+  const rawSessions = state === undefined ? undefined : state.sessions;
+  const entries = Array.isArray(rawSessions)
+    ? rawSessions.map((session) => [string(record(session)?.id), session] as const)
+    : Object.entries(record(rawSessions) ?? {});
+  const sessions: Record<string, ChatSession> = {};
+  for (const [fallbackID, raw] of entries) {
+    const session = parseChatSession(raw, fallbackID);
+    if (session !== undefined) sessions[session.id] = session;
+  }
+  const active = string(state?.activeSessionId);
+  return {
+    version: integer(state?.version) ?? 1,
+    activeSessionId: active in sessions ? active : Object.keys(sessions)[0] ?? '',
+    sessions,
+  };
+}
+
+export function parseChatSession(value: unknown, fallbackID = ''): ChatSession | undefined {
+  const session = record(value);
+  const id = string(session?.id) || fallbackID;
+  if (session === undefined || id === '') return undefined;
+  return {
+    id,
+    label: string(session.label) || 'Untitled chat',
+    source: string(session.source),
+    revision: integer(session.revision) ?? 0,
+    messages: array(session.messages).flatMap((message) => parseChatMessage(message) ?? []),
+    draft: string(session.draft),
+    systemPrompt: string(session.systemPrompt),
+    targetRole: string(session.targetRole) || 'main',
+    runnerId: string(session.runnerId),
+    temperature: finiteNumber(session.temperature),
+    topP: finiteNumber(session.topP),
+    maxTokens: positiveInteger(session.maxTokens),
+    stream: session.stream !== false,
+    thinking: session.thinking === true,
+    thinkingText: string(session.thinkingText),
+    showThinking: session.showThinking === true,
+    busy: session.busy === true,
+    status: string(session.status) || 'idle',
+    createdAt: optionalString(session.createdAt),
+    updatedAt: optionalString(session.updatedAt),
+  };
+}
+
+export function mergeChatMessages(remote: readonly ChatMessage[], local: readonly ChatMessage[]): ChatMessage[] {
+  const merged: ChatMessage[] = [];
+  let index = 0;
+  while (index < remote.length && index < local.length && mergeableMessage(remote[index], local[index])) {
+    merged.push(preferredMessage(remote[index], local[index]));
+    index += 1;
+  }
+  return [...merged, ...remote.slice(index), ...local.slice(index)];
+}
+
+export function removePendingChatTurn(messages: readonly ChatMessage[], prompt: string): ChatMessage[] {
+  for (let index = messages.length - 2; index >= 0; index -= 1) {
+    const user = messages[index];
+    const assistant = messages[index + 1];
+    if (
+      user.role === 'user' && user.content === prompt && (user.status === undefined || user.status === 'final') &&
+      assistant.role === 'assistant' && assistant.content === '' && assistant.status === 'partial'
+    ) {
+      return [...messages.slice(0, index), ...messages.slice(index + 2)];
+    }
+  }
+  return [...messages];
+}
+
+export function runnerAvailability(session: ChatSession | undefined, runners: readonly Runner[]): RunnerAvailability {
+  if (session === undefined || session.runnerId === '') {
+    return { state: 'unselected', detail: 'Choose a concrete main runner. Global routes will not change.' };
+  }
+  const runner = runners.find((candidate) => candidate.id === session.runnerId);
+  if (runner === undefined) return { state: 'missing', detail: `Runner ${session.runnerId} is no longer registered.` };
+  if (session.targetRole !== 'main' || runner.role !== session.targetRole || !runner.launch || runner.capabilities?.chat === 'false') {
+    return { state: 'incompatible', detail: `${runner.id} cannot serve ${session.targetRole || 'chat'} requests.`, runner };
+  }
+  if (runner.state !== 'running') return { state: 'stopped', detail: `${runner.id} is ${runner.state}; start it before sending.`, runner };
+  if (runner.health !== 'healthy') return { state: 'unready', detail: `${runner.id} health is ${runner.health || 'unknown'}.`, runner };
+  return { state: 'ready', detail: `${runner.id} is ready for direct chat inference.`, runner };
+}
+
+export function buildChatCompletionRequest(session: ChatSession, runner: Runner): Record<string, unknown> {
+  const messages = session.messages
+    .filter((message) =>
+      (message.role === 'user' || message.role === 'assistant') &&
+      message.content.trim() !== '' &&
+      (message.status === undefined || message.status === 'final'))
+    .map((message) => ({ role: message.role, content: message.content }));
+  if (session.systemPrompt.trim() !== '') messages.unshift({ role: 'system', content: session.systemPrompt.trim() });
+  return {
+    model: runner.modelId || runner.id,
+    messages,
+    stream: session.stream,
+    thinking: session.thinking,
+    ...(runner.runtime.toLowerCase() === 'llamacpp'
+      ? { chat_template_kwargs: { enable_thinking: session.thinking } }
+      : {}),
+    ...(session.temperature === undefined ? {} : { temperature: session.temperature }),
+    ...(session.topP === undefined ? {} : { top_p: session.topP }),
+    ...(session.maxTokens === undefined ? {} : { max_tokens: session.maxTokens }),
+  };
+}
+
+export function parseOpenAIStreamLine(line: string): ChatStreamDelta | undefined {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('data:')) return undefined;
+  const data = trimmed.slice(5).trim();
+  if (data === '[DONE]') return { content: '', reasoning: '', done: true };
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(data) as unknown;
+  } catch {
+    throw new TypeError('chat stream returned invalid JSON');
+  }
+  const choices = array(record(decoded)?.choices);
+  let content = '';
+  let reasoning = '';
+  for (const choice of choices) {
+    const delta = record(record(choice)?.delta);
+    content += string(delta?.content);
+    reasoning += string(delta?.reasoning_content) + string(delta?.reasoning) + string(delta?.thinking);
+  }
+  return { content, reasoning, done: false };
+}
+
+export function parseChatCompletion(value: unknown): ChatStreamDelta {
+  const message = record(record(array(record(value)?.choices)[0])?.message);
+  if (message === undefined) throw new TypeError('chat response had no message');
+  const content = string(message.content);
+  const reasoning = string(message.reasoning_content) + string(message.reasoning) + string(message.thinking);
+  if (content === '' && reasoning === '') throw new TypeError('chat response was empty');
+  return { content, reasoning, done: true };
+}
+
+export function createStreamBatcher(options: StreamBatcherOptions): StreamBatcher {
+  const schedule = options.schedule ?? ((callback, delay) => setTimeout(callback, delay));
+  const cancel = options.cancel ?? ((timer) => clearTimeout(timer));
+  const paintInterval = options.paintIntervalMs ?? CHAT_PAINT_INTERVAL_MS;
+  const persistInterval = options.persistIntervalMs ?? CHAT_PERSIST_INTERVAL_MS;
+  let paintTimer: ReturnType<typeof setTimeout> | undefined;
+  let persistTimer: ReturnType<typeof setTimeout> | undefined;
+  let content = '';
+  let reasoning = '';
+
+  const paint = () => {
+    paintTimer = undefined;
+    if (content === '' && reasoning === '') return;
+    const nextContent = content;
+    const nextReasoning = reasoning;
+    content = '';
+    reasoning = '';
+    options.onPaint(nextContent, nextReasoning);
+  };
+  const persist = () => {
+    persistTimer = undefined;
+    paint();
+    options.onPersist();
+  };
+  const clear = () => {
+    if (paintTimer !== undefined) cancel(paintTimer);
+    if (persistTimer !== undefined) cancel(persistTimer);
+    paintTimer = undefined;
+    persistTimer = undefined;
+  };
+
+  return {
+    push(delta) {
+      content += delta.content;
+      reasoning += delta.reasoning;
+      if (paintTimer === undefined) paintTimer = schedule(paint, paintInterval);
+      if (persistTimer === undefined) persistTimer = schedule(persist, persistInterval);
+    },
+    finish() {
+      clear();
+      paint();
+      options.onPersist();
+    },
+    cancel: clear,
+  };
+}
+
+// createSendGuard owns the single in-flight send slot. Callers take the slot
+// synchronously before their first await, so a second send in the same task is
+// ignored instead of starting a duplicate completion.
+export function createSendGuard(): SendGuard {
+  let controller: AbortController | undefined;
+  let sessionID = '';
+
+  return {
+    begin(nextSessionID) {
+      // A send already running for this session wins; further requests are ignored.
+      if (controller !== undefined && sessionID === nextSessionID) return undefined;
+      // A send for another session supersedes this one, so abort it rather than
+      // dropping the reference on the floor.
+      controller?.abort();
+      controller = new AbortController();
+      sessionID = nextSessionID;
+      return controller;
+    },
+    release(released) {
+      // Only the owner of the slot may clear it; a superseded send must not
+      // release the controller that replaced it.
+      if (controller !== released) return;
+      controller = undefined;
+      sessionID = '';
+    },
+    abort() {
+      controller?.abort();
+    },
+    current() {
+      return controller;
+    },
+  };
+}
+
+function parseChatMessage(value: unknown): ChatMessage | undefined {
+  const message = record(value);
+  const role = string(message?.role);
+  if (role === '') return undefined;
+  const rawStatus = string(message?.status);
+  const status = ['final', 'partial', 'interrupted', 'error'].includes(rawStatus)
+    ? rawStatus as ChatMessageStatus
+    : undefined;
+  return { role, content: string(message?.content), ...(status === undefined ? {} : { status }) };
+}
+
+function preferredMessage(left: ChatMessage, right: ChatMessage): ChatMessage {
+  const statusRank: Record<ChatMessageStatus, number> = { partial: 0, interrupted: 1, error: 2, final: 3 };
+  const rank = (message: ChatMessage): number => (message.status === undefined ? 3 : statusRank[message.status]);
+  // Keep content and status from the same message so status always describes the
+  // content that was kept. Longer content wins; on a tie the higher-ranked status wins.
+  const preferRight =
+    right.content.length > left.content.length ||
+    (right.content.length === left.content.length && rank(right) > rank(left));
+  return preferRight ? right : left;
+}
+
+function mergeableMessage(left: ChatMessage, right: ChatMessage): boolean {
+  if (left.role !== right.role) return false;
+  if (left.content === right.content) return true;
+  if (left.role !== 'assistant' || left.status !== 'partial' && right.status !== 'partial') return false;
+  return left.content.startsWith(right.content) || right.content.startsWith(left.content);
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function array(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function string(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function optionalString(value: unknown): string | undefined {
+  const result = string(value);
+  return result === '' ? undefined : result;
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function integer(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}

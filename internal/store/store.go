@@ -36,6 +36,17 @@ const (
 // ActionTypeProjectionRefresh commits server-observed read-model projections.
 const ActionTypeProjectionRefresh ActionType = "projection:refresh"
 
+// ActionTypeBackendOverride observes one committed backend-config override.
+// The payload contains no raw file data or executable input.
+const ActionTypeBackendOverride ActionType = "backend:override"
+
+type BackendOverridePayload struct {
+	Runtime        string `json:"runtime"`
+	Backend        string `json:"backend"`
+	Override       string `json:"override"`
+	ConfigRevision uint64 `json:"configRevision"`
+}
+
 // NewChatSessionPayload creates a new chat session.
 type NewChatSessionPayload struct {
 	// Label is an optional human-readable session label.
@@ -48,27 +59,37 @@ type SelectChatSessionPayload struct {
 }
 
 type RenameChatSessionPayload struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
+	ID               string  `json:"id"`
+	Label            string  `json:"label"`
+	ExpectedRevision *uint64 `json:"expectedRevision,omitempty"`
 }
 
 type CloseChatSessionPayload struct {
-	ID string `json:"id"`
+	ID               string  `json:"id"`
+	ExpectedRevision *uint64 `json:"expectedRevision,omitempty"`
 }
 
 type UpdateChatSessionPayload struct {
-	ID             string        `json:"id"`
-	RunnerID       string        `json:"runnerId,omitempty"`
-	Messages       []ChatMessage `json:"messages,omitempty"`
-	Draft          string        `json:"draft,omitempty"`
-	Thinking       bool          `json:"thinking,omitempty"`
-	ThinkingText   string        `json:"thinkingText,omitempty"`
-	ShowThinking   bool          `json:"showThinking,omitempty"`
-	ScrollOffset   int           `json:"scrollOffset,omitempty"`
-	ScrollPinned   bool          `json:"scrollPinned,omitempty"`
-	Busy           bool          `json:"busy,omitempty"`
-	Status         string        `json:"status,omitempty"`
-	AssistantIndex int           `json:"assistantIndex,omitempty"`
+	ID               string        `json:"id"`
+	ExpectedRevision *uint64       `json:"expectedRevision,omitempty"`
+	Label            string        `json:"label"`
+	RunnerID         string        `json:"runnerId"`
+	Messages         []ChatMessage `json:"messages"`
+	Draft            string        `json:"draft"`
+	SystemPrompt     string        `json:"systemPrompt"`
+	TargetRole       string        `json:"targetRole"`
+	Temperature      *float64      `json:"temperature"`
+	TopP             *float64      `json:"topP"`
+	MaxTokens        *int          `json:"maxTokens"`
+	Stream           bool          `json:"stream"`
+	Thinking         bool          `json:"thinking"`
+	ThinkingText     string        `json:"thinkingText"`
+	ShowThinking     bool          `json:"showThinking"`
+	ScrollOffset     int           `json:"scrollOffset"`
+	ScrollPinned     bool          `json:"scrollPinned"`
+	Busy             bool          `json:"busy"`
+	Status           string        `json:"status"`
+	AssistantIndex   int           `json:"assistantIndex"`
 }
 
 // ActionSource identifies where the action originated.
@@ -94,9 +115,10 @@ const (
 
 // ProxyRequestStartPayload is the payload for proxy:request-start actions.
 type ProxyRequestStartPayload struct {
-	Method string `json:"method"`
-	Path   string `json:"path"`
-	Role   string `json:"role"`
+	Method   string `json:"method"`
+	Path     string `json:"path"`
+	Role     string `json:"role"`
+	Targeted bool   `json:"targeted,omitempty"`
 }
 
 // ProxyResponseChunkPayload is the payload for proxy:response-chunk actions.
@@ -147,6 +169,7 @@ type RunnerSnapshot struct {
 	Runtime         string            `json:"runtime"`
 	Role            string            `json:"role"`
 	Backend         string            `json:"backend"`
+	Device          string            `json:"device,omitempty"`
 	Executable      string            `json:"executable,omitempty"`
 	Version         string            `json:"version,omitempty"`
 	ModelPath       string            `json:"modelPath,omitempty"`
@@ -201,15 +224,25 @@ type ProjectionRefreshPayload struct {
 	Runtime *RuntimeState `json:"runtime,omitempty"`
 }
 
-// ChatSession represents a single chat session, created by the TUI or by API
-// observation.
+const ChatStateVersion = 1
+
+// ChatSession is the canonical chat projection shared by native HTTP and TUI
+// clients. Source is retained as migration provenance, not as a visibility
+// boundary.
 type ChatSession struct {
 	ID             string        `json:"id"`
+	Revision       uint64        `json:"revision"`
 	Label          string        `json:"label,omitempty"`
 	Source         ActionSource  `json:"source"`
 	RunnerID       string        `json:"runnerId,omitempty"`
 	Messages       []ChatMessage `json:"messages,omitempty"`
 	Draft          string        `json:"draft,omitempty"`
+	SystemPrompt   string        `json:"systemPrompt,omitempty"`
+	TargetRole     string        `json:"targetRole"`
+	Temperature    *float64      `json:"temperature,omitempty"`
+	TopP           *float64      `json:"topP,omitempty"`
+	MaxTokens      *int          `json:"maxTokens,omitempty"`
+	Stream         bool          `json:"stream"`
 	Thinking       bool          `json:"thinking,omitempty"`
 	ThinkingText   string        `json:"thinkingText,omitempty"`
 	ShowThinking   bool          `json:"showThinking,omitempty"`
@@ -226,10 +259,12 @@ type ChatSession struct {
 type ChatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	Status  string `json:"status,omitempty"`
 }
 
 // ChatState holds chat sessions.
 type ChatState struct {
+	Version         int                    `json:"version"`
 	Sessions        map[string]ChatSession `json:"sessions,omitempty"`
 	ActiveSessionID string                 `json:"activeSessionId,omitempty"`
 }
@@ -309,6 +344,9 @@ func cloneAppState(state AppState) AppState {
 		sessions := make(map[string]ChatSession, len(state.Chat.Sessions))
 		for id, session := range state.Chat.Sessions {
 			session.Messages = append([]ChatMessage(nil), session.Messages...)
+			session.Temperature = cloneFloat64Pointer(session.Temperature)
+			session.TopP = cloneFloat64Pointer(session.TopP)
+			session.MaxTokens = cloneIntPointer(session.MaxTokens)
 			sessions[id] = session
 		}
 		state.Chat.Sessions = sessions
@@ -332,4 +370,20 @@ func cloneAppState(state AppState) AppState {
 	}
 
 	return state
+}
+
+func cloneFloat64Pointer(value *float64) *float64 {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+func cloneIntPointer(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
 }

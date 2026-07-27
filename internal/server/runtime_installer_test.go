@@ -72,6 +72,14 @@ func TestRuntimeInstallerInstallRouteReturnsCancellableTask(t *testing.T) {
 		t.Fatal("taskId empty")
 	}
 	waitForTaskStatus(t, bus, resp.TaskID, store.TaskRunning)
+	duplicate := httptest.NewRecorder()
+	handler.ServeHTTP(duplicate, httptest.NewRequest(http.MethodPost, "/g0litellama/v1/runtime-installs/macos-arm64/install", nil))
+	if duplicate.Code != http.StatusConflict {
+		t.Fatalf("duplicate status = %d, want %d: %s", duplicate.Code, http.StatusConflict, duplicate.Body.String())
+	}
+	if len(bus.State().Tasks.Items) != 1 {
+		t.Fatalf("duplicate created task: %#v", bus.State().Tasks.Items)
+	}
 
 	cancelRec := httptest.NewRecorder()
 	cancelReq := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/tasks/"+resp.TaskID+"/cancel", bytes.NewReader([]byte(`{"message":"stop"}`)))

@@ -154,11 +154,12 @@ func TestResolveApplicationHomePrecedenceAndPaths(t *testing.T) {
 		t.Fatalf("adjacent application home = %q", resolved.AdjacentPath)
 	}
 
-	if _, err := SaveApplicationHome("configured"); err != nil {
+	configuredPath := filepath.Join(cwd, "configured")
+	if _, err := SaveApplicationHome(configuredPath); err != nil {
 		t.Fatal(err)
 	}
 	resolved, err = ResolveApplicationHome("", executable)
-	if err != nil || !samePath(t, resolved.Path, filepath.Join(cwd, "configured")) || resolved.Source != "config" {
+	if err != nil || !samePath(t, resolved.Path, configuredPath) || resolved.Source != "config" {
 		t.Fatalf("configured application home = %#v, err=%v", resolved, err)
 	}
 

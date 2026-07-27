@@ -1,0 +1,252 @@
+package benchmark
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPerfectRankingForEveryRole(t *testing.T) {
+	t.Parallel()
+	server := perfectServer(t)
+	defer server.Close()
+	for _, test := range []struct {
+		name, role, runnerRole string
+	}{
+		{"main", "main", "main"},
+		{"embedding", "embedding", "embedding"},
+		{"reranking", "reranking", "reranking"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service := NewService(nil)
+			var last Progress
+			report, err := service.Run(context.Background(), test.name, Request{Role: test.role, Runner: Runner{
+				ID: test.name, Role: test.runnerRole, ModelID: "model", Upstream: server.URL,
+			}}, func(progress Progress) { last = progress })
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertPerfect(t, report)
+			if last.Completed != QueryCount || last.Total != QueryCount {
+				t.Fatalf("progress = %#v", last)
+			}
+			if result, ok := service.Result(test.name); !ok || result.Report.RunnerID != test.name {
+				t.Fatalf("result = %#v, %v", result, ok)
+			}
+		})
+	}
+}
+
+func TestMetricFormulasTiesMissesLatencyAndUnits(t *testing.T) {
+	t.Parallel()
+	rankings := make([][]int, len(queries))
+	for i, query := range queries {
+		switch i {
+		case 0:
+			rankings[i] = []int{query.Relevant}
+		case 1:
+			rankings[i] = []int{(query.Relevant + 1) % len(documents), query.Relevant}
+		case 2:
+			rankings[i] = []int{}
+		default:
+			rankings[i] = []int{query.Relevant}
+		}
+	}
+	latencies := []time.Duration{5 * time.Millisecond, time.Millisecond, 9 * time.Millisecond, 2 * time.Millisecond}
+	report := buildReport(Runner{ID: "r"}, "reranking", 2*time.Second, 144, "docs/s", latencies, rankings)
+	if len(report.Cases) != QueryCount || report.Cases[2].Rank != 0 {
+		t.Fatalf("cases = %#v", report.Cases)
+	}
+	if report.Throughput != 144 || report.ThroughputUnit != "docs/s" || report.DurationMS != 2000 {
+		t.Fatalf("performance = %#v", report)
+	}
+	if report.P50MS != 2 || report.P95MS != 9 {
+		t.Fatalf("latencies = %.1f/%.1f", report.P50MS, report.P95MS)
+	}
+	wantMRR := (10.0 + .5) / 12
+	if math.Abs(report.MRR-wantMRR) > 1e-9 {
+		t.Fatalf("MRR = %.9f, want %.9f", report.MRR, wantMRR)
+	}
+	if report.Hit1 != 10.0/12 || report.Recall3 != 11.0/12 {
+		t.Fatalf("hit/recall = %.4f/%.4f", report.Hit1, report.Recall3)
+	}
+
+	tied := rankByCosine([]float64{1, 0}, [][]float64{{1, 0}, {1, 0}, {0, 1}})
+	if fmt.Sprint(tied) != "[0 1 2]" {
+		t.Fatalf("stable tie = %v", tied)
+	}
+}
+
+func TestServiceRetainsCompletedResultsByTaskUntilRestart(t *testing.T) {
+	t.Parallel()
+	server := perfectServer(t)
+	defer server.Close()
+	service := NewService(nil)
+	request := Request{Role: "reranking", Runner: Runner{ID: "rank", Role: "reranking", ModelID: "model", Upstream: server.URL}}
+	for _, taskID := range []string{"task-a", "task-b"} {
+		if _, err := service.Run(context.Background(), taskID, request, nil); err != nil {
+			t.Fatalf("run %s: %v", taskID, err)
+		}
+	}
+	for _, taskID := range []string{"task-a", "task-b"} {
+		if result, ok := service.Result(taskID); !ok || result.TaskID != taskID {
+			t.Fatalf("result %s = %#v, %v", taskID, result, ok)
+		}
+	}
+	if latest, ok := service.Latest(); !ok || latest.TaskID != "task-b" {
+		t.Fatalf("latest = %#v, %v", latest, ok)
+	}
+	restarted := NewService(nil)
+	if _, ok := restarted.Result("task-a"); ok {
+		t.Fatal("restarted service retained task-a")
+	}
+	if _, ok := restarted.Latest(); ok {
+		t.Fatal("restarted service retained latest result")
+	}
+}
+
+func TestServiceRestartLosesResultAndCancellationStopsRequest(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{})
+	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		close(started)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
+	service := NewService(client)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.Run(ctx, "cancel", Request{Role: "reranking", Runner: Runner{ID: "r", Role: "reranking", Upstream: "http://runner.invalid"}}, nil)
+		done <- err
+	}()
+	<-started
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("cancelled benchmark returned nil error")
+	}
+	if _, ok := service.Latest(); ok {
+		t.Fatal("cancelled benchmark stored a result")
+	}
+	if _, ok := NewService(nil).Latest(); ok {
+		t.Fatal("new service retained old result")
+	}
+}
+
+func perfectServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/embeddings":
+			var request struct {
+				Input []string `json:"input"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+				return
+			}
+			data := make([]map[string]any, len(request.Input))
+			for index, input := range request.Input {
+				relevant := inputRelevant(input)
+				vector := make([]float64, len(documents))
+				if relevant >= 0 {
+					vector[relevant] = 1
+				}
+				data[index] = map[string]any{"index": index, "embedding": vector}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+		case "/v1/rerank":
+			var request struct {
+				Query string `json:"query"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&request)
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": rankedResults(queryRelevant(request.Query))})
+		case "/v1/chat/completions":
+			var request struct {
+				Messages []struct {
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&request)
+			relevant := -1
+			for _, query := range queries {
+				if strings.Contains(request.Messages[len(request.Messages)-1].Content, query.Text) {
+					relevant = query.Relevant
+					break
+				}
+			}
+			indexes := make([]int, 0, len(documents))
+			indexes = append(indexes, relevant)
+			for i := range documents {
+				if i != relevant {
+					indexes = append(indexes, i)
+				}
+			}
+			content, _ := json.Marshal(indexes)
+			response := map[string]any{"choices": []map[string]any{{"message": map[string]any{"content": string(content)}}}}
+			_ = json.NewEncoder(w).Encode(response)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (function roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return function(request)
+}
+
+func inputRelevant(input string) int {
+	for i, document := range documents {
+		if strings.Contains(input, document) {
+			return i
+		}
+	}
+	for _, query := range queries {
+		if strings.Contains(input, query.Text) {
+			return query.Relevant
+		}
+	}
+	return -1
+}
+
+func queryRelevant(text string) int {
+	for _, query := range queries {
+		if query.Text == text {
+			return query.Relevant
+		}
+	}
+	return -1
+}
+
+func rankedResults(relevant int) []map[string]any {
+	results := []map[string]any{{"index": relevant}}
+	for i := range documents {
+		if i != relevant {
+			results = append(results, map[string]any{"index": i})
+		}
+	}
+	return results
+}
+
+func assertPerfect(t *testing.T, report Report) {
+	t.Helper()
+	if len(report.Cases) != QueryCount || report.Hit1 != 1 || report.Recall3 != 1 || report.MRR != 1 || report.NDCG10 != 1 {
+		t.Fatalf("report = %#v", report)
+	}
+	if report.DurationMS <= 0 || report.P50MS < 0 || report.P95MS < 0 || report.P50MS > report.P95MS || report.Throughput <= 0 {
+		t.Fatalf("performance = %#v", report)
+	}
+	for _, result := range report.Cases {
+		if result.Rank != 1 {
+			t.Fatalf("case = %#v", result)
+		}
+	}
+}

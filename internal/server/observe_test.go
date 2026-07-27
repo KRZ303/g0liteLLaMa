@@ -94,6 +94,66 @@ func TestObservingRoundTripperDispatchesActions(t *testing.T) {
 	}
 }
 
+func TestTargetedObservationRedactsTransportErrorBeforePersistence(t *testing.T) {
+	t.Parallel()
+	const rawError = "dial https://renderer-user:renderer-secret@runner.invalid/private?token=query-secret"
+	upstreamProxy, err := proxy.New("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreamProxy.SetTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New(rawError)
+	}))
+	bus := store.NewCommandBus(store.AppState{})
+	runner := RunnerSnapshot{
+		ID:       "runner",
+		Role:     "embedding",
+		Launch:   true,
+		State:    "running",
+		Health:   "healthy",
+		Upstream: "https://renderer-user:renderer-secret@runner.invalid/private?token=query-secret",
+	}
+	handler := New(Options{
+		Proxy:            upstreamProxy,
+		CommandBus:       bus,
+		RunnerController: staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{runner}}},
+	}).Handler()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/runners/runner/embeddings", strings.NewReader(`{"input":"x"}`))
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+
+	found := false
+	for _, entry := range bus.Log() {
+		if entry.Action.Type != store.ActionTypeProxyResponseError {
+			continue
+		}
+		found = true
+		if strings.Contains(string(entry.Action.Payload), "renderer-secret") || strings.Contains(string(entry.Action.Payload), "query-secret") || strings.Contains(string(entry.Action.Payload), "renderer-user") {
+			t.Fatalf("stored targeted observation leaked raw transport error: %s", entry.Action.Payload)
+		}
+		if !strings.Contains(string(entry.Action.Payload), proxy.ErrRunnerTargetUnavailable.Error()) {
+			t.Fatalf("stored targeted observation = %s", entry.Action.Payload)
+		}
+	}
+	if !found {
+		t.Fatal("targeted proxy error observation missing")
+	}
+
+	status := httptest.NewRecorder()
+	handler.ServeHTTP(status, httptest.NewRequest(http.MethodGet, "/g0litellama/v1/status", nil))
+	for _, body := range []string{recorder.Body.String(), status.Body.String()} {
+		for _, leaked := range []string{"renderer-user", "renderer-secret", "query-secret", "/private"} {
+			if strings.Contains(body, leaked) {
+				t.Fatalf("targeted response/status leaked %q: %s", leaked, body)
+			}
+		}
+	}
+}
+
 func TestObservingRoundTripperPreservesResponse(t *testing.T) {
 	t.Parallel()
 	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -266,8 +326,8 @@ func TestObservingDoesNotChangeActiveSession(t *testing.T) {
 	waitForActionType(t, bus, store.ActionTypeProxyResponseEnd, 3*time.Second)
 
 	state := bus.State()
-	if state.Chat.ActiveSessionID != "" {
-		t.Fatalf("ActiveSessionID = %q, want empty (API sessions must not become active)", state.Chat.ActiveSessionID)
+	if state.Chat.ActiveSessionID == "" {
+		t.Fatal("first canonical API session did not become active")
 	}
 	if len(state.Chat.Sessions) != 1 {
 		t.Fatalf("chat sessions = %d, want 1", len(state.Chat.Sessions))
@@ -542,8 +602,9 @@ func TestObservingWiresDefaultProxyTransportDuringNew(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create proxy: %v", err)
 	}
-	if p.Transport() != nil {
-		t.Fatalf("initial proxy transport = %#v, want nil", p.Transport())
+	initial := p.Transport()
+	if initial == nil {
+		t.Fatal("initial proxy transport is nil")
 	}
 
 	New(Options{Proxy: p, CommandBus: store.NewCommandBus(store.AppState{})})
@@ -552,8 +613,8 @@ func TestObservingWiresDefaultProxyTransportDuringNew(t *testing.T) {
 	if !ok {
 		t.Fatalf("proxy transport = %T, want ObservingRoundTripper", p.Transport())
 	}
-	if observer.inner != http.DefaultTransport {
-		t.Fatalf("observer inner = %#v, want http.DefaultTransport", observer.inner)
+	if observer.inner != initial {
+		t.Fatalf("observer inner = %#v, want initial transport %#v", observer.inner, initial)
 	}
 }
 
@@ -682,8 +743,8 @@ func TestReduceProxyRequestStartChatCreatesSession(t *testing.T) {
 	if sess.Source != store.SourceOpenAI {
 		t.Fatalf("session source = %q, want %q", sess.Source, store.SourceOpenAI)
 	}
-	if newState.Chat.ActiveSessionID != "" {
-		t.Fatalf("ActiveSessionID = %q, want empty", newState.Chat.ActiveSessionID)
+	if newState.Chat.ActiveSessionID != "test-cid-1" {
+		t.Fatalf("ActiveSessionID = %q, want canonical session", newState.Chat.ActiveSessionID)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"g0litellama/internal/catalog"
@@ -91,10 +92,11 @@ func TestRESTChatSessionRoutesDispatchNativeActions(t *testing.T) {
 	if create.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want %d: %s", create.Code, http.StatusCreated, create.Body.String())
 	}
-	sessionID := decodeRESTMutation(t, create).ActionID
+	created := decodeRESTMutation(t, create)
+	sessionID := created.ActionID
 
 	rename := httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPatch, "/g0litellama/v1/chat/sessions/"+sessionID, bytes.NewReader([]byte(`{"label":"Two"}`)))
+	req = httptest.NewRequest(http.MethodPatch, "/g0litellama/v1/chat/sessions/"+sessionID, bytes.NewReader([]byte(`{"expectedRevision":1,"label":"Two"}`)))
 	req.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(rename, req)
 	if rename.Code != http.StatusOK {
@@ -102,7 +104,8 @@ func TestRESTChatSessionRoutesDispatchNativeActions(t *testing.T) {
 	}
 
 	remove := httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodDelete, "/g0litellama/v1/chat/sessions/"+sessionID, nil)
+	req = httptest.NewRequest(http.MethodDelete, "/g0litellama/v1/chat/sessions/"+sessionID, bytes.NewReader([]byte(`{"expectedRevision":2}`)))
+	req.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(remove, req)
 	if remove.Code != http.StatusOK {
 		t.Fatalf("delete status = %d, want %d: %s", remove.Code, http.StatusOK, remove.Body.String())
@@ -111,7 +114,7 @@ func TestRESTChatSessionRoutesDispatchNativeActions(t *testing.T) {
 	log := bus.Log()
 	want := []store.ActionType{
 		store.ActionTypeNewChatSession,
-		store.ActionTypeRenameChatSession,
+		store.ActionTypeUpdateChatSession,
 		store.ActionTypeCloseChatSession,
 	}
 	if len(log) != len(want) {
@@ -124,6 +127,62 @@ func TestRESTChatSessionRoutesDispatchNativeActions(t *testing.T) {
 	}
 	if _, ok := bus.State().Chat.Sessions[sessionID]; ok {
 		t.Fatalf("session %q still exists after delete", sessionID)
+	}
+}
+
+func TestRESTChatPatchAndTUIRevisionConflictPreserveCanonicalSession(t *testing.T) {
+	t.Parallel()
+	temperature := 0.5
+	topP := 0.9
+	maxTokens := 128
+	bus := store.NewCommandBus(store.AppState{Chat: store.ChatState{Version: store.ChatStateVersion, ActiveSessionID: "s", Sessions: map[string]store.ChatSession{
+		"s": {ID: "s", Revision: 1, Label: "chat", RunnerID: "runner", TargetRole: "main", Stream: true, Thinking: true, ShowThinking: true, Temperature: &temperature, TopP: &topP, MaxTokens: &maxTokens, SystemPrompt: "keep", Draft: "keep", Messages: []store.ChatMessage{{Role: "user", Content: "hello", Status: store.ChatMessageStatusFinal}}, AssistantIndex: -1},
+	}}})
+	handler := New(Options{CommandBus: bus}).Handler()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPatch, "/g0litellama/v1/chat/sessions/s", strings.NewReader(`{"expectedRevision":1,"draft":"browser"}`))
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("patch status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	patched := decodeRESTMutation(t, recorder).Session
+	if patched.Revision != 2 || patched.Draft != "browser" || patched.SystemPrompt != "keep" || len(patched.Messages) != 1 {
+		t.Fatalf("narrow patch erased canonical fields: %#v", patched)
+	}
+
+	stale := uint64(1)
+	_, err := bus.Dispatch(context.Background(), store.ActionEnvelope{Type: store.ActionTypeUpdateChatSession, Source: store.SourceTUI, Payload: store.MustPayload(store.UpdateChatSessionPayload{ID: "s", ExpectedRevision: &stale, Messages: nil})})
+	if !errors.Is(err, store.ErrChatRevisionConflict) {
+		t.Fatalf("stale TUI error = %v", err)
+	}
+	if got := bus.State().Chat.Sessions["s"]; len(got.Messages) != 1 || got.Draft != "browser" {
+		t.Fatalf("stale TUI update changed state: %#v", got)
+	}
+
+	recorder = httptest.NewRecorder()
+	request = httptest.NewRequest(http.MethodPatch, "/g0litellama/v1/chat/sessions/s", strings.NewReader(`{"expectedRevision":1,"label":"stale"}`))
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("stale patch status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var apiError ActionAPIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &apiError); err != nil || apiError.Code != "revision_conflict" {
+		t.Fatalf("stale error = %#v, decode=%v", apiError, err)
+	}
+
+	recorder = httptest.NewRecorder()
+	request = httptest.NewRequest(http.MethodPatch, "/g0litellama/v1/chat/sessions/s", strings.NewReader(`{"expectedRevision":2,"draft":"","systemPrompt":"","runnerId":"","messages":[],"stream":false,"thinking":false,"showThinking":false,"scrollOffset":0,"assistantIndex":-1,"temperature":null,"topP":null,"maxTokens":null}`))
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("clear patch status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	cleared := decodeRESTMutation(t, recorder).Session
+	if cleared.Draft != "" || cleared.SystemPrompt != "" || cleared.RunnerID != "" || len(cleared.Messages) != 0 || cleared.Stream || cleared.Thinking || cleared.ShowThinking || cleared.Temperature != nil || cleared.TopP != nil || cleared.MaxTokens != nil || cleared.AssistantIndex != -1 {
+		t.Fatalf("explicit clear was not preserved: %#v", cleared)
 	}
 }
 
@@ -250,9 +309,10 @@ func TestRESTShimDoesNotChangeOpenAIV1Proxy(t *testing.T) {
 }
 
 type restMutationResponse struct {
-	ActionID string `json:"actionId"`
-	TaskID   string `json:"taskId"`
-	Revision uint64 `json:"revision"`
+	ActionID string            `json:"actionId"`
+	TaskID   string            `json:"taskId"`
+	Revision uint64            `json:"revision"`
+	Session  store.ChatSession `json:"session"`
 }
 
 func decodeRESTMutation(t *testing.T, rec *httptest.ResponseRecorder) restMutationResponse {

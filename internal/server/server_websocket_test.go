@@ -34,6 +34,10 @@ func dialTestWebSocket(t *testing.T, rawURL string, path string) *testWebSocket 
 }
 
 func dialTestWebSocketWithOrigin(t *testing.T, rawURL string, path string, origin string) *testWebSocket {
+	return dialTestWebSocketWithOriginAndCookie(t, rawURL, path, origin, "")
+}
+
+func dialTestWebSocketWithOriginAndCookie(t *testing.T, rawURL string, path string, origin string, cookie string) *testWebSocket {
 	t.Helper()
 
 	parsed, err := url.Parse(rawURL)
@@ -53,12 +57,17 @@ func dialTestWebSocketWithOrigin(t *testing.T, rawURL string, path string, origi
 		t.Fatalf("random websocket key: %v", err)
 	}
 	key := base64.StdEncoding.EncodeToString(keyBytes)
+	cookieHeader := ""
+	if cookie != "" {
+		cookieHeader = "Cookie: " + cookie + "\r\n"
+	}
 	request := fmt.Sprintf(
-		"GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nOrigin: %s\r\n\r\n",
+		"GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nOrigin: %s\r\n%s\r\n",
 		path,
 		parsed.Host,
 		key,
 		origin,
+		cookieHeader,
 	)
 	if _, err := io.WriteString(conn, request); err != nil {
 		t.Fatalf("write handshake: %v", err)

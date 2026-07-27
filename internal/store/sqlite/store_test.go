@@ -167,8 +167,16 @@ func TestFlushKeepsBuffersOnError(t *testing.T) {
 	if st.ssBuf == nil {
 		t.Fatal("snapshot buffer was dropped after failed flush")
 	}
-	if err := st.AppendAction(store.ActionEnvelope{ID: "a2", Type: store.ActionTypeSelectTab}); err == nil {
-		t.Fatal("AppendAction error = nil after flush failure")
+	// A flush failure records an observable error but must not disable
+	// persistence: the next append is still buffered for a later retry.
+	if err := st.AppendAction(store.ActionEnvelope{ID: "a2", Type: store.ActionTypeSelectTab}); err != nil {
+		t.Fatalf("AppendAction after flush failure = %v, want nil", err)
+	}
+	if len(st.evBuf) != 2 {
+		t.Fatalf("action buffer length = %d after retryable append, want 2", len(st.evBuf))
+	}
+	if st.Err() == nil {
+		t.Fatal("Err() = nil after flush failure")
 	}
 }
 
@@ -199,10 +207,18 @@ func TestCloseReturnsFinalFlushErrorAndIsStable(t *testing.T) {
 	}
 }
 
+// closeErrorDriverName is registered once for the whole package: database/sql
+// panics if the same driver name is registered twice, which happens when the
+// package is run with -count > 1.
+const closeErrorDriverName = "g0litellama-close-error-test"
+
+var registerCloseErrorDriver = sync.OnceFunc(func() {
+	sql.Register(closeErrorDriverName, closeErrorDriver{})
+})
+
 func TestCloseJoinsFinalFlushAndDatabaseCloseErrors(t *testing.T) {
-	const driverName = "g0litellama-close-error-test"
-	sql.Register(driverName, closeErrorDriver{})
-	db, err := sql.Open(driverName, "")
+	registerCloseErrorDriver()
+	db, err := sql.Open(closeErrorDriverName, "")
 	if err != nil {
 		t.Fatalf("open test db: %v", err)
 	}
@@ -252,7 +268,7 @@ func TestConcurrentCloseReturnsStableError(t *testing.T) {
 	}
 }
 
-func TestBackgroundFlushFailureIsStickyAndRetried(t *testing.T) {
+func TestBackgroundFlushFailureIsObservableAndRecoverable(t *testing.T) {
 	db := newDB(t)
 	st := NewWithDB(db)
 	if err := st.AppendAction(store.ActionEnvelope{ID: "background-failure", Type: store.ActionTypeSelectTab}); err != nil {
@@ -269,25 +285,30 @@ func TestBackgroundFlushFailureIsStickyAndRetried(t *testing.T) {
 	if st.Err() == nil {
 		t.Fatal("background flush failure did not become observable")
 	}
-	if err := st.AppendAction(store.ActionEnvelope{ID: "after-failure", Type: store.ActionTypeSelectTab}); err == nil {
-		t.Fatal("AppendAction error = nil after background flush failure")
+	if err := st.AppendAction(store.ActionEnvelope{ID: "after-failure", Type: store.ActionTypeSelectTab}); err != nil {
+		t.Fatalf("AppendAction after background flush failure = %v, want nil", err)
 	}
 
 	if _, err := db.Exec(schema); err != nil {
 		t.Fatalf("restore schema: %v", err)
 	}
-	if err := st.Flush(); err == nil {
-		t.Fatal("retry Flush lost sticky error")
+	if err := st.Flush(); err != nil {
+		t.Fatalf("retry Flush = %v, want nil after the table was restored", err)
 	}
-	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM actions WHERE id = ?`, "background-failure").Scan(&count); err != nil {
-		t.Fatalf("count retried action: %v", err)
+	if err := st.Err(); err != nil {
+		t.Fatalf("Err() = %v after successful retry, want nil", err)
 	}
-	if count != 1 {
-		t.Fatalf("retried action count = %d, want 1", count)
+	for _, id := range []string{"background-failure", "after-failure"} {
+		var count int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM actions WHERE id = ?`, id).Scan(&count); err != nil {
+			t.Fatalf("count retried action %s: %v", id, err)
+		}
+		if count != 1 {
+			t.Fatalf("retried action %s count = %d, want 1", id, count)
+		}
 	}
-	if err := st.Close(); err == nil {
-		t.Fatal("Close error = nil after background flush failure")
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close = %v, want nil after recovery", err)
 	}
 }
 
@@ -401,6 +422,9 @@ func TestSaveAndLoadSnapshot(t *testing.T) {
 		Revision: 7,
 		Viewport: store.ViewportState{Width: 120, Height: 40},
 		UI:       store.UIState{ActiveTab: "chat"},
+		Runners: store.RunnersState{
+			Runners: []store.RunnerSnapshot{{ID: "main", Device: "GPU.0"}},
+		},
 	}
 	if err := st.Save(state); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -421,6 +445,9 @@ func TestSaveAndLoadSnapshot(t *testing.T) {
 	}
 	if loaded.Viewport.Width != 120 || loaded.Viewport.Height != 40 {
 		t.Errorf("viewport mismatch: %+v", loaded.Viewport)
+	}
+	if len(loaded.Runners.Runners) != 1 || loaded.Runners.Runners[0].Device != "GPU.0" {
+		t.Errorf("runner device did not survive snapshot reload: %+v", loaded.Runners.Runners)
 	}
 }
 

@@ -349,7 +349,7 @@ function Invoke-LiteRtBackendProbe {
     [string]$Prompt = $(if ($env:LITERT_TEST_PROMPT) { $env:LITERT_TEST_PROMPT } else { "Say ok." })
   )
 
-  $MaxTokens = if ($env:LITERT_TEST_MAX_NUM_TOKENS) { $env:LITERT_TEST_MAX_NUM_TOKENS } else { "4096" }
+  $MaxTokens = if ($env:LITERT_TEST_MAX_NUM_TOKENS) { $env:LITERT_TEST_MAX_NUM_TOKENS } else { "16384" }
   Write-Output ("Runtime command: " + (Format-Command @($Executable, "run", $ModelId, "--backend=$Backend", "--max-num-tokens=$MaxTokens", "--prompt=$Prompt")))
   $ListResult = Invoke-ExternalCommand -Executable $Executable -Arguments @("list") -TimeoutSeconds $LiteRtCommandTimeoutSeconds
   $ListOutput = $ListResult.Output -split "`r?`n"

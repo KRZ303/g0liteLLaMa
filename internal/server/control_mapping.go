@@ -12,7 +12,6 @@ type runtimeStatusResponse struct {
 	Version     string `json:"version,omitempty"`
 	ModelID     string `json:"modelId,omitempty"`
 	ModelFile   string `json:"modelFile,omitempty"`
-	Upstream    string `json:"upstream,omitempty"`
 	Mode        string `json:"mode,omitempty"`
 	LogSequence uint64 `json:"logSequence,omitempty"`
 	Detail      string `json:"detail,omitempty"`
@@ -86,7 +85,6 @@ type runnerSnapshotResponse struct {
 	Verbose         bool              `json:"verbose"`
 	State           string            `json:"state"`
 	PID             int               `json:"pid,omitempty"`
-	Upstream        string            `json:"upstream,omitempty"`
 	Command         []string          `json:"command,omitempty"`
 	Capabilities    map[string]string `json:"capabilities,omitempty"`
 	LastError       string            `json:"lastError,omitempty"`
@@ -111,10 +109,9 @@ func runtimeStatusResponseFromControl(status control.RuntimeStatus) runtimeStatu
 		Version:     status.Version,
 		ModelID:     status.ModelID,
 		ModelFile:   status.ModelFile,
-		Upstream:    status.Upstream,
 		Mode:        status.Mode,
 		LogSequence: status.LogSequence,
-		Detail:      status.Detail,
+		Detail:      publicDiagnosticText(status.Detail),
 	}
 }
 
@@ -193,12 +190,11 @@ func runnerSnapshotResponseFromControl(snapshot control.RunnerSnapshot) runnerSn
 		Verbose:         snapshot.Verbose,
 		State:           snapshot.State,
 		PID:             snapshot.PID,
-		Upstream:        snapshot.Upstream,
-		Command:         append([]string(nil), snapshot.Command...),
+		Command:         publicRunnerCommand(snapshot.Command),
 		Capabilities:    cloneStringMap(snapshot.Capabilities),
-		LastError:       snapshot.LastError,
+		LastError:       publicDiagnosticText(snapshot.LastError),
 		LogSequence:     snapshot.LogSequence,
-		Detail:          snapshot.Detail,
+		Detail:          publicDiagnosticText(snapshot.Detail),
 		Health:          snapshot.Health,
 		LastHealthCheck: snapshot.LastHealthCheck,
 		HealthFailures:  snapshot.HealthFailures,

@@ -70,6 +70,9 @@ func TestListFiltersCandidatesAndReportsSelection(t *testing.T) {
 	if !got.Installed || !got.Selected {
 		t.Fatalf("installed/selected = %v/%v, want true/true", got.Installed, got.Selected)
 	}
+	if got.Platform != "darwin/arm64" || got.Version != "latest" || got.UpdateState != "check-on-update" {
+		t.Fatalf("platform/version/update = %q/%q/%q", got.Platform, got.Version, got.UpdateState)
+	}
 }
 
 func TestSelectAndDeleteOnlyTouchLocalRuntimeRoot(t *testing.T) {

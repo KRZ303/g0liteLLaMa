@@ -31,8 +31,13 @@ type Store struct {
 	evMu  sync.Mutex
 	evBuf []store.ActionEnvelope
 
-	evtMu  sync.Mutex
-	evtBuf []store.StoredEvent
+	evtMu sync.Mutex
+	// evtBuf holds events waiting for the next flush. evtInFlight holds the
+	// batch handed to an in-progress flush transaction. Both are consulted by
+	// revision collision checks so evtMu never has to be held across the
+	// transaction itself.
+	evtBuf      []store.StoredEvent
+	evtInFlight []store.StoredEvent
 
 	ssMu  sync.Mutex
 	ssBuf *store.AppState
@@ -44,6 +49,10 @@ type Store struct {
 }
 
 const flushInterval = 2 * time.Second
+
+// snapshotRetention bounds the snapshots table. Only the newest row is ever
+// read; the extra rows are kept purely as manual recovery material.
+const snapshotRetention = 4
 
 // New opens the database at dbPath, applies the schema, and returns a Store
 // that starts a background flush goroutine. Call Close to stop the goroutine
@@ -82,7 +91,9 @@ func (s *Store) Close() error {
 	return s.closeErr
 }
 
-// Err returns the sticky flush error, if any.
+// Err returns the most recent flush error, if any. It is cleared by the next
+// successful flush or by Reset, so a transient failure does not permanently
+// disable persistence.
 func (s *Store) Err() error {
 	s.errMu.RLock()
 	defer s.errMu.RUnlock()
@@ -111,9 +122,15 @@ func (s *Store) flushBufferedLocked() (err error) {
 	s.evBuf = nil
 	s.evMu.Unlock()
 
+	// Park the batch in evtInFlight and release evtMu before the SQLite
+	// transaction. Callers append events while holding the global CommandBus
+	// lock, so holding evtMu across disk I/O would serialize every dispatch in
+	// the process behind the flush.
 	s.evtMu.Lock()
 	evtBuf := s.evtBuf
 	s.evtBuf = nil
+	s.evtInFlight = evtBuf
+	s.evtMu.Unlock()
 
 	s.ssMu.Lock()
 	ssBuf := s.ssBuf
@@ -123,16 +140,18 @@ func (s *Store) flushBufferedLocked() (err error) {
 		if value := recover(); value != nil {
 			err = fmt.Errorf("sqlite flush panic: %v", value)
 		}
+		s.evtMu.Lock()
+		s.evtInFlight = nil
+		if err != nil && len(evtBuf) > 0 {
+			s.evtBuf = append(evtBuf, s.evtBuf...)
+		}
+		s.evtMu.Unlock()
 		if err != nil {
-			if len(evtBuf) > 0 {
-				s.evtBuf = append(evtBuf, s.evtBuf...)
-			}
-			s.evtMu.Unlock()
 			s.requeue(evBuf, nil, ssBuf)
 			s.recordError(err)
 			return
 		}
-		s.evtMu.Unlock()
+		s.clearError()
 	}()
 
 	if len(evBuf) > 0 || len(evtBuf) > 0 || ssBuf != nil {
@@ -146,8 +165,11 @@ func (s *Store) flushBufferedLocked() (err error) {
 
 // Reset clears buffered writes and persisted state without closing or deleting
 // the open SQLite database.
+// Reset is deliberately not gated on Err: it is the operator's escape hatch
+// from a degraded database and must stay runnable while an error is
+// outstanding.
 func (s *Store) Reset() error {
-	if err := s.lockPersistenceOperation(); err != nil {
+	if err := s.lockOperation(); err != nil {
 		return err
 	}
 	defer s.lifecycleMu.RUnlock()
@@ -164,6 +186,7 @@ func (s *Store) Reset() error {
 
 	s.evBuf = nil
 	s.evtBuf = nil
+	s.evtInFlight = nil
 	s.ssBuf = nil
 
 	tx, err := s.db.Begin()
@@ -176,7 +199,11 @@ func (s *Store) Reset() error {
 			return fmt.Errorf("clear %s: %w", table, err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.clearError()
+	return nil
 }
 
 func (s *Store) flushLoop() {
@@ -276,6 +303,11 @@ func (s *Store) flush(evBuf []store.ActionEnvelope, evtBuf []store.StoredEvent, 
 			ssBuf.Revision, string(data), now); err != nil {
 			return fmt.Errorf("insert snapshot: %w", err)
 		}
+		if _, err := tx.Exec(`DELETE FROM snapshots WHERE revision NOT IN (
+			SELECT revision FROM snapshots ORDER BY revision DESC LIMIT ?)`,
+			snapshotRetention); err != nil {
+			return fmt.Errorf("prune snapshots: %w", err)
+		}
 	}
 
 	return tx.Commit()
@@ -285,7 +317,7 @@ func (s *Store) flush(evBuf []store.ActionEnvelope, evtBuf []store.StoredEvent, 
 
 // AppendAction buffers an action for the next SQLite flush.
 func (s *Store) AppendAction(a store.ActionEnvelope) error {
-	if err := s.lockPersistenceOperation(); err != nil {
+	if err := s.lockOperation(); err != nil {
 		return err
 	}
 	defer s.lifecycleMu.RUnlock()
@@ -300,7 +332,7 @@ func (s *Store) AppendAction(a store.ActionEnvelope) error {
 // same lock order as Flush, so a failed event append cannot leave an orphan
 // action row behind.
 func (s *Store) AppendActionAndEvents(action store.ActionEnvelope, events []store.StoredEvent) error {
-	if err := s.lockPersistenceOperation(); err != nil {
+	if err := s.lockOperation(); err != nil {
 		return err
 	}
 	defer s.lifecycleMu.RUnlock()
@@ -322,7 +354,7 @@ func (s *Store) AppendActionAndEvents(action store.ActionEnvelope, events []stor
 
 // AppendEvents buffers events for the next SQLite flush.
 func (s *Store) AppendEvents(events []store.StoredEvent) error {
-	if err := s.lockPersistenceOperation(); err != nil {
+	if err := s.lockOperation(); err != nil {
 		return err
 	}
 	defer s.lifecycleMu.RUnlock()
@@ -362,6 +394,11 @@ func (s *Store) rejectEventRevisionCollisionsLocked(events []store.StoredEvent) 
 				return fmt.Errorf("event revision %d already exists", event.Revision)
 			}
 		}
+		for _, inFlight := range s.evtInFlight {
+			if inFlight.Revision == event.Revision {
+				return fmt.Errorf("event revision %d already exists", event.Revision)
+			}
+		}
 
 		var revision uint64
 		err := s.db.QueryRow(`SELECT revision FROM events WHERE revision = ?`, uint64(event.Revision)).Scan(&revision)
@@ -377,7 +414,7 @@ func (s *Store) rejectEventRevisionCollisionsLocked(events []store.StoredEvent) 
 
 // Since reads every event at revision > after from flushed and buffered events.
 func (s *Store) Since(after store.StateRevision) ([]store.StoredEvent, error) {
-	if err := s.lockPersistenceOperation(); err != nil {
+	if err := s.lockOperation(); err != nil {
 		return nil, err
 	}
 	defer s.lifecycleMu.RUnlock()
@@ -423,6 +460,11 @@ func (s *Store) Since(after store.StateRevision) ([]store.StoredEvent, error) {
 			events = append(events, cloneStoredEvent(e))
 		}
 	}
+	for _, e := range s.evtInFlight {
+		if e.Revision > after {
+			events = append(events, cloneStoredEvent(e))
+		}
+	}
 
 	sort.Slice(events, func(i, j int) bool {
 		return events[i].Revision < events[j].Revision
@@ -444,7 +486,7 @@ func (s *Store) Since(after store.StateRevision) ([]store.StoredEvent, error) {
 // Save buffers the current AppState for the next SQLite flush. Only the most
 // recent buffered state is kept.
 func (s *Store) Save(state store.AppState) error {
-	if err := s.lockPersistenceOperation(); err != nil {
+	if err := s.lockOperation(); err != nil {
 		return err
 	}
 	defer s.lifecycleMu.RUnlock()
@@ -457,7 +499,7 @@ func (s *Store) Save(state store.AppState) error {
 
 // LoadLatest reads the most recent snapshot from SQLite.
 func (s *Store) LoadLatest() (store.AppState, store.StateRevision, error) {
-	if err := s.lockPersistenceOperation(); err != nil {
+	if err := s.lockOperation(); err != nil {
 		return store.AppState{}, 0, err
 	}
 	defer s.lifecycleMu.RUnlock()
@@ -491,15 +533,10 @@ func (s *Store) lockOperation() error {
 	return nil
 }
 
-func (s *Store) lockPersistenceOperation() error {
-	if err := s.lockOperation(); err != nil {
-		return err
-	}
-	if err := s.Err(); err != nil {
-		s.lifecycleMu.RUnlock()
-		return err
-	}
-	return nil
+func (s *Store) clearError() {
+	s.errMu.Lock()
+	s.err = nil
+	s.errMu.Unlock()
 }
 
 func (s *Store) recordError(err error) {
@@ -576,8 +613,22 @@ func LoadAndReplay(dbPath string) (store.AppState, error) {
 // replays all subsequent events through store.RootReduce, and returns the
 // resulting AppState.
 func ReplayFromStore(s *Store) (store.AppState, error) {
+	return replayFromStore(s, false)
+}
+
+// ReplayFromStoreStrict rejects unreadable snapshots instead of rebuilding
+// from the event log. It is used by modes that must fail closed on any
+// persistence degradation.
+func ReplayFromStoreStrict(s *Store) (store.AppState, error) {
+	return replayFromStore(s, true)
+}
+
+func replayFromStore(s *Store, strictSnapshot bool) (store.AppState, error) {
 	snapshotState, snapshotRev, err := s.LoadLatest()
 	if err != nil {
+		if strictSnapshot {
+			return store.AppState{}, fmt.Errorf("load latest snapshot: %w", err)
+		}
 		snapshotState = store.AppState{}
 		snapshotRev = 0
 	}

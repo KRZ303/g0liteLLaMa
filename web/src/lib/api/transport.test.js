@@ -1,0 +1,362 @@
+import { describe, expect, test } from 'bun:test';
+
+import {
+  ApiError,
+  createApiClient,
+  invalidationTargetsForAction,
+  streamLines,
+  streamingFetch,
+  subscribeEvents,
+  subscribeLogsAndStatus,
+} from './index';
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+describe('fetch client', () => {
+  test('uses explicit origin, cookies, typed JSON, and AbortSignal', async () => {
+    let request;
+    const client = createApiClient({
+      baseOrigin: 'http://127.0.0.1:49152',
+      fetch: async (input, init) => {
+        request = { input: String(input), init };
+        return Response.json({ revision: 3 });
+      },
+    });
+
+    const controller = new AbortController();
+    expect(await client.request('/g0litellama/v1/state', { signal: controller.signal })).toEqual({ revision: 3 });
+    expect(request.input).toBe('http://127.0.0.1:49152/g0litellama/v1/state');
+    expect(request.init.credentials).toBe('include');
+    expect(request.init.signal).toBe(controller.signal);
+
+    const aborted = createApiClient({
+      baseOrigin: 'http://127.0.0.1:49152',
+      fetch: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+        }),
+    });
+    const pending = aborted.request('/g0litellama/v1/status', { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  test('normalizes native and OpenAI errors and bounds JSON before parsing', async () => {
+    const native = createApiClient({
+      baseOrigin: 'http://127.0.0.1:9379',
+      fetch: async () => Response.json({ error: 'invalid runner', code: 'bad_request' }, { status: 400 }),
+    });
+    const openAI = createApiClient({
+      baseOrigin: 'http://127.0.0.1:9379',
+      fetch: async () =>
+        Response.json(
+          { error: { message: 'runner unavailable', type: 'api_error', param: null, code: 'internal_error' } },
+          { status: 502 },
+        ),
+    });
+    const bounded = createApiClient({
+      baseOrigin: 'http://127.0.0.1:9379',
+      maxJsonBytes: 8,
+      fetch: async () => new Response('{"too":"large"}'),
+    });
+
+    await expect(native.request('/g0litellama/v1/runners')).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 400,
+      code: 'bad_request',
+      message: 'invalid runner',
+    });
+    await expect(openAI.request('/v1/models')).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 502,
+      code: 'internal_error',
+      type: 'api_error',
+      message: 'runner unavailable',
+    });
+    try {
+      await bounded.request('/g0litellama/v1/state');
+      throw new Error('expected bound failure');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({ code: 'response_too_large' });
+    }
+  });
+});
+
+test('SSE retries from last committed revision and invalidates targeted reads', async () => {
+  const abort = new AbortController();
+  const urls = [];
+  const invalidations = [];
+  const errors = [];
+  let fetchCount = 0;
+
+  const subscription = subscribeEvents({
+    baseOrigin: 'http://127.0.0.1:49152',
+    after: 5,
+    signal: abort.signal,
+    minReconnectMs: 0,
+    maxReconnectMs: 0,
+    fetch: async (input, init) => {
+      urls.push(String(input));
+      expect(init.credentials).toBe('include');
+      fetchCount += 1;
+      if (fetchCount <= 2) {
+        return new Response(
+          `data: ${JSON.stringify({
+            action: { id: 'runner-6', type: 'runner:start', source: 'api', payload: { runnerId: 'main' } },
+            revision: 6,
+          })}\n\n`,
+          { headers: { 'content-type': 'text/event-stream', 'X-G0LiteLLaMa-Event-Stream-Mode': 'replayable' } },
+        );
+      }
+      abort.abort();
+      throw abort.signal.reason;
+    },
+    onInvalidate: (targets, event) => {
+      invalidations.push({ targets: [...targets], event });
+      if (invalidations.length === 1) throw new Error('consumer did not commit');
+    },
+    onError: (error) => errors.push(error),
+  });
+
+  await subscription.done;
+  expect(urls.map((value) => new URL(value).searchParams.get('after'))).toEqual(['5', '5', '6']);
+  expect(subscription.revision()).toBe(6);
+  expect(invalidations[1].targets).toEqual([
+    '/g0litellama/v1/state/runners',
+    '/g0litellama/v1/status',
+    '/g0litellama/v1/tasks/runner-6',
+  ]);
+  expect(invalidations[1].event).toMatchObject({ kind: 'event', revision: 6 });
+  expect(
+    invalidationTargetsForAction({ id: 'task', type: 'task:progress', payload: { taskId: 'download/1' } }),
+  ).toEqual(['/g0litellama/v1/tasks/download%2F1']);
+  expect(
+    invalidationTargetsForAction({ id: 'action/task', type: 'runner:start', payload: { runnerId: 'main' } }),
+  ).toContain('/g0litellama/v1/tasks/action%2Ftask');
+  expect(invalidationTargetsForAction({ id: 'override', type: 'backend:override', payload: { runtime: 'llamacpp', backend: 'cuda' } })).toEqual([
+    '/g0litellama/v1/backend-readiness',
+    '/g0litellama/v1/launch/discovery',
+  ]);
+  expect(errors).toHaveLength(1);
+});
+
+test('SSE gap advances the committed cursor and resumes from the gap revision', async () => {
+  const abort = new AbortController();
+  const afters = [];
+  const invalidations = [];
+  let fetchCount = 0;
+
+  const subscription = subscribeEvents({
+    baseOrigin: 'http://127.0.0.1:49152',
+    after: 5,
+    signal: abort.signal,
+    minReconnectMs: 0,
+    maxReconnectMs: 0,
+    fetch: async (input) => {
+      afters.push(new URL(String(input)).searchParams.get('after'));
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        return new Response('event: gap\ndata: {"after":5,"revision":9}\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (fetchCount === 2) {
+        return new Response(
+          `data: ${JSON.stringify({
+            action: { id: 'runner-10', type: 'runner:start', source: 'api', payload: { runnerId: 'main' } },
+            revision: 10,
+          })}\n\n`,
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      }
+      abort.abort();
+      throw abort.signal.reason;
+    },
+    onInvalidate: (targets, cause) => {
+      invalidations.push({ targets: [...targets], cause });
+    },
+  });
+
+  await subscription.done;
+  // After the gap, the client resumes from the gap revision (9), not the stale 5,
+  // so the contiguous event at 10 is delivered instead of provoking another gap.
+  expect(afters).toEqual(['5', '9', '10']);
+  expect(subscription.revision()).toBe(10);
+  expect(invalidations[0].cause).toMatchObject({ kind: 'gap', after: 5, revision: 9 });
+  expect(invalidations[0].targets).toEqual(['/g0litellama/v1/state']);
+  expect(invalidations[1].cause).toMatchObject({ kind: 'event', revision: 10 });
+});
+
+test('SSE line and event buffers are bounded', async () => {
+  const lineFailure = await captureSSEFailure('data: 123456789\n\n', {
+    maxLineBytes: 8,
+    maxEventBytes: 32,
+  });
+  expect(lineFailure).toBeInstanceOf(RangeError);
+  expect(lineFailure.message).toContain('stream line exceeds 8 bytes');
+
+  const eventFailure = await captureSSEFailure('data: 1234\ndata: 5678\n\n', {
+    maxLineBytes: 16,
+    maxEventBytes: 16,
+  });
+  expect(eventFailure).toBeInstanceOf(RangeError);
+  expect(eventFailure.message).toContain('SSE event exceeds 16 bytes');
+});
+
+test('WebSocket uses cookie-compatible URL, existing protocol, and bounded reconnect delay', async () => {
+  const sockets = [];
+  const urls = [];
+  const logs = [];
+  const statuses = [];
+  const subscription = subscribeLogsAndStatus({
+    baseOrigin: 'https://127.0.0.1:49152',
+    minReconnectMs: 10,
+    maxReconnectMs: 10,
+    createSocket: (url) => {
+      urls.push(url);
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    },
+    onLog: (entry) => logs.push(entry),
+    onStatus: (status) => statuses.push(status),
+  });
+
+  expect(urls).toEqual(['wss://127.0.0.1:49152/g0litellama/v1/ws']);
+  sockets[0].open();
+  expect(sockets[0].sent.map(JSON.parse)).toEqual([{ type: 'status.get' }, { type: 'logs.subscribe' }]);
+  sockets[0].message({ type: 'status', status: { runtime: { state: 'running' } } });
+  sockets[0].message({
+    type: 'log',
+    entry: { seq: 1, source: 'runtime', stream: 'stdout', line: 'ready' },
+  });
+  expect(statuses).toEqual([{ runtime: { state: 'running' } }]);
+  expect(logs).toEqual([{ seq: 1, source: 'runtime', stream: 'stdout', line: 'ready' }]);
+
+  sockets[0].disconnect();
+  expect(sockets).toHaveLength(1);
+  await delay(20);
+  expect(sockets).toHaveLength(2);
+  subscription.stop();
+  await subscription.done;
+  expect(sockets[1].closed).toBe(true);
+});
+
+describe('streaming fetch', () => {
+  test('yields incremental bounded chunks with credentials', async () => {
+    let credentials;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('abcd'));
+        controller.enqueue(encoder.encode('ef'));
+        controller.close();
+      },
+    });
+    const chunks = [];
+    for await (const chunk of streamingFetch({
+      baseOrigin: 'http://127.0.0.1:9379',
+      path: '/v1/chat/completions',
+      maxChunkBytes: 3,
+      fetch: async (_input, init) => {
+        credentials = init.credentials;
+        return new Response(body);
+      },
+    })) {
+      chunks.push(decoder.decode(chunk));
+    }
+    expect(credentials).toBe('include');
+    expect(chunks).toEqual(['abc', 'd', 'ef']);
+  });
+
+  test('aborts an active response stream and bounds line carry', async () => {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('one'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const abort = new AbortController();
+    const iterator = streamingFetch({
+      baseOrigin: 'http://127.0.0.1:9379',
+      path: '/v1/chat/completions',
+      signal: abort.signal,
+      fetch: async () => new Response(body),
+    })[Symbol.asyncIterator]();
+
+    expect(decoder.decode((await iterator.next()).value)).toBe('one');
+    abort.abort();
+    await expect(iterator.next()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cancelled).toBe(true);
+
+    async function* oversizedLine() {
+      yield encoder.encode('1234');
+    }
+    const read = async () => {
+      for await (const _line of streamLines(oversizedLine(), 3)) {
+        // no-op
+      }
+    };
+    await expect(read()).rejects.toThrow('stream line exceeds 3 bytes');
+  });
+});
+
+class FakeSocket {
+  readyState = 0;
+  sent = [];
+  closed = false;
+  onopen = null;
+  onmessage = null;
+  onerror = null;
+  onclose = null;
+
+  send(data) {
+    this.sent.push(data);
+  }
+
+  close() {
+    this.closed = true;
+    this.readyState = 3;
+  }
+
+  open() {
+    this.readyState = 1;
+    this.onopen?.({});
+  }
+
+  message(value) {
+    this.onmessage?.({ data: JSON.stringify(value) });
+  }
+
+  disconnect() {
+    this.readyState = 3;
+    this.onclose?.({});
+  }
+}
+
+function delay(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function captureSSEFailure(body, limits) {
+  let subscription;
+  let failure;
+  subscription = subscribeEvents({
+    baseOrigin: 'http://127.0.0.1:9379',
+    minReconnectMs: 0,
+    maxReconnectMs: 0,
+    ...limits,
+    fetch: async () => new Response(body),
+    onInvalidate: () => undefined,
+    onError: (error) => {
+      failure = error;
+      subscription.stop();
+    },
+  });
+  await subscription.done;
+  return failure;
+}

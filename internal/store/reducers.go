@@ -8,9 +8,10 @@ import (
 
 // Action types for the UI domain.
 const (
-	ActionTypeSelectTab      ActionType = "ui:select-tab"
-	ActionTypeWizard         ActionType = "wizard:state"
-	ActionTypeSettingsUpdate ActionType = "settings:update"
+	ActionTypeSelectTab          ActionType = "ui:select-tab"
+	ActionTypeWizard             ActionType = "wizard:state"
+	ActionTypeSettingsUpdate     ActionType = "settings:update"
+	ActionTypePrepareInteractive ActionType = "system:prepare-interactive"
 )
 
 // SelectTabPayload is the payload for a tab selection action.
@@ -80,6 +81,8 @@ func RootReduce(state AppState, action ActionEnvelope) AppState {
 		return ReduceWizard(state, action)
 	case ActionTypeSettingsUpdate:
 		return ReduceSettings(state, action)
+	case ActionTypePrepareInteractive:
+		return reducePrepareInteractive(state)
 	case ActionTypeProjectionRefresh:
 		return ReduceProjectionRefresh(state, action)
 	case ActionTypeRunnerRegistrySet:
@@ -89,6 +92,16 @@ func RootReduce(state AppState, action ActionEnvelope) AppState {
 	default:
 		return state
 	}
+}
+
+func reducePrepareInteractive(state AppState) AppState {
+	state.Runners = RunnersState{}
+	state.Models = ModelsState{}
+	state.Runtime = RuntimeState{}
+	state.Tasks = TaskState{}
+	state.Wizard = state.Settings.WizardDefaults
+	state.UI.ActiveTab = state.Settings.UI.ActiveTab
+	return state
 }
 
 func reduceSelectTab(state AppState, action ActionEnvelope) AppState {
@@ -161,12 +174,21 @@ func reduceChatNewSession(state AppState, action ActionEnvelope) AppState {
 	if state.Chat.Sessions == nil {
 		state.Chat.Sessions = make(map[string]ChatSession)
 	}
+	state.Chat.Version = ChatStateVersion
 	var p NewChatSessionPayload
 	_ = json.Unmarshal(action.Payload, &p)
+	settings := EffectiveSettings(state).ChatDefaults
+	source := action.Source
+	if source == "" {
+		source = SourceTUI
+	}
 	session := ChatSession{
 		ID:             sessionID,
+		Revision:       1,
 		Label:          strings.TrimSpace(p.Label),
-		Source:         SourceTUI,
+		Source:         source,
+		TargetRole:     settings.TargetRole,
+		Stream:         settings.Stream,
 		Thinking:       p.Thinking,
 		Status:         "idle",
 		ScrollPinned:   true,
@@ -201,6 +223,7 @@ func reduceChatRenameSession(state AppState, action ActionEnvelope) AppState {
 		return state
 	}
 	session.Label = strings.TrimSpace(p.Label)
+	session.Revision++
 	session.UpdatedAt = action.Time
 	state.Chat.Sessions[p.ID] = session
 	return state
@@ -215,7 +238,7 @@ func reduceChatCloseSession(state AppState, action ActionEnvelope) AppState {
 		return state
 	}
 	delete(state.Chat.Sessions, p.ID)
-	sessions := localStoreChatSessions(state.Chat.Sessions)
+	sessions := sortedStoreChatSessions(state.Chat.Sessions)
 	if len(sessions) == 0 {
 		id := string(action.ID)
 		if id == "" || id == p.ID {
@@ -223,7 +246,10 @@ func reduceChatCloseSession(state AppState, action ActionEnvelope) AppState {
 		}
 		state.Chat.Sessions[id] = ChatSession{
 			ID:             id,
+			Revision:       1,
 			Source:         SourceTUI,
+			TargetRole:     "main",
+			Stream:         true,
 			Status:         "idle",
 			ScrollPinned:   true,
 			AssistantIndex: -1,
@@ -255,14 +281,7 @@ func sortedStoreChatSessions(sessions map[string]ChatSession) []ChatSession {
 }
 
 func localStoreChatSessions(sessions map[string]ChatSession) []ChatSession {
-	all := sortedStoreChatSessions(sessions)
-	out := make([]ChatSession, 0, len(all))
-	for _, session := range all {
-		if session.Source == "" || session.Source == SourceTUI {
-			out = append(out, session)
-		}
-	}
-	return out
+	return sortedStoreChatSessions(sessions)
 }
 
 func reduceChatUpdateSession(state AppState, action ActionEnvelope) AppState {
@@ -270,21 +289,72 @@ func reduceChatUpdateSession(state AppState, action ActionEnvelope) AppState {
 	if err := json.Unmarshal(action.Payload, &p); err != nil {
 		return state
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(action.Payload, &fields); err != nil {
+		return state
+	}
 	session, ok := state.Chat.Sessions[p.ID]
 	if !ok {
 		return state
 	}
-	session.RunnerID = strings.TrimSpace(p.RunnerID)
-	session.Messages = append([]ChatMessage(nil), p.Messages...)
-	session.Draft = p.Draft
-	session.Thinking = p.Thinking
-	session.ThinkingText = p.ThinkingText
-	session.ShowThinking = p.ShowThinking
-	session.ScrollOffset = p.ScrollOffset
-	session.ScrollPinned = p.ScrollPinned
-	session.Busy = p.Busy
-	session.Status = p.Status
-	session.AssistantIndex = p.AssistantIndex
+	if _, present := fields["label"]; present {
+		session.Label = strings.TrimSpace(p.Label)
+	}
+	if _, present := fields["runnerId"]; present {
+		session.RunnerID = strings.TrimSpace(p.RunnerID)
+	}
+	if _, present := fields["messages"]; present {
+		session.Messages = append([]ChatMessage(nil), p.Messages...)
+	}
+	if _, present := fields["draft"]; present {
+		session.Draft = p.Draft
+	}
+	if _, present := fields["systemPrompt"]; present {
+		session.SystemPrompt = p.SystemPrompt
+	}
+	if _, present := fields["targetRole"]; present {
+		session.TargetRole = strings.TrimSpace(p.TargetRole)
+		if session.TargetRole == "" {
+			session.TargetRole = "main"
+		}
+	}
+	if _, present := fields["temperature"]; present {
+		session.Temperature = cloneFloat64Pointer(p.Temperature)
+	}
+	if _, present := fields["topP"]; present {
+		session.TopP = cloneFloat64Pointer(p.TopP)
+	}
+	if _, present := fields["maxTokens"]; present {
+		session.MaxTokens = cloneIntPointer(p.MaxTokens)
+	}
+	if _, present := fields["stream"]; present {
+		session.Stream = p.Stream
+	}
+	if _, present := fields["thinking"]; present {
+		session.Thinking = p.Thinking
+	}
+	if _, present := fields["thinkingText"]; present {
+		session.ThinkingText = p.ThinkingText
+	}
+	if _, present := fields["showThinking"]; present {
+		session.ShowThinking = p.ShowThinking
+	}
+	if _, present := fields["scrollOffset"]; present {
+		session.ScrollOffset = p.ScrollOffset
+	}
+	if _, present := fields["scrollPinned"]; present {
+		session.ScrollPinned = p.ScrollPinned
+	}
+	if _, present := fields["busy"]; present {
+		session.Busy = p.Busy
+	}
+	if _, present := fields["status"]; present {
+		session.Status = p.Status
+	}
+	if _, present := fields["assistantIndex"]; present {
+		session.AssistantIndex = p.AssistantIndex
+	}
+	session.Revision++
 	session.UpdatedAt = action.Time
 	state.Chat.Sessions[p.ID] = session
 	return state
@@ -342,6 +412,9 @@ func reduceChatFromProxyRequestStart(state AppState, action ActionEnvelope) AppS
 	if !isChatPath(p.Path) {
 		return state
 	}
+	if p.Targeted {
+		return state
+	}
 	cid := action.CorrelationID
 	if cid == "" {
 		cid = action.ID
@@ -351,16 +424,24 @@ func reduceChatFromProxyRequestStart(state AppState, action ActionEnvelope) AppS
 	if state.Chat.Sessions == nil {
 		state.Chat.Sessions = make(map[string]ChatSession)
 	}
+	state.Chat.Version = ChatStateVersion
 	if _, exists := state.Chat.Sessions[sessionID]; !exists {
 		state.Chat.Sessions[sessionID] = ChatSession{
-			ID:        sessionID,
-			Source:    SourceOpenAI,
-			CreatedAt: action.Time,
-			UpdatedAt: action.Time,
+			ID:             sessionID,
+			Revision:       1,
+			Source:         SourceOpenAI,
+			TargetRole:     "main",
+			Stream:         true,
+			Status:         "idle",
+			ScrollPinned:   true,
+			AssistantIndex: -1,
+			CreatedAt:      action.Time,
+			UpdatedAt:      action.Time,
 		}
 	}
-	// Do not change ActiveSessionID — API sessions are observed but never
-	// replace the active local TUI session.
+	if state.Chat.ActiveSessionID == "" {
+		state.Chat.ActiveSessionID = sessionID
+	}
 	return state
 }
 
@@ -556,7 +637,8 @@ func cloneWizardProfiles(profiles []WizardState) []WizardState {
 func sameWizardProfile(left WizardState, right WizardState) bool {
 	return strings.EqualFold(strings.TrimSpace(left.Runtime), strings.TrimSpace(right.Runtime)) &&
 		strings.EqualFold(strings.TrimSpace(left.Backend), strings.TrimSpace(right.Backend)) &&
-		strings.EqualFold(strings.TrimSpace(left.Device), strings.TrimSpace(right.Device))
+		strings.EqualFold(strings.TrimSpace(left.Device), strings.TrimSpace(right.Device)) &&
+		strings.EqualFold(strings.TrimSpace(left.Role), strings.TrimSpace(right.Role))
 }
 
 func upsertWizardProfile(profiles []WizardState, profile WizardState) []WizardState {

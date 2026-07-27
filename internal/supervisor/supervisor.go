@@ -274,6 +274,9 @@ type Supervisor struct {
 	restartBackoff     time.Duration
 	restartWait        func(context.Context, time.Duration) error
 	nextID             int
+	// closed latches shutdown so a start racing teardown cannot publish a child
+	// that the caller's shutdown snapshot never sees. Guarded by mu.
+	closed bool
 }
 
 type runnerRecord struct {
@@ -293,6 +296,10 @@ type runnerRecord struct {
 	healthCancel      context.CancelFunc
 	healthUnavailable bool
 	restartPending    bool
+	// healthySince is when the runner last became continuously healthy. It is
+	// cleared by any failure, restart, or process exit, and gates handing the
+	// restart budget back. Guarded by mu.
+	healthySince time.Time
 }
 
 type runnerStartConfig struct {
@@ -853,7 +860,7 @@ func (s *Supervisor) startRecord(ctx context.Context, record *runnerRecord, star
 	startCtx, cancel := context.WithCancel(ctx)
 	if !s.publishStartCancel(record, startSeq, cancel) {
 		cancel()
-		return fmt.Errorf("runner %q start was stopped", s.runnerSnapshot(record).ID)
+		return s.startStoppedError(s.runnerSnapshot(record).ID)
 	}
 	defer s.clearStartCancel(record, startSeq, cancel)
 
@@ -911,7 +918,7 @@ func (s *Supervisor) startLlamaRunner(
 		next.Detail = "Starting llama.cpp OpenAI-compatible server."
 		next.LastError = ""
 	}) {
-		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+		return s.startStoppedError(snapshot.ID)
 	}
 
 	processCtx := context.WithoutCancel(ctx)
@@ -921,7 +928,7 @@ func (s *Supervisor) startLlamaRunner(
 		return err
 	}
 	if s.startStopped(record, startSeq) {
-		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+		return s.startStoppedError(snapshot.ID)
 	}
 	cmd.Stdout = s.writer(snapshot.ID, "stdout", s.stdoutTee)
 	cmd.Stderr = s.writer(snapshot.ID, "stderr", s.stderrTee)
@@ -935,7 +942,7 @@ func (s *Supervisor) startLlamaRunner(
 	upstream := litert.BuildUpstreamURL(snapshot.Host, snapshot.Port)
 	if !s.publishStartedProcess(record, startSeq, cmd, done, upstream, "Waiting for llama.cpp OpenAI-compatible server.") {
 		killUnpublishedProcess(cmd)
-		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+		return s.startStoppedError(snapshot.ID)
 	}
 
 	go s.wait(processCtx, snapshot.ID, cmd, done)
@@ -950,7 +957,7 @@ func (s *Supervisor) startLlamaRunner(
 		next.Health = HealthUnknown
 		next.HealthFailures = 0
 	}) {
-		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+		return s.startStoppedError(snapshot.ID)
 	}
 	s.startHealthMonitor(record)
 	return nil
@@ -995,7 +1002,7 @@ func (s *Supervisor) startLiteRTRunner(
 		next.Detail = "Starting LiteRT-LM OpenAI-compatible server."
 		next.LastError = ""
 	}) {
-		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+		return s.startStoppedError(snapshot.ID)
 	}
 
 	if config.importModel {
@@ -1015,7 +1022,7 @@ func (s *Supervisor) startLiteRTRunner(
 		}
 	}
 	if s.startStopped(record, startSeq) {
-		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+		return s.startStoppedError(snapshot.ID)
 	}
 
 	serveVerbose := config.mode == RuntimeModeDebug || config.verbose
@@ -1035,7 +1042,7 @@ func (s *Supervisor) startLiteRTRunner(
 		return err
 	}
 	if s.startStopped(record, startSeq) {
-		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+		return s.startStoppedError(snapshot.ID)
 	}
 	cmd.Stdout = s.writer(snapshot.ID, "stdout", s.stdoutTee)
 	cmd.Stderr = s.writer(snapshot.ID, "stderr", s.stderrTee)
@@ -1049,7 +1056,7 @@ func (s *Supervisor) startLiteRTRunner(
 	upstream := litert.BuildUpstreamURL(snapshot.Host, snapshot.Port)
 	if !s.publishStartedProcess(record, startSeq, cmd, done, upstream, "Waiting for LiteRT-LM OpenAI-compatible server.") {
 		killUnpublishedProcess(cmd)
-		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+		return s.startStoppedError(snapshot.ID)
 	}
 
 	go s.wait(processCtx, snapshot.ID, cmd, done)
@@ -1064,7 +1071,7 @@ func (s *Supervisor) startLiteRTRunner(
 		next.Health = HealthUnknown
 		next.HealthFailures = 0
 	}) {
-		return fmt.Errorf("runner %q start was stopped", snapshot.ID)
+		return s.startStoppedError(snapshot.ID)
 	}
 	s.startHealthMonitor(record)
 	return nil
@@ -1104,6 +1111,9 @@ func (s *Supervisor) prepareRecordStartLocked(
 	interruptStarting bool,
 	markValidationUnavailable bool,
 ) (uint64, bool, error) {
+	if s.shuttingDown() {
+		return 0, false, errSupervisorClosed
+	}
 	if s.runnerStopping(record) {
 		return 0, false, fmt.Errorf("runner %q is stopping", id)
 	}
@@ -1130,6 +1140,22 @@ func (s *Supervisor) prepareRecordStartLocked(
 		return 0, false, nil
 	}
 	return s.beginRecordStart(record), true, nil
+}
+
+// startStoppedError names why a start stopped short. Shutdown is called out so
+// callers racing teardown can tell a clean rejection from a real failure.
+func (s *Supervisor) startStoppedError(id string) error {
+	if s.shuttingDown() {
+		return fmt.Errorf("runner %q start was stopped: %w", id, errSupervisorClosed)
+	}
+	return fmt.Errorf("runner %q start was stopped", id)
+}
+
+func (s *Supervisor) shuttingDown() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.closed
 }
 
 func (s *Supervisor) runnerRestarting(record *runnerRecord) bool {
@@ -1201,6 +1227,7 @@ func (s *Supervisor) beginRecordStart(record *runnerRecord) uint64 {
 	record.startSeq++
 	startSeq := record.startSeq
 	record.stopped = false
+	record.healthySince = time.Time{}
 	record.startCancel = nil
 	record.snapshot.State = StateStarting
 	record.snapshot.Detail = "Runner startup requested."
@@ -1250,7 +1277,9 @@ func (s *Supervisor) publishStartedProcess(
 	detail string,
 ) bool {
 	s.mu.Lock()
-	if s.startStoppedLocked(record, startSeq) {
+	// Refusing to publish after Close is what keeps a start that raced teardown
+	// from leaking a child: both callers kill the unpublished process.
+	if s.closed || s.startStoppedLocked(record, startSeq) {
 		s.mu.Unlock()
 		return false
 	}

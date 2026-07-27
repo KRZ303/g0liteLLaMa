@@ -1,23 +1,52 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"g0litellama/internal/proxyroute"
 )
 
 var ErrInvalidUpstreamTarget = errors.New("invalid upstream target")
 
+var (
+	ErrRunnerTargetRedirect          = errors.New("targeted runner redirect rejected")
+	ErrRunnerTargetResponseTooLarge  = errors.New("targeted runner response too large")
+	ErrRunnerTargetMalformedResponse = errors.New("targeted runner response is not valid JSON")
+	ErrRunnerTargetUnavailable       = errors.New("targeted runner upstream unavailable")
+	ErrRunnerTargetUpstreamStatus    = errors.New("targeted runner upstream returned non-success status")
+)
+
+const (
+	maxRunnerTargetResponseBytes = 1 << 20
+	defaultResponseHeaderTimeout = 30 * time.Second
+)
+
 type TargetResolver func(*http.Request) (string, bool)
 type targetContextKey struct{}
+
+type runnerTargetRoundTripper struct {
+	global   http.RoundTripper
+	targeted http.RoundTripper
+}
+
+func (transport *runnerTargetRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	if IsRunnerTargeted(request.Context()) {
+		return transport.targeted.RoundTrip(request)
+	}
+	return transport.global.RoundTrip(request)
+}
 
 type Proxy struct {
 	target   *url.URL
@@ -37,6 +66,15 @@ func New(target string) (*Proxy, error) {
 		target: targetURL,
 	}
 	reverse := httputil.NewSingleHostReverseProxy(targetURL)
+	targetedTransport := http.DefaultTransport.(*http.Transport).Clone()
+	// Bound the wait for upstream headers without imposing a deadline on a
+	// streaming response body after those headers arrive. Global /v1 requests
+	// retain the default transport's unbounded response-header wait.
+	targetedTransport.ResponseHeaderTimeout = defaultResponseHeaderTimeout
+	reverse.Transport = &runnerTargetRoundTripper{
+		global:   http.DefaultTransport,
+		targeted: targetedTransport,
+	}
 	reverse.Director = func(req *http.Request) {
 		nextTarget, _ := req.Context().Value(targetContextKey{}).(*url.URL)
 		if nextTarget == nil {
@@ -47,17 +85,81 @@ func New(target string) (*Proxy, error) {
 		req.URL.Path, req.URL.RawPath = proxyroute.JoinURLPath(nextTarget, req.URL)
 		req.Host = nextTarget.Host
 	}
-	reverse.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+	reverse.ErrorHandler = func(w http.ResponseWriter, request *http.Request, err error) {
+		if IsRunnerTargeted(request.Context()) {
+			proxy.recordError(ErrRunnerTargetUnavailable)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"runner upstream unavailable","code":"runner_upstream_error"}`+"\n")
+			return
+		}
 		proxy.recordError(err)
 		http.Error(w, "upstream litert-lm server unavailable", http.StatusBadGateway)
 	}
-	reverse.ModifyResponse = func(*http.Response) error {
+	reverse.ModifyResponse = func(response *http.Response) error {
+		if IsRunnerTargeted(response.Request.Context()) {
+			if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
+				return ErrRunnerTargetRedirect
+			}
+			if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+				return ErrRunnerTargetUpstreamStatus
+			}
+			if !runnerTargetStream(response.Request.Context()) {
+				if err := validateRunnerTargetResponse(response, runnerTargetRoute(response.Request.Context())); err != nil {
+					return err
+				}
+			}
+		}
 		proxy.clearError()
 		return nil
 	}
 	proxy.reverse = reverse
 
 	return proxy, nil
+}
+
+func validateRunnerTargetResponse(response *http.Response, route RunnerRoute) error {
+	if response.Body == nil {
+		return ErrRunnerTargetMalformedResponse
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxRunnerTargetResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("read targeted runner response: %w", err)
+	}
+	if len(body) > maxRunnerTargetResponseBytes {
+		return ErrRunnerTargetResponseTooLarge
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') || !json.Valid(trimmed) {
+		return ErrRunnerTargetMalformedResponse
+	}
+	if route == RunnerRouteRerank && !validRunnerRerankResponse(trimmed) {
+		return ErrRunnerTargetMalformedResponse
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	response.ContentLength = int64(len(body))
+	response.Header.Set("Content-Length", fmt.Sprintf("%d", len(body)))
+	return nil
+}
+
+func validRunnerRerankResponse(body []byte) bool {
+	var response struct {
+		Model   *string `json:"model"`
+		Results *[]struct {
+			Index          *int     `json:"index"`
+			RelevanceScore *float64 `json:"relevance_score"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil || response.Model == nil || response.Results == nil {
+		return false
+	}
+	for _, result := range *response.Results {
+		if result.Index == nil || *result.Index < 0 || result.RelevanceScore == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Proxy) SetTargetResolver(resolver TargetResolver) {

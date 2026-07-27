@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
@@ -99,6 +100,23 @@ func (s *Supervisor) restoreRegistry(registry RunnerRegistry, keepDefault bool) 
 	if keepDefault {
 		defaultRecord = s.runners[DefaultMainRunnerID]
 	}
+	// The map swap below drops every other record, so claim their health
+	// monitors and live children here and tear them down once s.mu is released;
+	// otherwise both outlive the restore.
+	retiredMonitors := make([]context.CancelFunc, 0, len(s.runners))
+	retiredProcesses := make([]*runnerRecord, 0, len(s.runners))
+	for _, record := range s.runners {
+		if record == defaultRecord {
+			continue
+		}
+		if record.healthCancel != nil {
+			retiredMonitors = append(retiredMonitors, record.healthCancel)
+			record.healthCancel = nil
+		}
+		if record.cmd != nil && record.cmd.Process != nil {
+			retiredProcesses = append(retiredProcesses, record)
+		}
+	}
 	s.runners = make(map[string]*runnerRecord, len(definitions))
 	s.routes = make(map[Role]string, len(registry.Routes))
 	s.selectedRoutes = make(map[Role]string, len(registry.Routes))
@@ -152,6 +170,16 @@ func (s *Supervisor) restoreRegistry(registry RunnerRegistry, keepDefault bool) 
 		s.applyRouteForRecordLocked(defaultRecord)
 	}
 	s.mu.Unlock()
+	for _, cancel := range retiredMonitors {
+		cancel()
+	}
+	// stopRecord takes s.mu itself, so retired children are stopped only after
+	// the restore has released it.
+	for _, record := range retiredProcesses {
+		if err := s.stopRecord(context.Background(), record); err != nil {
+			issues = append(issues, RestoreIssue{RunnerID: record.snapshot.ID, Err: err})
+		}
+	}
 	s.opMu.Unlock()
 	s.publishStatusChange()
 	s.startRouteableHealthMonitors()

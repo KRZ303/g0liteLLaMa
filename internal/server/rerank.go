@@ -3,16 +3,27 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"g0litellama/internal/control"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/proxyroute"
 )
+
+const maxRerankUpstreamResponseBytes = 1 << 20
+
+var runnerInferenceHTTPClient = &http.Client{
+	Timeout: 30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 type rerankRequest struct {
 	Model     string   `json:"model"`
@@ -45,9 +56,15 @@ func (s *Server) handleMainModelRerank(w http.ResponseWriter, r *http.Request) b
 	if r.Method != http.MethodPost || s.runnerController == nil {
 		return false
 	}
-	body, err := io.ReadAll(r.Body)
+	body, err := readNativeRequestBody(w, r)
 	if err != nil {
-		writeRawAPIResponse(w, openAIErrorAPIResponse(http.StatusBadRequest, "read rerank request"))
+		status := http.StatusBadRequest
+		message := "read rerank request"
+		if errors.Is(err, errNativeRequestTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+			message = "rerank request body too large"
+		}
+		writeRawAPIResponse(w, openAIErrorAPIResponse(status, message))
 		return true
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
@@ -112,6 +129,10 @@ func validateRerankRequest(request rerankRequest) error {
 }
 
 func runChatRerank(r *http.Request, runner control.RunnerSnapshot, request rerankRequest) (rerankResponse, error) {
+	return runChatRerankWithLimits(r, runner, request, runnerInferenceHTTPClient, maxRerankUpstreamResponseBytes)
+}
+
+func runChatRerankWithLimits(r *http.Request, runner control.RunnerSnapshot, request rerankRequest, client *http.Client, maxResponseBytes int64) (rerankResponse, error) {
 	target, err := rerankTargetURL(runner.Upstream)
 	if err != nil {
 		return rerankResponse{}, err
@@ -135,6 +156,10 @@ func runChatRerank(r *http.Request, runner control.RunnerSnapshot, request reran
 		"max_tokens":            maxTokens,
 		"max_completion_tokens": maxTokens,
 		"stream":                false,
+		"thinking":              false,
+		"chat_template_kwargs": map[string]any{
+			"enable_thinking": false,
+		},
 	})
 	if err != nil {
 		return rerankResponse{}, fmt.Errorf("encode chat rerank request: %w", err)
@@ -147,14 +172,21 @@ func runChatRerank(r *http.Request, runner control.RunnerSnapshot, request reran
 	if authorization := r.Header.Get("Authorization"); authorization != "" {
 		upstreamRequest.Header.Set("Authorization", authorization)
 	}
-	upstreamResponse, err := http.DefaultClient.Do(upstreamRequest)
+	upstreamResponse, err := client.Do(upstreamRequest)
 	if err != nil {
 		return rerankResponse{}, fmt.Errorf("main model rerank request: %w", err)
 	}
 	defer upstreamResponse.Body.Close()
-	responseBody, err := io.ReadAll(upstreamResponse.Body)
+	responseReader := io.Reader(upstreamResponse.Body)
+	if maxResponseBytes > 0 {
+		responseReader = io.LimitReader(upstreamResponse.Body, maxResponseBytes+1)
+	}
+	responseBody, err := io.ReadAll(responseReader)
 	if err != nil {
 		return rerankResponse{}, fmt.Errorf("read main model rerank response: %w", err)
+	}
+	if maxResponseBytes > 0 && int64(len(responseBody)) > maxResponseBytes {
+		return rerankResponse{}, fmt.Errorf("main model rerank response too large")
 	}
 	if upstreamResponse.StatusCode < 200 || upstreamResponse.StatusCode >= 300 {
 		return rerankResponse{}, fmt.Errorf("main model returned %s: %s", upstreamResponse.Status, strings.TrimSpace(string(responseBody)))

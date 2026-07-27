@@ -30,14 +30,20 @@ type BackendCombo struct {
 }
 
 type fileConfig struct {
-	Version  int                                 `json:"version"`
-	Runtimes map[string]map[string]BackendResult `json:"runtimes"`
+	Version   int                                 `json:"version"`
+	Revision  uint64                              `json:"revision,omitempty"`
+	Runtimes  map[string]map[string]BackendResult `json:"runtimes"`
+	Overrides map[string]map[string]bool          `json:"overrides,omitempty"`
 }
 
 type Status struct {
 	configured bool
+	revision   uint64
 	runtimes   map[string]map[string]BackendResult
+	overrides  map[string]map[string]bool
 }
+
+var ErrRevisionConflict = errors.New("backend config revision conflict")
 
 func DefaultPath(repoRoot string) string {
 	return filepath.Join(repoRoot, filepath.FromSlash(defaultConfigRelativePath))
@@ -83,8 +89,64 @@ func Load(path string) (Status, error) {
 
 	return Status{
 		configured: true,
+		revision:   decoded.Revision,
 		runtimes:   runtimes,
+		overrides:  normalizedOverrides(decoded.Overrides),
 	}, nil
+}
+
+// SetBackendOverride atomically applies one operator override. expectedRevision
+// is a compare-and-swap token; clear removes only the override, never probe evidence.
+func SetBackendOverride(path, runtimeName, backend string, enabled *bool, expectedRevision uint64) (uint64, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return 0, fmt.Errorf("backend config path is empty")
+	}
+	runtimeName, backend = normalize(runtimeName), canonicalBackend(backend)
+	if !KnownBackend(runtimeName, backend) {
+		return 0, fmt.Errorf("unknown runtime/backend %s/%s", runtimeName, backend)
+	}
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+	config, err := readFileConfig(path)
+	if err != nil {
+		return 0, err
+	}
+	if config.Revision != expectedRevision {
+		return config.Revision, fmt.Errorf("%w: expected %d, current %d", ErrRevisionConflict, expectedRevision, config.Revision)
+	}
+	config.Version = 1
+	config.Runtimes = normalizedRuntimeResults(config.Runtimes)
+	config.Overrides = normalizedOverrides(config.Overrides)
+	if enabled == nil {
+		if values := config.Overrides[runtimeName]; values != nil {
+			delete(values, backend)
+			if len(values) == 0 {
+				delete(config.Overrides, runtimeName)
+			}
+		}
+	} else {
+		if config.Overrides == nil {
+			config.Overrides = map[string]map[string]bool{}
+		}
+		if config.Overrides[runtimeName] == nil {
+			config.Overrides[runtimeName] = map[string]bool{}
+		}
+		config.Overrides[runtimeName][backend] = *enabled
+	}
+	config.Revision++
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return config.Revision - 1, fmt.Errorf("encode backend config: %w", err)
+	}
+	data = append(data, '\n')
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return config.Revision - 1, fmt.Errorf("create backend config directory: %w", err)
+	}
+	if err := writeFileAtomic(path, data, 0o644); err != nil {
+		return config.Revision - 1, fmt.Errorf("write backend config: %w", err)
+	}
+	return config.Revision, nil
 }
 
 // SetBackendWorking stores the enabled state for one runtime backend.
@@ -176,6 +238,9 @@ func (s Status) Configured() bool {
 }
 
 func (s Status) Visible(runtimeName string, backend string) bool {
+	if override, ok := s.Override(runtimeName, backend); ok {
+		return override
+	}
 	if !s.configured {
 		return true
 	}
@@ -189,6 +254,32 @@ func (s Status) Visible(runtimeName string, backend string) bool {
 	}
 	return result.Working
 }
+
+func (s Status) Revision() uint64 { return s.revision }
+
+func (s Status) Override(runtimeName, backend string) (bool, bool) {
+	backends := s.overrides[normalize(runtimeName)]
+	if backends == nil {
+		return false, false
+	}
+	value, ok := backends[canonicalBackend(backend)]
+	return value, ok
+}
+
+func KnownBackend(runtimeName, backend string) bool {
+	runtimeName, backend = normalize(runtimeName), canonicalBackend(backend)
+	switch runtimeName {
+	case "litert":
+		return backend == "cpu" || backend == "gpu" || backend == "npu"
+	case "llamacpp":
+		return backend == "cpu" || backend == "gpu" || backend == "metal" || backend == "cuda" || backend == "openvino" || backend == "vulkan" || backend == "sycl"
+	default:
+		return false
+	}
+}
+
+// CanonicalBackend returns the stable key used by overrides and readiness.
+func CanonicalBackend(value string) string { return canonicalBackend(value) }
 
 func (s Status) Result(runtimeName string, backend string) (BackendResult, bool) {
 	backends := s.runtimes[normalize(runtimeName)]
@@ -241,6 +332,22 @@ func (s Status) WorkingBackends() []BackendCombo {
 
 func normalize(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
+}
+
+func canonicalBackend(value string) string {
+	value = normalize(value)
+	if value == "rocm" || value == "hip" || value == "opencl" {
+		return "gpu"
+	}
+	if strings.HasPrefix(value, "cuda") && len(value) > len("cuda") {
+		for _, digit := range value[len("cuda"):] {
+			if digit < '0' || digit > '9' {
+				return value
+			}
+		}
+		return "cuda"
+	}
+	return value
 }
 
 func readFileConfig(path string) (fileConfig, error) {
@@ -320,6 +427,30 @@ func normalizedRuntimeResults(
 				continue
 			}
 			normalized[normalizedRuntime][normalizedBackend] = result
+		}
+	}
+	return normalized
+}
+
+func normalizedOverrides(overrides map[string]map[string]bool) map[string]map[string]bool {
+	if overrides == nil {
+		return nil
+	}
+	normalized := make(map[string]map[string]bool, len(overrides))
+	for runtimeName, backends := range overrides {
+		runtimeName = normalize(runtimeName)
+		if runtimeName == "" {
+			continue
+		}
+		for backend, value := range backends {
+			backend = canonicalBackend(backend)
+			if backend == "" {
+				continue
+			}
+			if normalized[runtimeName] == nil {
+				normalized[runtimeName] = map[string]bool{}
+			}
+			normalized[runtimeName][backend] = value
 		}
 	}
 	return normalized

@@ -2,10 +2,13 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 )
+
+var errSupervisorClosed = errors.New("supervisor is shutting down")
 
 func configuredDuration(value time.Duration, fallback time.Duration) time.Duration {
 	if value > 0 {
@@ -35,8 +38,8 @@ func waitForRestart(ctx context.Context, delay time.Duration) error {
 // Close stops all health monitors. Managed runner processes remain owned by
 // CloseRunner so callers can preserve their existing shutdown ordering.
 func (s *Supervisor) Close() {
-	s.healthCancel()
 	s.mu.Lock()
+	s.closed = true
 	for _, record := range s.runners {
 		if record.healthCancel != nil {
 			record.healthCancel()
@@ -44,6 +47,7 @@ func (s *Supervisor) Close() {
 		}
 	}
 	s.mu.Unlock()
+	s.healthCancel()
 }
 
 func (s *Supervisor) probeRunnerHealth(ctx context.Context, upstream string) error {
@@ -139,6 +143,7 @@ func (s *Supervisor) checkRunnerHealth(parent context.Context, record *runnerRec
 	if err == nil {
 		record.snapshot.Health = HealthHealthy
 		record.snapshot.HealthFailures = 0
+		s.creditSustainedHealthLocked(record)
 		if record.healthUnavailable {
 			record.healthUnavailable = false
 			if record.launch && record.cmd != nil {
@@ -156,6 +161,7 @@ func (s *Supervisor) checkRunnerHealth(parent context.Context, record *runnerRec
 	}
 
 	record.snapshot.HealthFailures++
+	record.healthySince = time.Time{}
 	record.snapshot.LastError = err.Error()
 	record.snapshot.Detail = fmt.Sprintf("Runner health probe failed: %v", err)
 	record.snapshot.Health = HealthDegraded
@@ -175,6 +181,30 @@ func (s *Supervisor) checkRunnerHealth(parent context.Context, record *runnerRec
 	}
 }
 
+// creditSustainedHealthLocked hands the restart budget back once a runner has
+// been continuously healthy for as long as the failure threshold would need of
+// continuous ill health to declare it failed. Resetting on the first successful
+// probe would let a flapping runner restart forever; never resetting retires
+// auto-restart for good after restartMaxAttempts crashes, however far apart.
+// Caller must hold s.mu.
+func (s *Supervisor) creditSustainedHealthLocked(record *runnerRecord) {
+	checkedAt := record.snapshot.LastHealthCheck
+	if record.healthySince.IsZero() {
+		record.healthySince = checkedAt
+		return
+	}
+	if record.snapshot.RestartAttempts == 0 {
+		return
+	}
+	if checkedAt.Sub(record.healthySince) >= s.restartResetInterval() {
+		record.snapshot.RestartAttempts = 0
+	}
+}
+
+func (s *Supervisor) restartResetInterval() time.Duration {
+	return s.healthInterval * time.Duration(s.healthFailures)
+}
+
 func (s *Supervisor) restartEnabledLocked(record *runnerRecord) bool {
 	return record.launch && record.snapshot.RestartPolicy == RestartOnFailure && !record.stopped
 }
@@ -184,7 +214,10 @@ func (s *Supervisor) scheduleRestart(record *runnerRecord, cause error) {
 		return
 	}
 	s.mu.Lock()
-	if s.runners[record.snapshot.ID] != record || !s.restartEnabledLocked(record) || record.restartPending {
+	if s.closed ||
+		s.runners[record.snapshot.ID] != record ||
+		!s.restartEnabledLocked(record) ||
+		record.restartPending {
 		s.mu.Unlock()
 		return
 	}
@@ -198,6 +231,7 @@ func (s *Supervisor) scheduleRestart(record *runnerRecord, cause error) {
 		return
 	}
 	record.snapshot.RestartAttempts++
+	record.healthySince = time.Time{}
 	attempt := record.snapshot.RestartAttempts
 	record.restartPending = true
 	ctx := s.healthContext

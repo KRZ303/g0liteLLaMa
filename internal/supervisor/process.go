@@ -105,14 +105,34 @@ func stopStartedProcess(cmd *exec.Cmd, done chan error) error {
 		killStartedProcess(cmd)
 	}
 
-	timer := time.NewTimer(stopPostKillWait)
+	postKillWait := stopPostKillWait
+	timer := time.NewTimer(postKillWait)
 	defer timer.Stop()
 	select {
 	case err := <-done:
 		done <- err
 		return nil
 	case <-timer.C:
-		return errors.New("runner process did not exit after kill")
+	}
+
+	// The child outlived the kill. Keep escalating and reaping in the background
+	// so the record converges once the process finally exits, instead of leaving
+	// record.stopped latched and every later lifecycle op reporting "is stopping".
+	go reapStubbornProcess(cmd, done, killStartedProcess, postKillWait)
+	return errors.New("runner process did not exit after kill")
+}
+
+func reapStubbornProcess(cmd *exec.Cmd, done chan error, kill func(*exec.Cmd), retry time.Duration) {
+	ticker := time.NewTicker(retry)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-done:
+			done <- err
+			return
+		case <-ticker.C:
+			kill(cmd)
+		}
 	}
 }
 
@@ -123,7 +143,7 @@ func (s *Supervisor) wait(ctx context.Context, id string, cmd *exec.Cmd, done ch
 			err = fmt.Errorf("runner wait panic: %v", value)
 			s.finishWait(ctx, id, cmd, err)
 		}
-		cleanupManagedProcess(cmd)
+		releaseManagedProcess(cmd)
 		done <- err
 	}()
 	err = cmd.Wait()
@@ -140,6 +160,7 @@ func (s *Supervisor) finishWait(ctx context.Context, id string, cmd *exec.Cmd, e
 
 	record.cmd = nil
 	record.done = nil
+	record.healthySince = time.Time{}
 	record.snapshot.PID = 0
 	restart := false
 	stopHealth := record.healthCancel
@@ -175,7 +196,9 @@ func killUnpublishedProcess(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
+	// The group kill runs while the leader is still alive; only bookkeeping is
+	// left for after the reap.
 	killManagedProcess(cmd)
 	_ = cmd.Wait()
-	cleanupManagedProcess(cmd)
+	releaseManagedProcess(cmd)
 }

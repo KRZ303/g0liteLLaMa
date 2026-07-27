@@ -2,14 +2,86 @@
   "openapi": "3.1.0",
   "info": {
     "title": "g0liteLLaMa API",
-    "version": "0.2.0",
-    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic is transparent except for the documented main-model rerank adapter. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. CORS allow headers are emitted only for normalized allowed origins; preflight requests from disallowed origins return 403 without CORS allow headers."
+    "version": "0.3.0",
+    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic is transparent except for the documented main-model rerank adapter. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. Every non-empty disallowed Origin is rejected before route handling. TUI/headless modes retain the unauthenticated localhost compatibility contract. Desktop-service fails closed before readiness on persistence degradation, uses its readiness-record base URL, and conditionally requires DesktopSessionCookie for native REST, SSE, WebSocket, and /v1 routes after a one-time capability exchange. An explicit Vite development origin must be exact HTTP loopback with the same host literal as the bound service."
   },
   "servers": [
     {
-      "url": "http://127.0.0.1:9379"
+      "url": "http://127.0.0.1:9379",
+      "description": "Default TUI/headless listener. Desktop-service uses the ephemeral baseURL from its readiness record."
     }
   ],
+  "x-g0litellama-mode-security": {
+    "tui-headless": "No authentication; loopback-only compatibility surface.",
+    "desktop-service": {
+      "security": [
+        {
+          "DesktopSessionCookie": []
+        }
+      ],
+      "appliesTo": "Native REST, SSE, WebSocket, and /v1 proxy routes. Static UI GET/HEAD and POST /g0litellama/v1/desktop/session are exempt."
+    }
+  },
+  "x-g0litellama-launch-modes": {
+    "mutuallyExclusive": true,
+    "packaging": "One installation and user-facing app/CLI may contain the g0litellama service executable plus the g0litellama-desktop companion executable.",
+    "modes": [
+      {
+        "name": "tui",
+        "flag": "none",
+        "behavior": "Existing interactive Bubble Tea UI with lazy runner startup."
+      },
+      {
+        "name": "headless",
+        "flag": "--headless",
+        "behavior": "Existing automation mode with legacy default-runner startup."
+      },
+      {
+        "name": "desktop",
+        "flag": "--desktop",
+        "behavior": "Locate and start g0litellama-desktop relative to the executable/application bundle before PATH, then exit."
+      },
+      {
+        "name": "desktop-service",
+        "flag": "--desktop-service",
+        "behavior": "Internal companion-owned service; loopback ephemeral bind, no Bubble Tea/reset/default runner, and fail-closed persistence startup."
+      }
+    ],
+    "desktopReadiness": {
+      "emission": "Exactly one bounded JSON record on stdout after binding and before ordinary service logs.",
+      "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocolVersion",
+          "pid",
+          "baseURL",
+          "capability"
+        ],
+        "properties": {
+          "protocolVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "pid": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "baseURL": {
+            "type": "string",
+            "format": "uri",
+            "description": "Exact HTTP loopback same-origin service URL."
+          },
+          "capability": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "description": "Fresh 256-bit base64url capability exchanged once at POST /g0litellama/v1/desktop/session."
+          }
+        }
+      },
+      "bootstrap": "The one-time capability yields a host-only HttpOnly SameSite=Strict session cookie; production UI and API share baseURL, and any explicit Vite HTTP loopback origin must use the same host literal."
+    }
+  },
   "x-g0litellama-proxy-paths": [
     {
       "path": "/v1/chat/completions",
@@ -43,6 +115,57 @@
     }
   ],
   "paths": {
+    "/g0litellama/v1/desktop/session": {
+      "post": {
+        "summary": "Exchange one desktop capability for a session cookie",
+        "description": "Desktop-service only. Accepts one bounded JSON capability or Authorization: Bearer capability. The capability expires after 60 seconds and is invalidated by the first successful exchange. Success sets the host-only HttpOnly SameSite=Strict g0litellama_session cookie. Missing, wrong, expired, and replayed values share the same 401 response. This route is not available through WebSocket api.request.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "description": "Alternative to the JSON body: Bearer followed by the one-time readiness capability.",
+            "schema": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesktopSessionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Session established",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Host-only g0litellama_session cookie with Path=/, HttpOnly, and SameSite=Strict.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
     "/g0litellama/v1/health": {
       "get": {
         "summary": "Read cheap local liveness",
@@ -61,6 +184,59 @@
           "405": {
             "$ref": "#/components/responses/StructuredError"
           }
+        }
+      }
+    },
+    "/g0litellama/v1/host-configuration": {
+      "get": {
+        "summary": "Read effective and saved host paths",
+        "description": "Reports the current process paths, saved next-start paths, source evidence, active overrides, restart requirements, and derived runtime/config paths.",
+        "responses": {
+          "200": {
+            "description": "Host path configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostConfiguration"
+                }
+              }
+            }
+          },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "500": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      },
+      "patch": {
+        "summary": "Save next-start application or model paths",
+        "description": "Validates and saves absolute host paths without creating directories or moving current data. The current process paths stay unchanged until restart.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostConfigurationUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated saved host path configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostConfiguration"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "500": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
         }
       }
     },
@@ -143,10 +319,163 @@
         }
       }
     },
+    "/g0litellama/v1/backend-overrides": {
+      "patch": {
+        "summary": "Apply one revisioned backend operator override",
+        "description": "Validates a known runtime/backend pair and atomically enables, disables, or clears only its operator override. Probe and hardware evidence remain unchanged. Manual enable changes Launch visibility but is not proof that a backend works.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackendOverrideRequest" } } } },
+        "responses": {
+          "200": { "description": "Override applied", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackendOverrideResult" } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "409": { "$ref": "#/components/responses/StructuredError" },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "500": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/benchmarks": {
+      "get": {
+        "summary": "Read the latest service-lifetime benchmark",
+        "description": "Returns the latest benchmark task and completed typed result, or an empty object. Results survive renderer reload and reconnect but are intentionally lost on a full Go service restart.",
+        "responses": {
+          "200": { "description": "Latest benchmark lifecycle", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BenchmarkRead" } } } },
+          "405": { "$ref": "#/components/responses/StructuredError" }
+        }
+      },
+      "post": {
+        "summary": "Start the built-in retrieval benchmark",
+        "description": "Validates one exact managed, running, healthy runner and creates one cancellable benchmark task. Only one benchmark runs at a time. Partial rankings are never published as final metrics.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BenchmarkStartRequest" } } } },
+        "responses": {
+          "202": { "description": "Benchmark task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "404": { "$ref": "#/components/responses/StructuredError" },
+          "409": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/benchmarks/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": {
+        "summary": "Read benchmark task and result",
+        "description": "Returns task progress or terminal state. result is present only after successful completion and only during the current Go service lifetime.",
+        "responses": {
+          "200": { "description": "Benchmark lifecycle", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BenchmarkRead" } } } },
+          "404": { "$ref": "#/components/responses/StructuredError" },
+          "405": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/launch/discovery": {
+      "get": {
+        "summary": "Read shared launch discovery",
+        "responses": {
+          "200": { "description": "Launch discovery", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchDiscoveryEnvelope" } } } },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "500": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/launch/plans": {
+      "post": {
+        "summary": "Create one opaque executable launch plan",
+        "description": "Accepts one typed selection directly. The response explicitly projects safe runner fields and never serializes control.RunnerSpec. argv and displayCommand are the exact server-generated preview. A recovery candidate may be attached only after bounded inspection of the server-validated blockedPort.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchSelection" } } } },
+        "responses": {
+          "200": { "description": "Launch plan", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchPlanEnvelope" } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "500": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/launches": {
+      "post": {
+        "summary": "Consume a launch plan and start its exact cached runner",
+        "description": "Accepts only planId. The opaque plan is single-use and freshly revalidated before its exact cached RunnerSpec enters CreateAndStartRunner.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchRequest" } } } },
+        "responses": {
+          "202": { "description": "Runner launch task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchMutation" } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "409": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "500": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/launch/profiles": {
+      "get": {
+        "summary": "List launch profiles",
+        "responses": {
+          "200": { "description": "Launch profiles", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchProfilesEnvelope" } } } },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      },
+      "post": {
+        "summary": "Validate and save one launch profile",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchProfile" } } } },
+        "responses": {
+          "200": { "description": "Saved profile with a concrete verified GPU device target", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchProfileEnvelope" } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "500": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/launch/profiles/reset": {
+      "post": {
+        "summary": "Reset one scoped launch profile",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchProfileKey" } } } },
+        "responses": {
+          "204": { "description": "Profile reset" },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "500": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/launch/recovery": {
+      "get": {
+        "summary": "List bounded fixed-port recovery candidates",
+        "description": "Inspects only server-configured/default runner ports. No query parameter can add a port, PID, command, or process group.",
+        "responses": {
+          "200": { "description": "Recovery candidates", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchRecoveryCandidatesEnvelope" } } } },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "500": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
+    "/g0litellama/v1/launch/recovery/{confirmationId}": {
+      "parameters": [ { "name": "confirmationId", "in": "path", "required": true, "schema": { "type": "string", "minLength": 1 } } ],
+      "post": {
+        "summary": "Consume one opaque recovery confirmation",
+        "description": "The request body must be empty. Revalidates exact listener owner, PID, full command, and process group before graceful termination and bounded escalation.",
+        "responses": {
+          "200": { "description": "Released listener", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchRecoveryResult" } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "403": { "$ref": "#/components/responses/StructuredError" },
+          "404": { "$ref": "#/components/responses/StructuredError" },
+          "409": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "500": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
     "/g0litellama/v1/models": {
       "get": {
         "summary": "Read local model catalog",
-        "description": "When the command bus is configured, returns the /g0litellama/v1/state/models projection. Direct catalog response is compatibility startup behavior for no-command-bus processes.",
+        "description": "Returns the live catalog when configured so byte progress is current; otherwise falls back to the command-bus /g0litellama/v1/state/models projection.",
         "responses": {
           "200": {
             "description": "Model catalog",
@@ -170,7 +499,7 @@
     "/g0litellama/v1/models/download": {
       "post": {
         "summary": "Download one catalog model",
-        "description": "Downloads one catalog model through the shared modelDownload operation. HTTP waits for completion and preserves the model response; TUI and HTTP share task progress, cancellation, and one terminal state.",
+        "description": "Starts one asynchronous shared modelDownload operation. HTTP, desktop, and TUI observe the same task progress, cancellation, and terminal state; hiding or reloading a renderer does not cancel it.",
         "requestBody": {
           "required": true,
           "content": {
@@ -182,12 +511,12 @@
           }
         },
         "responses": {
-          "200": {
-            "description": "Updated model entry",
+          "202": {
+            "description": "Model download task accepted",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ModelDownloadResponse"
+                  "$ref": "#/components/schemas/ActionResponse"
                 }
               }
             }
@@ -201,7 +530,10 @@
           "405": {
             "$ref": "#/components/responses/StructuredError"
           },
-          "502": {
+          "409": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "500": {
             "$ref": "#/components/responses/StructuredError"
           },
           "503": {
@@ -298,6 +630,7 @@
         "responses": {
           "200": { "description": "Runtime install task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
           "400": { "$ref": "#/components/responses/StructuredError" },
+          "409": { "$ref": "#/components/responses/StructuredError" },
           "405": { "$ref": "#/components/responses/StructuredError" },
           "503": { "$ref": "#/components/responses/StructuredError" }
         }
@@ -433,6 +766,182 @@
             "$ref": "#/components/responses/RequestTooLarge"
           },
           "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/runners/{id}/chat/completions": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RunnerID"
+        }
+      ],
+      "post": {
+        "summary": "Run chat against one exact managed main runner",
+        "description": "Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/chat/completions path without consulting or changing global role routes. Renderer-supplied upstream URLs and paths are ignored. The targeted proxy waits at most 30 seconds for response headers. Only this operation honors stream=true; no deadline is imposed on the streaming body and cancellation propagates upstream. An upstream non-success status is discarded and mapped to a safe structured 502 before JSON or SSE reaches the caller.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerInferenceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OpenAI-compatible chat response or SSE stream",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerInferenceJSON"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "409": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "502": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/runners/{id}/embeddings": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RunnerID"
+        }
+      ],
+      "post": {
+        "summary": "Run embeddings against one exact managed embedding runner",
+        "description": "Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/embeddings path without consulting or changing global role routes. The targeted proxy waits at most 30 seconds for response headers. The response is bounded non-stream JSON even if the request contains stream=true. An upstream non-success status is discarded and mapped to a safe structured 502.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerInferenceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OpenAI-compatible embeddings response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerInferenceJSON"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "409": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "502": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/runners/{id}/rerank": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RunnerID"
+        }
+      ],
+      "post": {
+        "summary": "Run rerank against one exact managed reranking or main runner",
+        "description": "Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/rerank path for a reranking runner or the existing chat-backed adapter for a main runner, without consulting or changing global role routes. Dedicated reranking uses the targeted proxy's 30-second response-header wait; the main-runner adapter has a 30-second request deadline. An upstream non-success status is discarded and mapped to a safe structured 502.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RerankRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rerank response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RerankResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "409": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "502": {
             "$ref": "#/components/responses/StructuredError"
           },
           "503": {
@@ -685,7 +1194,7 @@
     "/g0litellama/v1/actions": {
       "post": {
         "summary": "Dispatch one action to the shared command bus",
-        "description": "Only documented action types and object payload schemas are accepted. Unknown fields, invalid IDs, enums, numeric bounds, malformed payloads, and projection:refresh are rejected with structured 400 errors before dispatch. runners:registry-set is normally system-emitted durable registry persistence, but its documented payload is validated when submitted through /actions.",
+        "description": "Only documented public action types and object payload schemas are accepted. Unknown fields, invalid IDs, enums, numeric bounds, malformed payloads, and internal projection:refresh or backend:override actions are rejected with structured 400 errors before dispatch. Chat assistantIndex is checked against the effective canonical message list even when messages is omitted. Stale chat rename, close, or update expectedRevision values return 409 revision_conflict without mutation. runners:registry-set is normally system-emitted durable registry persistence, but its documented payload is validated when submitted through /actions.",
         "requestBody": {
           "required": true,
           "content": {
@@ -710,6 +1219,9 @@
           "400": {
             "$ref": "#/components/responses/StructuredError"
           },
+          "409": {
+            "$ref": "#/components/responses/StructuredError"
+          },
           "413": {
             "$ref": "#/components/responses/RequestTooLarge"
           }
@@ -719,6 +1231,7 @@
     "/g0litellama/v1/events": {
       "get": {
         "summary": "Read persisted bus events",
+        "description": "Returns public copies of persisted events. Upstream, command-line, and secret payload fields are removed and command arrays are sanitized; stored event rows remain unchanged.",
         "parameters": [
           {
             "name": "after",
@@ -750,7 +1263,7 @@
     "/g0litellama/v1/events/stream": {
       "get": {
         "summary": "Stream committed bus actions as SSE",
-        "description": "Server-Sent Events stream. Pass after=<revision> to replay persisted events before live streaming when an event log backend is configured. Default data payloads contain EventStreamEnvelope. The response header X-G0LiteLLaMa-Event-Stream-Mode is replayable when an event log backend is configured and best-effort otherwise. In best-effort mode, a revision jump is reported as an SSE gap event with data {\"after\": <lastSeen>, \"revision\": <nextSeen>} and the stream closes; missed events cannot be replayed.",
+        "description": "Server-Sent Events stream. Pass after=<revision> to replay persisted events before live streaming when an event log backend is configured. Replayed and live action payloads use the same public redaction as GET /events: upstream, command-line, and secret fields are removed and command arrays are sanitized. Default data payloads contain EventStreamEnvelope. The response header X-G0LiteLLaMa-Event-Stream-Mode is replayable when an event log backend is configured and best-effort otherwise. In best-effort mode, a revision jump is reported as an SSE gap event with data {\"after\": <lastSeen>, \"revision\": <nextSeen>} and the stream closes; missed events cannot be replayed.",
         "parameters": [
           {
             "name": "after",
@@ -849,7 +1362,211 @@
         }
       }
     },
-    "/g0litellama/v1/chat/sessions": { "get": { "summary": "Read chat session projection", "responses": { "200": { "description": "Chat state", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChatState" } } } }, "503": { "$ref": "#/components/responses/StructuredError" } } }, "post": { "summary": "Create a chat session through the native action bus", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NewChatSessionRequest" } } } }, "responses": { "201": { "description": "Committed chat session create action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/chat/sessions/{id}": { "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } ], "get": { "summary": "Read one chat session projection", "responses": { "200": { "description": "Chat session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChatSession" } } } }, "404": { "$ref": "#/components/responses/StructuredError" }, "503": { "$ref": "#/components/responses/StructuredError" } } }, "patch": { "summary": "Rename a chat session through the native action bus", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RenameChatSessionRequest" } } } }, "responses": { "200": { "description": "Committed chat session rename action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } }, "delete": { "summary": "Close a chat session through the native action bus", "responses": { "200": { "description": "Committed chat session close action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/tasks/{id}/cancel": { "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } ], "post": { "summary": "Cancel a task through the native action bus", "description": "Changes pending or running tasks to terminal cancelled and cancels registered work. Later completion or failure does not overwrite cancellation; missing or terminal tasks retain their state.", "requestBody": { "required": false, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaskCancelRequest" } } } }, "responses": { "200": { "description": "Committed task cancel action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/tasks/{id}": {
+    "/g0litellama/v1/chat/sessions": {
+      "get": {
+        "summary": "Read canonical chat state",
+        "responses": {
+          "200": {
+            "description": "Canonical chat state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatState"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a canonical chat session",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewChatSessionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created chat session plus action metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSessionMutationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/chat/sessions/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read one canonical chat session",
+        "responses": {
+          "200": {
+            "description": "Chat session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSession"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Patch a canonical chat session with revision compare-and-swap",
+        "description": "expectedRevision is required. Omitted fields remain unchanged; explicit empty, false, empty-array, and nullable generation values clear those fields. Stale writes return revision_conflict without mutation.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatSessionPatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated chat session plus action metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSessionMutationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "409": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Close a canonical chat session with revision compare-and-swap",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatSessionDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resulting chat state plus action metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatDeleteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "409": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/chat/sessions/{id}/select": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Select one canonical chat session",
+        "responses": {
+          "200": {
+            "description": "Selected chat session plus action metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSessionMutationResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/tasks/{id}/cancel": { "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } ], "post": { "summary": "Cancel a task through the native action bus", "description": "Changes pending or running tasks to terminal cancelled and cancels registered work. Later completion or failure does not overwrite cancellation; missing or terminal tasks retain their state.", "requestBody": { "required": false, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaskCancelRequest" } } } }, "responses": { "200": { "description": "Committed task cancel action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/tasks/{id}": {
       "parameters": [
         {
           "name": "id",
@@ -923,8 +1640,12 @@
             "description": "Invalid adapter request",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
           },
+          "413": {
+            "description": "Adapter request body exceeded the 1 MiB cap and was rejected without being buffered",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
+          },
           "502": {
-            "description": "Main upstream failed or returned an invalid ranking",
+            "description": "Main upstream failed, timed out, redirected, or returned an invalid or oversized ranking",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
           }
         }
@@ -947,6 +1668,14 @@
     }
   },
   "components": {
+    "securitySchemes": {
+      "DesktopSessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "g0litellama_session",
+        "description": "Process-local desktop-service session. Required conditionally in desktop-service mode; unused in TUI/headless modes."
+      }
+    },
     "parameters": {
       "RunnerID": {
         "name": "id",
@@ -972,6 +1701,20 @@
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing or invalid desktop-service session/capability",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "unauthorized",
+              "code": "unauthorized"
             }
           }
         }
@@ -1038,6 +1781,244 @@
       }
     },
     "schemas": {
+      "LaunchSelection": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["runtime", "backend", "role", "offloadMode", "optionOverrides", "portAuto"],
+        "properties": {
+          "runtime": { "type": "string", "enum": ["litert", "llamacpp"] },
+          "backend": { "type": "string" },
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] },
+          "variant": { "type": "string" },
+          "modelId": { "type": "string" },
+          "device": { "type": "string" },
+          "offloadMode": { "type": "string", "enum": ["fit-to-memory", "offload-all"] },
+          "optionOverrides": { "type": "object", "additionalProperties": { "type": "string" } },
+          "customArgs": { "type": "array", "items": { "type": "string" } },
+          "removedDefaults": { "type": "array", "items": { "type": "string" } },
+          "portAuto": { "type": "boolean" },
+          "port": { "type": "integer", "minimum": 0, "maximum": 65535 }
+        }
+      },
+      "LaunchProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["runtime", "backend", "role", "offloadMode", "optionOverrides"],
+        "properties": {
+          "runtime": { "type": "string", "enum": ["litert", "llamacpp"] },
+          "backend": { "type": "string" },
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] },
+          "device": { "type": "string" },
+          "variant": { "type": "string" },
+          "modelId": { "type": "string" },
+          "offloadMode": { "type": "string", "enum": ["fit-to-memory", "offload-all"] },
+          "optionOverrides": { "type": "object", "additionalProperties": { "type": "string" } },
+          "customArgs": { "type": "array", "items": { "type": "string" } },
+          "removedDefaults": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "LaunchProfileKey": {
+        "type": "object",
+        "description": "Scoped profile key. Device may be empty for CPU and LiteRT profiles but is required for GPU profiles.",
+        "additionalProperties": false,
+        "required": ["runtime", "backend", "role"],
+        "properties": {
+          "runtime": { "type": "string", "enum": ["litert", "llamacpp"] },
+          "backend": { "type": "string" },
+          "device": { "type": "string" },
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] }
+        }
+      },
+      "LaunchDevice": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "verified"],
+        "properties": {
+          "id": { "type": "string" },
+          "target": { "type": "string" },
+          "description": { "type": "string" },
+          "verified": { "type": "boolean" }
+        }
+      },
+      "LaunchRuntime": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "installed", "ready", "supportedRoles", "backends"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "executable": { "type": "string" },
+          "installed": { "type": "boolean" },
+          "ready": { "type": "boolean" },
+          "supportedRoles": { "type": "array", "items": { "type": "string", "enum": ["main", "embedding", "reranking"] } },
+          "backends": { "type": "array", "items": { "type": "string" } },
+          "error": { "type": "string" }
+        }
+      },
+      "LaunchRuntimeVariant": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "backend", "ready"],
+        "properties": {
+          "name": { "type": "string" },
+          "backend": { "type": "string" },
+          "executable": { "type": "string" },
+          "devices": { "type": "array", "items": { "$ref": "#/components/schemas/LaunchDevice" } },
+          "ready": { "type": "boolean" },
+          "error": { "type": "string" }
+        }
+      },
+      "LaunchOption": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "runtime", "kind", "description"],
+        "properties": {
+          "id": { "type": "string" },
+          "runtime": { "type": "string" },
+          "backends": { "type": "array", "items": { "type": "string" } },
+          "roles": { "type": "array", "items": { "type": "string", "enum": ["main", "embedding", "reranking"] } },
+          "short": { "type": "string" },
+          "long": { "type": "string" },
+          "kind": { "type": "string", "enum": ["bool", "enum", "int", "string"] },
+          "defaultText": { "type": "string" },
+          "enums": { "type": "array", "items": { "type": "string" } },
+          "description": { "type": "string" },
+          "fixed": { "type": "boolean" }
+        }
+      },
+      "LaunchDiscovery": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["runtimes", "variants", "models", "options", "profiles", "defaultSelection", "backendReadiness", "errors"],
+        "properties": {
+          "runtimes": { "type": "array", "items": { "$ref": "#/components/schemas/LaunchRuntime" } },
+          "variants": { "type": "array", "items": { "$ref": "#/components/schemas/LaunchRuntimeVariant" } },
+          "models": { "type": "array", "items": { "$ref": "#/components/schemas/ModelEntry" } },
+          "options": { "type": "array", "items": { "$ref": "#/components/schemas/LaunchOption" } },
+          "profiles": { "type": "array", "items": { "$ref": "#/components/schemas/LaunchProfile" } },
+          "defaultSelection": { "$ref": "#/components/schemas/LaunchSelection" },
+          "backendReadiness": { "type": "object", "additionalProperties": true },
+          "errors": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "LaunchDiscoveryEnvelope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["discovery"],
+        "properties": { "discovery": { "$ref": "#/components/schemas/LaunchDiscovery" } }
+      },
+      "LaunchSafeRunnerSpec": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] },
+          "runtime": { "type": "string", "enum": ["litert", "llamacpp"] },
+          "backend": { "type": "string" },
+          "modelId": { "type": "string" },
+          "host": { "type": "string", "const": "127.0.0.1" },
+          "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "device": { "type": "string" }
+        }
+      },
+      "LaunchRecoveryCandidate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["port", "killable"],
+        "properties": {
+          "confirmationId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "pid": { "type": "integer", "minimum": 1 },
+          "command": { "type": "string" },
+          "killable": { "type": "boolean" },
+          "reason": { "type": "string" }
+        }
+      },
+      "LaunchPlan": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["spec", "argv", "displayCommand", "warnings", "blockers"],
+        "properties": {
+          "id": { "type": "string" },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "spec": { "$ref": "#/components/schemas/LaunchSafeRunnerSpec" },
+          "argv": { "type": "array", "items": { "type": "string" } },
+          "displayCommand": { "type": "string" },
+          "upstream": { "type": "string", "pattern": "^http://127\\.0\\.0\\.1:[0-9]+$" },
+          "requestedPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "blockedPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "warnings": { "type": "array", "items": { "type": "string" } },
+          "blockers": { "type": "array", "items": { "type": "string" } },
+          "recovery": { "$ref": "#/components/schemas/LaunchRecoveryCandidate" }
+        }
+      },
+      "LaunchPlanEnvelope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["plan"],
+        "properties": { "plan": { "$ref": "#/components/schemas/LaunchPlan" } }
+      },
+      "LaunchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["planId"],
+        "properties": { "planId": { "type": "string", "minLength": 1 } }
+      },
+      "LaunchMutation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["actionId", "taskId", "runnerId", "revision"],
+        "properties": {
+          "actionId": { "type": "string" },
+          "taskId": { "type": "string" },
+          "runnerId": { "type": "string" },
+          "revision": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "LaunchProfilesEnvelope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["profiles"],
+        "properties": { "profiles": { "type": "array", "items": { "$ref": "#/components/schemas/LaunchProfile" } } }
+      },
+      "LaunchProfileEnvelope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["profile"],
+        "properties": { "profile": { "$ref": "#/components/schemas/LaunchProfile" } }
+      },
+      "LaunchRecoveryCandidatesEnvelope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["candidates"],
+        "properties": { "candidates": { "type": "array", "items": { "$ref": "#/components/schemas/LaunchRecoveryCandidate" } } }
+      },
+      "LaunchRecoveryResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["port", "pid", "released", "escalated"],
+        "properties": {
+          "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "pid": { "type": "integer", "minimum": 1 },
+          "released": { "type": "boolean" },
+          "escalated": { "type": "boolean" }
+        }
+      },
+      "DesktopSessionRequest": {
+        "type": "object",
+        "required": [
+          "capability"
+        ],
+        "properties": {
+          "capability": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false
+      },
       "HealthResponse": {
         "type": "object",
         "required": [
@@ -1051,6 +2032,51 @@
         },
         "additionalProperties": false
       },
+      "HostPathSetting": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [ "current", "savedNextStart", "source", "overrideActive", "restartRequired" ],
+        "properties": {
+          "current": { "type": "string" },
+          "savedNextStart": { "type": "string" },
+          "source": { "type": "string" },
+          "overrideActive": { "type": "boolean" },
+          "restartRequired": { "type": "boolean" }
+        }
+      },
+      "HostDerivedPath": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [ "path", "source", "overrideActive" ],
+        "properties": {
+          "path": { "type": "string" },
+          "source": { "type": "string" },
+          "overrideActive": { "type": "boolean" }
+        }
+      },
+      "HostConfiguration": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [ "applicationHome", "modelFolder", "database", "liteRTRuntimes", "llamaRuntimes", "backendConfig", "configPath" ],
+        "properties": {
+          "applicationHome": { "$ref": "#/components/schemas/HostPathSetting" },
+          "modelFolder": { "$ref": "#/components/schemas/HostPathSetting" },
+          "database": { "$ref": "#/components/schemas/HostDerivedPath" },
+          "liteRTRuntimes": { "$ref": "#/components/schemas/HostDerivedPath" },
+          "llamaRuntimes": { "$ref": "#/components/schemas/HostDerivedPath" },
+          "backendConfig": { "$ref": "#/components/schemas/HostDerivedPath" },
+          "configPath": { "type": "string" }
+        }
+      },
+      "HostConfigurationUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "applicationHome": { "type": "string" },
+          "modelFolder": { "type": "string" }
+        }
+      },
       "Error": {
         "type": "object",
         "properties": {
@@ -1061,10 +2087,28 @@
             "type": "string",
             "enum": [
               "bad_request",
+              "unauthorized",
               "not_found",
               "conflict",
               "internal_error",
-              "unsupported"
+              "unsupported",
+              "revision_conflict",
+              "runner_not_found",
+              "runner_external",
+              "runner_incompatible",
+              "runner_stopped",
+              "runner_unready",
+              "runner_unavailable",
+              "runner_upstream_error",
+              "launch_unavailable",
+              "launch_recovery_unavailable",
+              "launch_plan_stale",
+              "launch_invalid",
+              "recovery_confirmation_not_found",
+              "recovery_permission_denied",
+              "recovery_confirmation_stale",
+              "recovery_refused",
+              "recovery_failed"
             ]
           }
         },
@@ -1207,19 +2251,30 @@
           "doctorMessages": {
             "type": "array",
             "items": { "type": "string" }
-          }
+          },
+          "revision": { "type": "integer", "minimum": 0 }
         },
-        "required": [ "backends" ]
+        "required": [ "backends", "revision" ]
       },
       "BackendReadinessRecord": {
         "type": "object",
         "properties": {
+          "key": { "type": "string" },
           "runtime": { "type": "string" },
           "backend": { "type": "string" },
           "state": {
             "type": "string",
-            "enum": [ "available", "likely", "missing", "unsupported", "unknown" ]
+            "enum": [ "available", "likely", "missing", "unsupported", "unknown", "degraded", "blocked" ]
           },
+          "detectedState": { "type": "string", "enum": [ "available", "likely", "missing", "unsupported", "unknown", "degraded", "blocked" ] },
+          "detectedDetail": { "type": "string" },
+          "probeState": { "type": "string", "enum": [ "available", "likely", "missing", "unsupported", "unknown", "degraded", "blocked" ] },
+          "probeDetail": { "type": "string" },
+          "probeMetadata": { "type": "object", "additionalProperties": { "type": "string" } },
+          "operatorOverride": { "type": "string", "enum": [ "default", "enabled", "disabled" ] },
+          "effectiveState": { "type": "string", "enum": [ "available", "likely", "missing", "unsupported", "unknown", "degraded", "blocked" ] },
+          "devices": { "type": "array", "items": { "type": "string" } },
+          "lastEvidenceAt": { "type": "string", "format": "date-time" },
           "reason": { "type": "string" },
           "sources": {
             "type": "array",
@@ -1234,7 +2289,29 @@
             "items": { "type": "string" }
           }
         },
-        "required": [ "runtime", "backend", "state", "reason", "sources" ]
+        "required": [ "key", "runtime", "backend", "state", "detectedState", "detectedDetail", "probeState", "operatorOverride", "effectiveState", "devices", "reason", "sources" ]
+      },
+      "BackendOverrideRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [ "runtime", "backend", "action", "revision" ],
+        "properties": {
+          "runtime": { "type": "string" },
+          "backend": { "type": "string" },
+          "action": { "type": "string", "enum": [ "enable", "disable", "clear" ] },
+          "revision": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "BackendOverrideResult": {
+        "type": "object",
+        "required": [ "runtime", "backend", "override", "revision" ],
+        "properties": {
+          "runtime": { "type": "string" },
+          "backend": { "type": "string" },
+          "override": { "type": "string", "enum": [ "default", "enabled", "disabled" ] },
+          "revision": { "type": "integer", "minimum": 1 },
+          "stateRevision": { "type": "integer", "minimum": 1, "description": "Observable command-bus revision for the typed backend:override event. Omitted when the config mutation committed but post-commit observation was unavailable." }
+        }
       },
       "BackendProbeRequest": {
         "type": "object",
@@ -1263,7 +2340,13 @@
         "type": "object",
         "properties": {
           "state": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "available",
+              "starting",
+              "unavailable"
+            ],
+            "description": "Derived from the runtime state with an explicit ready allowlist: running and external report available, starting reports starting, and every other or unrecognized state reports unavailable. starting means the core is up but the runtime cannot serve inference yet, so clients should wait rather than treat it as ready or failed. Stays available when no runtime status source is configured."
           },
           "persistence": {
             "type": "string",
@@ -1284,7 +2367,8 @@
             }
           },
           "detail": {
-            "type": "string"
+            "type": "string",
+            "description": "Public status diagnostic. Transport URLs or credentials are replaced with [REDACTED]; internal state retains the original text."
           },
           "runtime": {
             "$ref": "#/components/schemas/RuntimeStatus"
@@ -1310,7 +2394,8 @@
             "type": "string"
           },
           "detail": {
-            "type": "string"
+            "type": "string",
+            "description": "Public backend diagnostic. Transport URLs or credentials are replaced with [REDACTED]; internal state retains the original text."
           }
         }
       },
@@ -1332,11 +2417,6 @@
           "modelFile": {
             "type": "string"
           },
-          "upstream": {
-            "type": "string",
-            "format": "uri",
-            "description": "For external runners (launch false), must be an absolute http or https URL with scheme and host."
-          },
           "mode": {
             "type": "string"
           },
@@ -1344,7 +2424,8 @@
             "type": "integer"
           },
           "detail": {
-            "type": "string"
+            "type": "string",
+            "description": "Public runtime diagnostic. Transport URLs or credentials are replaced with [REDACTED]; internal state retains the original text."
           }
         }
       },
@@ -1423,8 +2504,15 @@
               "reranking"
             ]
           },
+          "variant": {
+            "type": "string"
+          },
           "required": {
             "type": "boolean"
+          },
+          "source": {
+            "type": "string",
+            "enum": [ "huggingface", "nextcloud" ]
           },
           "state": {
             "type": "string",
@@ -1483,17 +2571,6 @@
           }
         }
       },
-      "ModelDownloadResponse": {
-        "type": "object",
-        "properties": {
-          "model": {
-            "$ref": "#/components/schemas/ModelEntry"
-          }
-        },
-        "required": [
-          "model"
-        ]
-      },
       "ModelDeleteRequest": {
         "type": "object",
         "properties": {
@@ -1547,6 +2624,9 @@
           "key": { "type": "string" },
           "kind": { "type": "string", "enum": [ "litert", "llamacpp" ] },
           "backend": { "type": "string" },
+          "platform": { "type": "string" },
+          "version": { "type": "string" },
+          "updateState": { "type": "string", "enum": [ "current", "not-installed", "check-on-update" ] },
           "label": { "type": "string" },
           "targetFolder": { "type": "string" },
           "sourceUrl": { "type": "string", "description": "Latest-release endpoint for dynamically resolved llama.cpp assets, or the direct source for pinned packages." },
@@ -1556,7 +2636,7 @@
           "selected": { "type": "boolean" },
           "missingPrerequisites": { "type": "array", "items": { "type": "string" } }
         },
-        "required": [ "key", "kind", "backend", "label", "targetFolder", "installed", "selected" ]
+        "required": [ "key", "kind", "backend", "platform", "version", "updateState", "label", "targetFolder", "installed", "selected" ]
       },
       "RuntimeInstallCandidatesResponse": {
         "type": "object",
@@ -1663,11 +2743,9 @@
           "pid": {
             "type": "integer"
           },
-          "upstream": {
-            "type": "string"
-          },
           "command": {
             "type": "array",
+            "description": "Server-sanitized diagnostic preview. HTTP(S) arguments and secret flag or environment values are replaced with [REDACTED].",
             "items": {
               "type": "string"
             }
@@ -1680,14 +2758,14 @@
           },
           "lastError": {
             "type": "string",
-            "description": "Restore or runtime failure detail; populated for unavailable runners."
+            "description": "Public restore or runtime failure detail; populated for unavailable runners. Transport URLs or credentials are replaced with [REDACTED]; internal state retains the original text."
           },
           "logSequence": {
             "type": "integer"
           },
           "detail": {
             "type": "string",
-            "description": "Human-readable live or restore state detail."
+            "description": "Public human-readable live or restore state detail. Transport URLs or credentials are replaced with [REDACTED]; internal state retains the original text."
           },
           "health": {
             "type": "string",
@@ -1727,9 +2805,15 @@
           "host": { "type": "string" },
           "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
           "launch": { "type": "boolean" },
-          "upstream": { "type": "string" },
+          "upstream": {
+            "type": "string",
+            "format": "uri",
+            "writeOnly": true,
+            "description": "Accepted for durable external-runner input and retained server-side, but redacted from public state responses."
+          },
           "command": {
             "type": "array",
+            "description": "In public state and event responses this is a server-sanitized preview; HTTP(S) arguments and secret flag or environment values are replaced with [REDACTED].",
             "items": { "type": "string" }
           },
           "verbose": { "type": "boolean" },
@@ -2012,7 +3096,7 @@
         ]
       },
       "ActionPayload": {
-        "description": "Validated public action payload shapes. Select the schema by the containing ActionEnvelope.type value; a formal OpenAPI discriminator is not used because the discriminator field is on ActionEnvelope, not inside payload. proxy:* actions are normally emitted by proxy observation. projection:refresh is rejected by /actions. runners:registry-set is normally system-emitted durable persistence, but its payload is validated when accepted by /actions.",
+        "description": "Validated public action payload shapes. Select the schema by the containing ActionEnvelope.type value; a formal OpenAPI discriminator is not used because the discriminator field is on ActionEnvelope, not inside payload. proxy:* actions are normally emitted by proxy observation. projection:refresh and backend:override are internal-only and rejected by /actions. runners:registry-set is normally system-emitted durable persistence, but its payload is validated when accepted by /actions.",
         "x-g0litellama-discriminator": {
           "propertyName": "ActionEnvelope.type",
           "mapping": {
@@ -2041,11 +3125,14 @@
           {
             "type": "object",
             "properties": {
-          "label": {
-            "type": "string"
-          }
-        }
-      },
+              "label": {
+                "type": "string"
+              },
+              "thinking": {
+                "type": "boolean"
+              }
+            }
+          },
       {
         "type": "object",
         "properties": {
@@ -2063,12 +3150,17 @@
           "id": {
             "type": "string"
           },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
           "label": {
             "type": "string"
           }
         },
         "required": [
           "id",
+          "expectedRevision",
           "label"
         ]
       },
@@ -2077,10 +3169,15 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "required": [
-          "id"
+          "id",
+          "expectedRevision"
         ]
       },
       {
@@ -2088,6 +3185,10 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 1
           },
           "runnerId": {
             "type": "string"
@@ -2098,16 +3199,52 @@
               "$ref": "#/components/schemas/ChatMessage"
             }
           },
-        "draft": {
-          "type": "string"
-        },
-        "thinkingText": {
-          "type": "string"
-        },
-        "showThinking": {
-          "type": "boolean"
-        },
-        "scrollOffset": {
+          "draft": {
+            "type": "string"
+          },
+          "systemPrompt": {
+            "type": "string"
+          },
+          "targetRole": {
+            "type": "string",
+            "enum": [
+              "main",
+              "embedding",
+              "reranking"
+            ]
+          },
+          "temperature": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "topP": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "maxTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "stream": {
+            "type": "boolean"
+          },
+          "thinking": {
+            "type": "boolean"
+          },
+          "thinkingText": {
+            "type": "string"
+          },
+          "showThinking": {
+            "type": "boolean"
+          },
+          "scrollOffset": {
             "type": "integer"
           },
           "scrollPinned": {
@@ -2124,7 +3261,8 @@
           }
         },
         "required": [
-          "id"
+          "id",
+          "expectedRevision"
         ]
       },
       {
@@ -2296,7 +3434,7 @@
       },
       "Event": {
         "type": "object",
-        "description": "Persisted action event. System-generated runners:registry-set events may appear with a RunnerRegistrySetPayload payload; current /actions validation accepts that type too.",
+        "description": "Public copy of a persisted action event. System-generated runners:registry-set events may appear with a RunnerRegistrySetPayload payload; current /actions validation accepts that type too. Upstream, command-line, and secret fields are removed and command arrays are sanitized without changing stored rows.",
         "properties": {
           "revision": {
             "type": "integer"
@@ -2322,7 +3460,7 @@
       },
       "EventStreamEnvelope": {
         "type": "object",
-        "description": "Default SSE data payload for committed actions. Replayed events are reconstructed from stored event rows, so action id, type, source, payload, time, and revision are reliable; fields not stored in the event row may be empty. Streams can include system-generated runners:registry-set actions with RunnerRegistrySetPayload.",
+        "description": "Default SSE data payload for committed actions. Replayed events are reconstructed from stored event rows, so action id, type, source, payload, time, and revision are reliable; fields not stored in the event row may be empty. Replayed and live payloads are public copies with upstream, command-line, and secret fields removed and command arrays sanitized. Streams can include system-generated runners:registry-set actions with RunnerRegistrySetPayload.",
         "properties": {
           "action": {
             "$ref": "#/components/schemas/ActionEnvelope"
@@ -2355,8 +3493,7 @@
             "$ref": "#/components/schemas/RuntimeStatus"
           },
           "chat": {
-            "type": "object",
-            "additionalProperties": true
+            "$ref": "#/components/schemas/ChatState"
           },
           "wizard": {
             "type": "object",
@@ -2379,11 +3516,89 @@
           }
         }
       },
-      "ChatState": { "type": "object", "properties": { "sessions": { "type": "object", "additionalProperties": { "$ref": "#/components/schemas/ChatSession" } }, "activeSessionId": { "type": "string" } } }, "ChatSession": {
+      "RunnerInferenceRequest": {
         "type": "object",
+        "description": "OpenAI-compatible request object. The server fixes the selected runner and upstream path; renderer-supplied target fields have no routing authority.",
+        "additionalProperties": true
+      },
+      "RunnerInferenceJSON": {
+        "description": "Bounded valid JSON object or array returned by a non-stream concrete-runner request.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": true
+          },
+          {
+            "type": "array",
+            "items": {}
+          }
+        ]
+      },
+      "ChatMessage": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "system",
+              "user",
+              "assistant",
+              "tool",
+              "error"
+            ]
+          },
+          "content": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "Non-final assistant messages are retained for recovery but excluded from later model context.",
+            "enum": [
+              "final",
+              "partial",
+              "interrupted",
+              "error"
+            ]
+          }
+        },
+        "required": [
+          "role",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "ChatState": {
+        "type": "object",
+        "description": "Versioned canonical chat projection shared by native HTTP, desktop, and TUI clients.",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 1
+          },
+          "sessions": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ChatSession"
+            }
+          },
+          "activeSessionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
+        ]
+      },
+      "ChatSession": {
+        "type": "object",
+        "description": "Canonical persisted session. source is migration provenance, not a visibility boundary; revision is the compare-and-swap token for mutations.",
         "properties": {
           "id": {
             "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
           },
           "label": {
             "type": "string"
@@ -2397,20 +3612,55 @@
           "messages": {
             "type": "array",
             "items": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/components/schemas/ChatMessage"
             }
           },
-        "draft": {
-          "type": "string"
-        },
-        "thinkingText": {
-          "type": "string"
-        },
-        "showThinking": {
-          "type": "boolean"
-        },
-        "scrollOffset": {
+          "draft": {
+            "type": "string"
+          },
+          "systemPrompt": {
+            "type": "string"
+          },
+          "targetRole": {
+            "type": "string",
+            "enum": [
+              "main",
+              "embedding",
+              "reranking"
+            ]
+          },
+          "temperature": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "topP": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "maxTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "stream": {
+            "type": "boolean"
+          },
+          "thinking": {
+            "type": "boolean"
+          },
+          "thinkingText": {
+            "type": "string"
+          },
+          "showThinking": {
+            "type": "boolean"
+          },
+          "scrollOffset": {
             "type": "integer"
           },
           "scrollPinned": {
@@ -2420,10 +3670,19 @@
             "type": "boolean"
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "idle",
+              "processing",
+              "responding",
+              "completed",
+              "error",
+              "interrupted"
+            ]
           },
           "assistantIndex": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": -1
           },
           "createdAt": {
             "type": "string",
@@ -2433,6 +3692,66 @@
             "type": "string",
             "format": "date-time"
           }
+        },
+        "required": [
+          "id",
+          "revision",
+          "source",
+          "targetRole",
+          "stream",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      "BenchmarkStartRequest": {
+        "type": "object",
+        "required": ["runnerId", "role"],
+        "properties": {
+          "runnerId": { "type": "string" },
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] }
+        },
+        "additionalProperties": false
+      },
+      "BenchmarkCase": {
+        "type": "object",
+        "required": ["query", "relevantDocument", "rank"],
+        "properties": {
+          "query": { "type": "string" },
+          "relevantDocument": { "type": "integer", "minimum": 0, "maximum": 23 },
+          "rank": { "type": "integer", "minimum": 0, "maximum": 24, "description": "One-based relevant-document rank; zero means missed." }
+        }
+      },
+      "BenchmarkReport": {
+        "type": "object",
+        "required": ["runnerId", "role", "durationMs", "throughput", "throughputUnit", "p50Ms", "p95Ms", "hitAt1", "recallAt3", "mrr", "ndcgAt10", "cases"],
+        "properties": {
+          "runnerId": { "type": "string" },
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] },
+          "durationMs": { "type": "number", "minimum": 0 },
+          "throughput": { "type": "number", "minimum": 0 },
+          "throughputUnit": { "type": "string", "enum": ["docs/s", "texts/s"] },
+          "p50Ms": { "type": "number", "minimum": 0 },
+          "p95Ms": { "type": "number", "minimum": 0 },
+          "hitAt1": { "type": "number", "minimum": 0, "maximum": 1 },
+          "recallAt3": { "type": "number", "minimum": 0, "maximum": 1 },
+          "mrr": { "type": "number", "minimum": 0, "maximum": 1 },
+          "ndcgAt10": { "type": "number", "minimum": 0, "maximum": 1 },
+          "cases": { "type": "array", "minItems": 12, "maxItems": 12, "items": { "$ref": "#/components/schemas/BenchmarkCase" } }
+        }
+      },
+      "BenchmarkResult": {
+        "type": "object",
+        "required": ["taskId", "report"],
+        "properties": {
+          "taskId": { "type": "string" },
+          "report": { "$ref": "#/components/schemas/BenchmarkReport" }
+        }
+      },
+      "BenchmarkRead": {
+        "type": "object",
+        "properties": {
+          "task": { "$ref": "#/components/schemas/Task" },
+          "result": { "$ref": "#/components/schemas/BenchmarkResult" }
         }
       },
       "Task": {
@@ -2446,7 +3765,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "Known task kinds include runnerStart, runtimeInstall, runtimeDelete, modelDownload, and backendProbe. The field is open for forward-compatible kinds."
+            "description": "Known task kinds include runnerStart, runtimeInstall, runtimeDelete, modelDownload, backendProbe, and benchmark. The field is open for forward-compatible kinds."
           },
           "status": {
             "type": "string",
@@ -2468,16 +3787,27 @@
               "percent": {
                 "type": "number"
               },
+              "completed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
               "message": {
-                "type": "string"
+                "type": "string",
+                "description": "Public task progress diagnostic. Transport URLs or credentials are replaced with [REDACTED]; internal state retains the original text."
               }
             }
           },
           "summary": {
-            "type": "string"
+            "type": "string",
+            "description": "Public task summary. Transport URLs or credentials are replaced with [REDACTED]; internal state retains the original text."
           },
           "error": {
-            "type": "string"
+            "type": "string",
+            "description": "Public task failure diagnostic. Transport URLs or credentials are replaced with [REDACTED]; internal state retains the original text."
           },
           "events": {
             "type": "array",
@@ -2489,7 +3819,8 @@
                   "format": "date-time"
                 },
                 "message": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Public task event diagnostic. Transport URLs or credentials are replaced with [REDACTED]; internal state retains the original text."
                 }
               }
             }
@@ -2504,7 +3835,174 @@
           }
         }
       },
-      "NewChatSessionRequest": { "type": "object", "properties": { "label": { "type": "string" } } }, "RenameChatSessionRequest": { "type": "object", "properties": { "label": { "type": "string" } }, "required": [ "label" ] }, "TaskCancelRequest": { "type": "object", "properties": { "message": { "type": "string" } } }, "WizardProfile": { "type": "object", "properties": { "runtime": { "type": "string", "enum": [ "litert", "llamacpp" ] }, "backend": { "type": "string" }, "device": { "type": "string" }, "role": { "type": "string", "enum": [ "main", "embedding", "reranking" ] }, "modelId": { "type": "string" }, "variant": { "type": "string" }, "offloadMode": { "type": "string", "enum": [ "fit-to-memory", "offload-all" ] }, "optionOverrides": { "type": "object", "additionalProperties": { "type": "string" } }, "customArgs": { "type": "array", "items": { "type": "string" } }, "removedDefaults": { "type": "array", "items": { "type": "string" } } } }, "SettingsUpdateRequest": { "type": "object", "properties": { "chatDefaults": { "type": "object", "additionalProperties": true }, "wizardDefaults": { "$ref": "#/components/schemas/WizardProfile" }, "wizardProfiles": { "type": "array", "items": { "$ref": "#/components/schemas/WizardProfile" } }, "ui": { "type": "object", "additionalProperties": true } } }, "Settings": {
+      "NewChatSessionRequest": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "thinking": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatSessionPatchRequest": {
+        "type": "object",
+        "description": "Presence-aware session patch. expectedRevision is the session revision, not the app revision.",
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "label": {
+            "type": "string"
+          },
+          "runnerId": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatMessage"
+            }
+          },
+          "draft": {
+            "type": "string"
+          },
+          "systemPrompt": {
+            "type": "string"
+          },
+          "targetRole": {
+            "type": "string",
+            "enum": [
+              "main",
+              "embedding",
+              "reranking"
+            ]
+          },
+          "temperature": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "topP": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "maxTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "stream": {
+            "type": "boolean"
+          },
+          "thinking": {
+            "type": "boolean"
+          },
+          "thinkingText": {
+            "type": "string"
+          },
+          "showThinking": {
+            "type": "boolean"
+          },
+          "scrollOffset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "scrollPinned": {
+            "type": "boolean"
+          },
+          "busy": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "processing",
+              "responding",
+              "completed",
+              "error",
+              "interrupted"
+            ]
+          },
+          "assistantIndex": {
+            "type": "integer",
+            "minimum": -1
+          }
+        },
+        "required": [
+          "expectedRevision"
+        ],
+        "additionalProperties": false
+      },
+      "ChatSessionDeleteRequest": {
+        "type": "object",
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "expectedRevision"
+        ],
+        "additionalProperties": false
+      },
+      "ChatSessionMutationResponse": {
+        "type": "object",
+        "properties": {
+          "actionId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "session": {
+            "$ref": "#/components/schemas/ChatSession"
+          }
+        },
+        "required": [
+          "actionId",
+          "revision",
+          "session"
+        ]
+      },
+      "ChatDeleteResponse": {
+        "type": "object",
+        "properties": {
+          "actionId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "chat": {
+            "$ref": "#/components/schemas/ChatState"
+          }
+        },
+        "required": [
+          "actionId",
+          "revision",
+          "chat"
+        ]
+      },
+      "TaskCancelRequest": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "WizardProfile": { "type": "object", "properties": { "runtime": { "type": "string", "enum": [ "litert", "llamacpp" ] }, "backend": { "type": "string" }, "device": { "type": "string" }, "role": { "type": "string", "enum": [ "main", "embedding", "reranking" ] }, "modelId": { "type": "string" }, "variant": { "type": "string" }, "offloadMode": { "type": "string", "enum": [ "fit-to-memory", "offload-all" ] }, "optionOverrides": { "type": "object", "additionalProperties": { "type": "string" } }, "customArgs": { "type": "array", "items": { "type": "string" } }, "removedDefaults": { "type": "array", "items": { "type": "string" } } } }, "SettingsUpdateRequest": { "type": "object", "properties": { "chatDefaults": { "type": "object", "additionalProperties": true }, "wizardDefaults": { "$ref": "#/components/schemas/WizardProfile" }, "wizardProfiles": { "type": "array", "items": { "$ref": "#/components/schemas/WizardProfile" } }, "ui": { "type": "object", "additionalProperties": true } } }, "Settings": {
         "type": "object",
         "properties": {
           "version": {

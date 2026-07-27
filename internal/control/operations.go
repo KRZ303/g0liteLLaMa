@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 
 	"g0litellama/internal/backendprobe"
+	"g0litellama/internal/benchmark"
 	"g0litellama/internal/catalog"
 	"g0litellama/internal/store"
 )
@@ -21,6 +23,7 @@ type OperationsOptions struct {
 	RuntimeInstaller RuntimeInstaller
 	BackendProber    BackendProber
 	Maintenance      MaintenanceService
+	Benchmark        *benchmark.Service
 }
 
 type operationsService struct {
@@ -30,14 +33,19 @@ type operationsService struct {
 	runtimeInstaller RuntimeInstaller
 	backendProber    BackendProber
 	maintenance      MaintenanceService
+	benchmark        *benchmark.Service
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu      sync.Mutex
-	closed  bool
-	cancels map[store.TaskID]context.CancelFunc
-	wg      sync.WaitGroup
+	mu                sync.Mutex
+	closed            bool
+	cancels           map[store.TaskID]context.CancelFunc
+	taskPaths         map[store.TaskID]store.StatePath
+	activeStatePaths  map[store.StatePath]store.TaskID
+	benchmarkTaskID   store.TaskID
+	benchmarkRunnerID string
+	wg                sync.WaitGroup
 }
 
 var _ Operations = (*operationsService)(nil)
@@ -55,9 +63,12 @@ func NewOperations(options OperationsOptions) Operations {
 		runtimeInstaller: options.RuntimeInstaller,
 		backendProber:    options.BackendProber,
 		maintenance:      options.Maintenance,
+		benchmark:        options.Benchmark,
 		ctx:              ctx,
 		cancel:           cancel,
 		cancels:          make(map[store.TaskID]context.CancelFunc),
+		taskPaths:        make(map[store.TaskID]store.StatePath),
+		activeStatePaths: make(map[store.StatePath]store.TaskID),
 	}
 }
 
@@ -109,6 +120,9 @@ func (s *operationsService) RunnerAction(ctx context.Context, request OperationR
 		return Operation{}, err
 	}
 	return s.runnerOperation(ctx, request, action, runnerID, func(taskCtx context.Context) OperationResult {
+		if action == "stop" || action == "restart" || action == "close" {
+			s.cancelBenchmarkForRunner(runnerID)
+		}
 		var (
 			runner RunnerSnapshot
 			err    error
@@ -125,6 +139,80 @@ func (s *operationsService) RunnerAction(ctx context.Context, request OperationR
 		}
 		return OperationResult{Runner: runner, Err: err}
 	})
+}
+
+func (s *operationsService) StartBenchmark(ctx context.Context, request OperationRequest, runnerID, role string) (Operation, error) {
+	if s.runners == nil || s.benchmark == nil {
+		return Operation{}, errors.New("benchmark service is not configured")
+	}
+	request, err := normalizeOperationRequest(request)
+	if err != nil {
+		return Operation{}, err
+	}
+	kind := RunnerInferenceRerank
+	if role == "embedding" {
+		kind = RunnerInferenceEmbeddings
+	} else if role != "main" && role != "reranking" {
+		return Operation{}, fmt.Errorf("unsupported benchmark role %q", role)
+	}
+	runner, err := ResolveRunnerInference(s.runners.Snapshot(), runnerID, kind)
+	if err != nil {
+		return Operation{}, err
+	}
+	if role != "reranking" && runner.Role != role {
+		return Operation{}, fmt.Errorf("%w: runner %q has role %q", ErrRunnerIncompatible, runnerID, runner.Role)
+	}
+	taskID := store.TaskID(request.ID)
+	s.mu.Lock()
+	if s.benchmarkTaskID != "" {
+		s.mu.Unlock()
+		return Operation{}, ErrBenchmarkActive
+	}
+	s.benchmarkTaskID, s.benchmarkRunnerID = taskID, runnerID
+	s.mu.Unlock()
+	op, err := s.start(ctx, taskID, request.ID, taskCreateEnvelope(request, store.TaskKindBenchmark, "benchmarks.current", "benchmark "+runnerID, "benchmark accepted"), func(taskCtx context.Context) OperationResult {
+		report, runErr := s.benchmark.Run(taskCtx, string(taskID), benchmark.Request{
+			Runner: benchmark.Runner{ID: runner.ID, Role: runner.Role, ModelID: runner.ModelID, Upstream: runner.Upstream},
+			Role:   role,
+		}, func(progress benchmark.Progress) {
+			percent := 0.0
+			if progress.Total > 0 {
+				percent = float64(progress.Completed) * 100 / float64(progress.Total)
+			}
+			s.dispatchProgress(taskID, store.TaskProgressPayload{TaskID: taskID, Progress: store.TaskProgress{
+				Percent: percent, Completed: progress.Completed, Total: progress.Total, Message: progress.Message,
+			}, Message: progress.Message})
+		})
+		return OperationResult{Benchmark: report, Err: runErr}
+	}, taskTerminal{
+		progressMessage: "benchmark running",
+		completeSummary: "benchmark completed for " + runnerID,
+		completeMessage: "benchmark completed",
+		failureMessage:  "benchmark failed",
+		cancelMessage:   "benchmark cancelled",
+	})
+	if err != nil {
+		s.clearBenchmark(taskID)
+	}
+	return op, err
+}
+
+func (s *operationsService) cancelBenchmarkForRunner(runnerID string) {
+	s.mu.Lock()
+	taskID := s.benchmarkTaskID
+	match := taskID != "" && s.benchmarkRunnerID == runnerID
+	s.mu.Unlock()
+	if match {
+		_, _ = s.Cancel(context.Background(), TaskCancellation{TaskID: taskID, Source: store.SourceTask, Message: "runner stopped during benchmark"})
+	}
+}
+
+func (s *operationsService) clearBenchmark(taskID store.TaskID) {
+	s.mu.Lock()
+	if s.benchmarkTaskID == taskID {
+		s.benchmarkTaskID, s.benchmarkRunnerID = "", ""
+	}
+	s.mu.Unlock()
 }
 
 func (s *operationsService) CreateRunner(ctx context.Context, request OperationRequest, spec RunnerSpec) (Operation, error) {
@@ -241,8 +329,16 @@ func (s *operationsService) DownloadModel(ctx context.Context, request Operation
 		return Operation{}, err
 	}
 	taskID := store.TaskID(request.ID)
-	return s.startWithRequestCancellation(ctx, taskID, request.ID, taskCreateEnvelope(request, store.TaskKindModelDownload, "models."+download.ID+".download", "download model "+download.ID, "model download accepted"), func(taskCtx context.Context) OperationResult {
-		entry, err := s.modelCatalog.Download(taskCtx, download.ID, catalog.WithDownloadSource(download.Source))
+	return s.start(ctx, taskID, request.ID, taskCreateEnvelope(request, store.TaskKindModelDownload, "models."+download.ID+".download", "download model "+download.ID, "model download accepted"), func(taskCtx context.Context) OperationResult {
+		entry, err := s.modelCatalog.Download(taskCtx, download.ID, catalog.WithDownloadSource(download.Source), catalog.WithDownloadProgress(func(completed, total int64) {
+			percent := float64(0)
+			if total > 0 {
+				percent = float64(completed) * 100 / float64(total)
+			}
+			s.dispatchProgress(taskID, store.TaskProgressPayload{TaskID: taskID, Progress: store.TaskProgress{
+				Percent: percent, Message: "model download running",
+			}, Message: "model download running"})
+		}))
 		return OperationResult{Model: entry, Err: err}
 	}, taskTerminal{
 		progressMessage: "model download running",
@@ -407,9 +503,9 @@ func (s *operationsService) startWithContext(ctx context.Context, cancelOnReques
 	if cancelOnRequestDone && ctx != nil {
 		stopRequestCancel = context.AfterFunc(ctx, cancel)
 	}
-	if !s.register(taskID, cancel) {
+	if err := s.register(taskID, taskStatePath(create), cancel); err != nil {
 		stopRequestCancel()
-		return Operation{}, errors.New("operations are shutting down")
+		return Operation{}, err
 	}
 	state, err := s.commandBus.Dispatch(ctx, create)
 	if err != nil {
@@ -419,7 +515,7 @@ func (s *operationsService) startWithContext(ctx context.Context, cancelOnReques
 		return Operation{}, err
 	}
 	if terminal.progressMessage != "" {
-		s.dispatch(store.ActionTypeTaskProgress, store.TaskProgressPayload{
+		s.dispatchProgress(taskID, store.TaskProgressPayload{
 			TaskID:   taskID,
 			Progress: store.TaskProgress{Message: terminal.progressMessage},
 			Message:  terminal.progressMessage,
@@ -468,29 +564,60 @@ func (s *operationsService) startWithContext(ctx context.Context, cancelOnReques
 }
 
 func (s *operationsService) finish(taskID store.TaskID, err error, terminal taskTerminal) {
+	defer s.clearBenchmark(taskID)
 	if s.status(taskID) == store.TaskCancelled {
 		return
 	}
 	if errors.Is(err, context.Canceled) {
-		s.dispatch(store.ActionTypeTaskCancel, store.TaskCancelPayload{TaskID: taskID, Message: terminal.cancelMessage})
+		if dispatchErr := s.dispatch(store.ActionTypeTaskCancel, store.TaskCancelPayload{TaskID: taskID, Message: terminal.cancelMessage}); dispatchErr != nil {
+			s.forceTaskFailed(taskID, dispatchErr)
+		}
 		return
 	}
 	if err != nil {
-		s.dispatch(store.ActionTypeTaskFail, store.TaskFailPayload{TaskID: taskID, Error: err.Error(), Message: terminal.failureMessage})
+		if dispatchErr := s.dispatch(store.ActionTypeTaskFail, store.TaskFailPayload{TaskID: taskID, Error: err.Error(), Message: terminal.failureMessage}); dispatchErr != nil {
+			log.Printf("control: task %s failure dispatch failed: %v", taskID, dispatchErr)
+		}
 		return
 	}
-	s.dispatch(store.ActionTypeTaskComplete, store.TaskCompletePayload{TaskID: taskID, Summary: terminal.completeSummary, Message: terminal.completeMessage})
+	if dispatchErr := s.dispatch(store.ActionTypeTaskComplete, store.TaskCompletePayload{TaskID: taskID, Summary: terminal.completeSummary, Message: terminal.completeMessage}); dispatchErr != nil {
+		s.forceTaskFailed(taskID, dispatchErr)
+	}
 }
 
-func (s *operationsService) dispatch(typ store.ActionType, payload any) {
-	if s.commandBus == nil {
-		return
+// dispatchProgress reports a non-terminal progress update. A failure here does
+// not strand the task, so it is logged rather than escalated.
+func (s *operationsService) dispatchProgress(taskID store.TaskID, payload store.TaskProgressPayload) {
+	if err := s.dispatch(store.ActionTypeTaskProgress, payload); err != nil {
+		log.Printf("control: task %s progress dispatch failed: %v", taskID, err)
 	}
-	_, _ = s.commandBus.Dispatch(context.Background(), store.ActionEnvelope{
+}
+
+// forceTaskFailed keeps a task from being stranded in `running` after its
+// goroutine has exited because the terminal dispatch could not be persisted.
+func (s *operationsService) forceTaskFailed(taskID store.TaskID, cause error) {
+	if err := s.dispatch(store.ActionTypeTaskFail, store.TaskFailPayload{
+		TaskID:  taskID,
+		Error:   cause.Error(),
+		Message: "task result could not be recorded",
+	}); err != nil {
+		log.Printf("control: task %s left unresolved, dispatch failed: %v (original: %v)", taskID, err, cause)
+	}
+}
+
+func (s *operationsService) dispatch(typ store.ActionType, payload any) error {
+	if s.commandBus == nil {
+		return nil
+	}
+	_, err := s.commandBus.Dispatch(context.Background(), store.ActionEnvelope{
 		Type:    typ,
 		Source:  store.SourceTask,
 		Payload: store.MustPayload(payload),
 	})
+	if err != nil {
+		return fmt.Errorf("dispatch %s: %w", typ, err)
+	}
+	return nil
 }
 
 func (s *operationsService) status(taskID store.TaskID) store.TaskStatus {
@@ -500,23 +627,51 @@ func (s *operationsService) status(taskID store.TaskID) store.TaskStatus {
 	return s.commandBus.State().Tasks.Items[string(taskID)].Status
 }
 
-func (s *operationsService) register(taskID store.TaskID, cancel context.CancelFunc) bool {
+func (s *operationsService) register(taskID store.TaskID, statePath store.StatePath, cancel context.CancelFunc) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		cancel()
-		return false
+		return errors.New("operations are shutting down")
+	}
+	if activeTaskID, ok := s.activeStatePaths[statePath]; statePath != "" && ok {
+		cancel()
+		return &OperationActiveError{StatePath: statePath, TaskID: activeTaskID}
+	}
+	if _, ok := s.cancels[taskID]; ok {
+		cancel()
+		return &OperationActiveError{StatePath: s.taskPaths[taskID], TaskID: taskID}
 	}
 	s.cancels[taskID] = cancel
+	s.taskPaths[taskID] = statePath
+	if statePath != "" {
+		s.activeStatePaths[statePath] = taskID
+	}
 	s.wg.Add(1)
-	return true
+	return nil
 }
 
 func (s *operationsService) unregister(taskID store.TaskID) {
 	s.mu.Lock()
+	statePath := s.taskPaths[taskID]
 	delete(s.cancels, taskID)
+	delete(s.taskPaths, taskID)
+	if s.activeStatePaths[statePath] == taskID {
+		delete(s.activeStatePaths, statePath)
+	}
 	s.mu.Unlock()
 	s.wg.Done()
+}
+
+func taskStatePath(create store.ActionEnvelope) store.StatePath {
+	if create.Type != store.ActionTypeTaskCreate {
+		return ""
+	}
+	var payload store.TaskCreatePayload
+	if json.Unmarshal(create.Payload, &payload) != nil {
+		return ""
+	}
+	return payload.StatePath
 }
 
 func runSafely(run func(context.Context) OperationResult, ctx context.Context) (result OperationResult) {

@@ -16,17 +16,30 @@ const (
 	StateMissing     = "missing"
 	StateUnsupported = "unsupported"
 	StateUnknown     = "unknown"
+	StateDegraded    = "degraded"
+	StateBlocked     = "blocked"
 )
 
 type Report struct {
 	Backends       []Record `json:"backends"`
 	DoctorMessages []string `json:"doctorMessages,omitempty"`
+	Revision       uint64   `json:"revision"`
 }
 
 type Record struct {
+	Key            string            `json:"key"`
 	Runtime        string            `json:"runtime"`
 	Backend        string            `json:"backend"`
 	State          string            `json:"state"`
+	DetectedState  string            `json:"detectedState"`
+	DetectedDetail string            `json:"detectedDetail"`
+	ProbeState     string            `json:"probeState"`
+	ProbeDetail    string            `json:"probeDetail,omitempty"`
+	ProbeMetadata  map[string]string `json:"probeMetadata,omitempty"`
+	Override       string            `json:"operatorOverride"`
+	EffectiveState string            `json:"effectiveState"`
+	Devices        []string          `json:"devices"`
+	LastEvidenceAt string            `json:"lastEvidenceAt,omitempty"`
 	Reason         string            `json:"reason"`
 	Sources        []string          `json:"sources"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
@@ -46,12 +59,22 @@ func Evaluate(inv hardware.Inventory, probes runtimeconfig.Status) Report {
 		openvinoRecord(inv),
 		vulkanRecord(inv),
 		rocmRecord(inv),
+		syclRecord(inv),
 		litertGPURecord(inv),
+		litertNPURecord(inv),
 	}
 
 	var doctor []string
 	for i := range records {
+		records[i].Key = records[i].Runtime + "/" + records[i].Backend
+		records[i].DetectedState = records[i].State
+		records[i].DetectedDetail = records[i].Reason
+		records[i].ProbeState = StateUnknown
+		records[i].Override = "default"
+		records[i].Devices = recordDevices(inv, records[i])
 		applyProbe(&records[i], probes)
+		applyOverride(&records[i], probes)
+		records[i].EffectiveState = records[i].State
 		doctor = appendDoctor(doctor, records[i].DoctorMessages...)
 	}
 	sort.SliceStable(records, func(i, j int) bool {
@@ -60,7 +83,7 @@ func Evaluate(inv hardware.Inventory, probes runtimeconfig.Status) Report {
 		}
 		return records[i].Runtime < records[j].Runtime
 	})
-	return Report{Backends: records, DoctorMessages: uniqueStrings(doctor)}
+	return Report{Backends: records, DoctorMessages: uniqueStrings(doctor), Revision: probes.Revision()}
 }
 
 func metalRecord(inv hardware.Inventory) Record {
@@ -167,10 +190,10 @@ func vulkanRecord(inv hardware.Inventory) Record {
 
 func rocmRecord(inv hardware.Inventory) Record {
 	if hasAccelerator(inv, "rocm") || hasAccelerator(inv, "hip") || gpuVendor(inv, "amd") {
-		return Record{Runtime: "llamacpp", Backend: "rocm", State: StateLikely, Reason: "AMD GPU or ROCm/HIP accelerator reported.", Sources: []string{"hardware.gpus:amd", "hardware.accelerators:rocm"}}
+		return Record{Runtime: "llamacpp", Backend: "gpu", State: StateLikely, Reason: "AMD GPU or ROCm/HIP accelerator reported.", Sources: []string{"hardware.gpus:amd", "hardware.accelerators:rocm"}}
 	}
 	return Record{
-		Runtime: "llamacpp", Backend: "rocm", State: StateUnknown,
+		Runtime: "llamacpp", Backend: "gpu", State: StateUnknown,
 		Reason:         "ROCm/HIP support was not reported.",
 		Sources:        []string{"hardware.accelerators"},
 		DoctorMessages: []string{"ROCm readiness unknown: no ROCm/HIP tooling reported in hardware inventory."},
@@ -189,6 +212,20 @@ func litertGPURecord(inv hardware.Inventory) Record {
 	}
 }
 
+func litertNPURecord(inv hardware.Inventory) Record {
+	if hasAccelerator(inv, "npu") || hasAccelerator(inv, "neural") {
+		return Record{Runtime: "litert", Backend: "npu", State: StateLikely, Reason: "Neural accelerator reported; LiteRT NPU support depends on installed runtime.", Sources: []string{"hardware.accelerators"}}
+	}
+	return Record{Runtime: "litert", Backend: "npu", State: StateUnknown, Reason: "No neural accelerator was reported.", Sources: []string{"hardware.accelerators"}}
+}
+
+func syclRecord(inv hardware.Inventory) Record {
+	if hasAccelerator(inv, "sycl") || gpuVendor(inv, "intel") {
+		return Record{Runtime: "llamacpp", Backend: "sycl", State: StateLikely, Reason: "Intel GPU or SYCL accelerator reported.", Sources: []string{"hardware.gpus:intel"}}
+	}
+	return Record{Runtime: "llamacpp", Backend: "sycl", State: StateUnknown, Reason: "SYCL support was not reported.", Sources: []string{"hardware.accelerators"}}
+}
+
 func applyProbe(record *Record, probes runtimeconfig.Status) {
 	if !probes.Configured() {
 		return
@@ -197,12 +234,23 @@ func applyProbe(record *Record, probes runtimeconfig.Status) {
 	if !ok {
 		return
 	}
+	record.ProbeMetadata = map[string]string{}
+	if result.Command != "" {
+		record.ProbeMetadata["command"] = result.Command
+	}
+	if result.Model != "" {
+		record.ProbeMetadata["model"] = result.Model
+	}
+	record.ProbeDetail = strings.TrimSpace(result.Output)
+	record.LastEvidenceAt = result.Tested
 	record.Sources = append(record.Sources, "runtime-config:"+record.Runtime+"/"+backend)
 	if result.Working {
+		record.ProbeState = StateAvailable
 		record.State = StateAvailable
 		record.Reason = "Runtime probe marked backend available."
 		return
 	}
+	record.ProbeState = StateMissing
 	record.State = StateMissing
 	record.Reason = "Runtime probe marked backend unavailable."
 	if strings.TrimSpace(result.Output) != "" {
@@ -210,11 +258,65 @@ func applyProbe(record *Record, probes runtimeconfig.Status) {
 	}
 }
 
+func applyOverride(record *Record, status runtimeconfig.Status) {
+	enabled, ok := status.Override(record.Runtime, record.Backend)
+	if !ok {
+		return
+	}
+	if !enabled {
+		record.Override = "disabled"
+		record.State = StateBlocked
+		record.Reason = "Operator disabled this backend; detected hardware and probe evidence are preserved."
+		return
+	}
+	record.Override = "enabled"
+	if record.State == StateMissing || record.State == StateUnsupported || record.State == StateUnknown {
+		record.State = StateDegraded
+		record.Reason = "Operator enabled this backend without working probe proof; inspect detected and probe evidence before launch."
+	}
+}
+
+func recordDevices(inv hardware.Inventory, record Record) []string {
+	if record.Backend == "cpu" {
+		label := strings.TrimSpace(inv.CPU.Model)
+		if label == "" && inv.CPU.LogicalCores > 0 {
+			label = fmt.Sprintf("CPU (%d cores)", inv.CPU.LogicalCores)
+		}
+		if label == "" {
+			return []string{}
+		}
+		return []string{label}
+	}
+	var devices []string
+	for _, gpu := range inv.GPUs {
+		identity := strings.ToLower(gpu.Vendor + " " + gpu.Name + " " + strings.Join(gpu.Accelerators, " "))
+		if record.Backend == "gpu" || strings.Contains(identity, record.Backend) || record.Backend == "cuda" && gpu.CUDA != nil {
+			label := strings.TrimSpace(strings.TrimSpace(gpu.ID) + " " + strings.TrimSpace(gpu.Name))
+			if label != "" {
+				devices = append(devices, label)
+			}
+		}
+	}
+	for _, accelerator := range inv.Accelerators {
+		if strings.Contains(strings.ToLower(accelerator.ID), record.Backend) || record.Backend == "npu" && strings.Contains(strings.ToLower(accelerator.ID), "neural") {
+			devices = append(devices, accelerator.ID)
+		}
+	}
+	return uniqueStrings(devices)
+}
+
 func probeResult(probes runtimeconfig.Status, record Record) (runtimeconfig.BackendResult, string, bool) {
 	if result, ok := probes.Result(record.Runtime, record.Backend); ok {
 		return result, record.Backend, true
 	}
 	if record.Runtime != "llamacpp" || record.Backend != "cuda" {
+		if record.Runtime == "llamacpp" && record.Backend == "gpu" {
+			for _, backend := range []string{"gpu", "rocm", "hip", "opencl"} {
+				if result, ok := probes.Result(record.Runtime, backend); ok {
+					return result, backend, true
+				}
+			}
+		}
 		return runtimeconfig.BackendResult{}, "", false
 	}
 	for _, backend := range cudaProbeBackends(record.Metadata, probes.BackendKeys(record.Runtime)) {

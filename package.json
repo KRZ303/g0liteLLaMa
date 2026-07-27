@@ -1,15 +1,38 @@
 {
-  "name": "g0litellama-tui-e2e",
+  "name": "g0litellama",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.3.14",
   "scripts": {
-    "test:tui": "cd tests/tui && bunx @microsoft/tui-test",
+    "test:tui": "go build -o tests/tui/.bin/g0litellama-tui-fixture ./tui/cmd/g0litellama-tui-fixture && cd tests/tui && bunx @microsoft/tui-test",
     "e2e:tui": "bun run test:tui",
     "test:go": "go test ./...",
-    "e2e:go": "scripts/runtime-backend-e2e.sh"
+    "e2e:go": "scripts/runtime-backend-e2e.sh",
+    "web:dev": "vite --config web/vite.config.ts",
+    "web:check": "svelte-check --tsconfig ./web/tsconfig.json",
+    "web:test": "bun test web/src",
+    "web:build": "vite build --config web/vite.config.ts",
+    "web:e2e": "playwright test --config web/playwright.config.ts",
+    "desktop": "tauri --config desktop/src-tauri/tauri.conf.json",
+    "desktop:dev": "tauri dev --config desktop/src-tauri/tauri.conf.json",
+    "desktop:build": "tauri build --config desktop/src-tauri/tauri.conf.json",
+    "desktop:prepare": "bun run web:build && bun run scripts/build-desktop-sidecar.ts",
+    "desktop:check": "bun run scripts/check-desktop-config.ts && bun test web/src/lib/native.test.js && tsc --noEmit --project desktop/tsconfig.json"
   },
   "devDependencies": {
-    "@microsoft/tui-test": "0.0.4"
+    "@fontsource-variable/inter": "5.3.0",
+    "@fontsource-variable/jetbrains-mono": "5.3.0",
+    "@microsoft/tui-test": "0.0.4",
+    "@playwright/test": "1.61.1",
+    "@sveltejs/vite-plugin-svelte": "7.2.0",
+    "@tailwindcss/vite": "4.3.3",
+    "@tauri-apps/api": "2.11.1",
+    "@tauri-apps/cli": "2.11.4",
+    "lucide-svelte": "1.0.1",
+    "svelte": "5.56.7",
+    "svelte-check": "4.7.3",
+    "tailwindcss": "4.3.3",
+    "typescript": "6.0.3",
+    "vite": "8.1.5"
   }
 }

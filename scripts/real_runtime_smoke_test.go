@@ -33,17 +33,13 @@ func TestWindowsBashProbeFailureWithoutCapturedOutputIsSkippable(t *testing.T) {
 
 func TestRealRuntimeSmokeCoversTextAndMultimodal(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("real-runtime-smoke.sh requires Unix process groups; Windows uses native lifecycle coverage")
+	}
 
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash is required to run real-runtime-smoke.sh")
-	}
-	if runtime.GOOS == "windows" {
-		cmd := exec.Command(bash, "-lc", "printf ok")
-		output, err := cmd.CombinedOutput()
-		if reason := windowsBashSkipReason(err, output); reason != "" {
-			t.Skip(reason)
-		}
 	}
 	if _, err := exec.LookPath("bun"); err != nil {
 		t.Skip("bun is required by real-runtime-smoke.sh and the fake runtime")

@@ -5,8 +5,15 @@ node_modules/
 coverage/
 .tui-test/
 tui-traces/
+/tests/tui/.bin/
 .vite/
 public/vendor/
+/web/dist/
+/web/test-results/
+/playwright-report/
+/desktop/src-tauri/binaries/*
+/desktop/src-tauri/gen/
+/desktop/src-tauri/target/
 package-lock.json
 pnpm-lock.yaml
 yarn.lock
@@ -24,6 +31,8 @@ models/*
 # Release/runtime artifacts
 dist/*
 !dist/README.md
+tui/dist/
+go.work.sum
 litert-runtimes/*
 !litert-runtimes/README.md
 llama-runtimes/*

@@ -4,7 +4,10 @@ This is the canonical API map for g0liteLLaMa. Update this file in the same
 change whenever HTTP routes, WebSocket messages, action types, proxy routing,
 request bodies, response bodies, or API error behavior changes.
 
-Default base URL: `http://127.0.0.1:9379`
+Default TUI/headless base URL: `http://127.0.0.1:9379`
+
+Desktop-service base URL: the exact ephemeral loopback URL from its readiness
+record.
 
 g0liteLLaMa is a localhost-only API. Do not expose it to your LAN, a reverse
 proxy, a VPN, or the public internet.
@@ -30,6 +33,71 @@ API surface changes, update both files in the same change and run:
 ```bash
 python3 scripts/check-openapi.py
 ```
+
+## Launch Modes And Desktop Bootstrap
+
+The four mutually exclusive executable modes are:
+
+- no mode flag: the existing interactive TUI and lazy runner behavior;
+- `--headless`: the existing automation behavior and legacy default runner;
+- `--desktop`: launch the installed `g0litellama-desktop` companion, found
+  relative to the executable/application bundle before `PATH`, then exit;
+- `--desktop-service`: internal companion-owned service with no Bubble Tea,
+  interactive reset, or automatic managed-runner start.
+
+Desktop-service defaults to `127.0.0.1:0`. It writes exactly one bounded JSON
+line to stdout after binding and before ordinary service logs:
+
+```json
+{"protocolVersion":1,"pid":12345,"baseURL":"http://127.0.0.1:49152","capability":"one-time-base64url-value"}
+```
+
+Protocol version `1` is the contract in this document. The capability has at
+least 256 bits of randomness, expires after 60 seconds, is valid for one
+successful exchange, and is invalid after restart. It is accepted by `POST
+/g0litellama/v1/desktop/session` in a bounded JSON body:
+
+```json
+{"capability":"one-time-base64url-value"}
+```
+
+The alternative request form is `Authorization: Bearer <capability>`. Success
+returns `204` and a host-only `g0litellama_session` cookie with `Path=/`,
+`HttpOnly`, and `SameSite=Strict`. Missing, wrong, expired, and replayed
+capabilities all return the same stable response:
+
+```json
+{"error":"unauthorized","code":"unauthorized"}
+```
+
+In desktop-service mode the session cookie is required for native REST, SSE,
+streaming `/v1/*`, and WebSocket routes. It is process-local and invalidated on
+shutdown. Static UI `GET`/`HEAD` routes and the one-time exchange are public;
+normal TUI/headless API behavior remains unauthenticated for localhost
+compatibility. Capability/session values never belong in query strings, URLs,
+logs, persisted state, browser storage, crash reports, or compiled assets.
+
+The companion requests graceful shutdown by writing `quit` plus a newline to
+service stdin. Stdin EOF has the same effect. Both use the existing task,
+runner, HTTP, command-bus, and SQLite close path.
+
+Desktop-service persistence is fail-closed: an application-home/DB path error,
+SQLite open failure, or snapshot/event replay error terminates startup before
+readiness rather than serving an empty replacement state. The legacy TUI and
+headless persistence fallback remains unchanged.
+
+Development Vite access requires one explicit `-desktop-dev-origin`. It must be
+an exact HTTP loopback origin with an explicit port, and its host literal must
+match the bound desktop-service/readiness host so the strict host-only cookie
+remains same-site. HTTPS, remote hosts, and wildcard origins are rejected.
+
+When UI assets are registered, Go serves the SPA entry and assets from this
+same origin. `/assets/*` receives one-year immutable caching, the entry uses
+`no-cache`, conditional requests use ETags, precompressed Brotli/gzip variants
+are negotiated, and the entry carries the documented restrictive CSP. Safe UI
+`GET`/`HEAD` history routes fall back to `index.html`; missing assets, native
+API/`/v1` paths, and non-GET routes never receive SPA HTML. A Go-only build
+without compiled UI assets returns `503` on UI routes without affecting APIs.
 
 ## OpenAI `/v1/*` Compatibility
 
@@ -68,6 +136,15 @@ main runners while preserving the dedicated reranker route:
 - If `model` is omitted and no reranking route exists, the active main runner
   is used.
 - Unknown models and non-POST requests retain normal proxy routing.
+
+The adapter buffers the request body in the process rather than streaming it,
+so it is capped at 1 MiB like native control requests; an oversized body
+returns an OpenAI-shaped `413` without buffering the request. The upstream
+chat completion uses the same bounded client as targeted runner rerank: a
+30-second request deadline, no redirect following, and a 1 MiB response cap.
+Timeouts, redirects, and oversized upstream responses return an OpenAI-shaped
+`502`. Requests that fall through to the dedicated reranking runner keep normal
+proxy transport.
 
 Request:
 
@@ -111,11 +188,26 @@ Response:
 
 | Method | Path | Description |
 | --- | --- | --- |
+| `POST` | `/g0litellama/v1/desktop/session` | Exchange the desktop-service one-time capability for its session cookie. Unavailable through WebSocket `api.request`. |
 | `GET` | `/g0litellama/v1/health` | Cheap local liveness check; does not probe runners, hardware, files, or model catalogs. |
+| `GET` | `/g0litellama/v1/host-configuration` | Read effective, saved next-start, override, derived-path, and restart evidence. |
+| `PATCH` | `/g0litellama/v1/host-configuration` | Validate and save typed next-start application/model paths without moving data. |
 | `GET` | `/g0litellama/v1/status` | Process, compatibility runtime, backend, and capability status. Prefer runner routes for runner lifecycle. |
 | `GET` | `/g0litellama/v1/hardware` | Host CPU, GPU, and acceleration inventory. |
 | `GET` | `/g0litellama/v1/backend-readiness` | Hardware and probe based runtime backend readiness. |
 | `POST` | `/g0litellama/v1/backend-probes` | Start cancellable release-owned backend probes and write backend probe evidence. |
+| `PATCH` | `/g0litellama/v1/backend-overrides` | Revisioned enable, disable, or clear for one known backend override; probe evidence is preserved. |
+| `GET` | `/g0litellama/v1/benchmarks` | Read the latest service-lifetime benchmark task/result, or an empty object. |
+| `POST` | `/g0litellama/v1/benchmarks` | Start the built-in retrieval benchmark for one exact runner. |
+| `GET` | `/g0litellama/v1/benchmarks/{id}` | Read one benchmark task and its service-lifetime result when complete. |
+| `GET` | `/g0litellama/v1/launch/discovery` | Read shared runtime, model, device, option, default, and profile discovery. |
+| `POST` | `/g0litellama/v1/launch/plans` | Validate a launch selection and create an opaque executable plan. |
+| `POST` | `/g0litellama/v1/launches` | Consume one opaque plan and start its exact cached runner spec through a task. |
+| `GET` | `/g0litellama/v1/launch/profiles` | List launch profiles. |
+| `POST` | `/g0litellama/v1/launch/profiles` | Validate and save one launch profile. |
+| `POST` | `/g0litellama/v1/launch/profiles/reset` | Reset one runtime/backend/device/role profile. |
+| `GET` | `/g0litellama/v1/launch/recovery` | Inspect only configured/default runner ports for bounded recovery candidates. |
+| `POST` | `/g0litellama/v1/launch/recovery/{confirmationId}` | Consume one opaque recovery confirmation; request body must be empty. |
 | `GET` | `/g0litellama/v1/models` | Local model catalog. |
 | `POST` | `/g0litellama/v1/models/download` | Download one catalog model through a cancellable `modelDownload` task. |
 | `POST` | `/g0litellama/v1/models/delete` | Delete confirmed catalog model files under the model root. |
@@ -132,6 +224,9 @@ Response:
 | `POST` | `/g0litellama/v1/runners/{id}/stop` | Stop a runner. |
 | `POST` | `/g0litellama/v1/runners/{id}/close` | Stop and remove a runner. |
 | `POST` | `/g0litellama/v1/runners/{id}/route` | Pin a runner to a role route. |
+| `POST` | `/g0litellama/v1/runners/{id}/chat/completions` | Run chat against one exact managed runner without changing global routes. |
+| `POST` | `/g0litellama/v1/runners/{id}/embeddings` | Run embeddings against one exact managed embedding runner. |
+| `POST` | `/g0litellama/v1/runners/{id}/rerank` | Run rerank against one exact managed reranking or main runner. |
 | `POST` | `/g0litellama/v1/multimodal` | Run a native multimodal prompt. |
 | `POST` | `/g0litellama/v1/actions` | Dispatch one action to the shared command bus. |
 | `GET` | `/g0litellama/v1/events` | Read persisted bus events after a revision. |
@@ -143,7 +238,8 @@ Response:
 | `GET` | `/g0litellama/v1/chat/sessions` | Read chat session projection. |
 | `POST` | `/g0litellama/v1/chat/sessions` | Create a chat session through the action bus. |
 | `GET` | `/g0litellama/v1/chat/sessions/{id}` | Read one chat session projection. |
-| `PATCH` | `/g0litellama/v1/chat/sessions/{id}` | Rename a chat session through the action bus. |
+| `POST` | `/g0litellama/v1/chat/sessions/{id}/select` | Select one canonical chat session. |
+| `PATCH` | `/g0litellama/v1/chat/sessions/{id}` | Update canonical chat fields with revision compare-and-swap. |
 | `DELETE` | `/g0litellama/v1/chat/sessions/{id}` | Close a chat session through the action bus. |
 | `GET` | `/g0litellama/v1/tasks/{id}` | Read one task projection. |
 | `POST` | `/g0litellama/v1/tasks/{id}/cancel` | Cancel a task through the action bus. |
@@ -158,7 +254,9 @@ Response:
 Bounded native control/admin request bodies are capped at 1 MiB. Oversized
 native control/admin requests return `413`. This cap does not apply to `/v1/*`
 proxy traffic, native multimodal requests, SSE, raw WebSocket frames, or
-streaming upstream responses. Supported native routes tunneled through
+streaming upstream responses. The one `/v1/*` exception is the in-process
+main-model rerank adapter, which buffers its request body and uses the same
+1 MiB cap. Supported native routes tunneled through
 WebSocket `api.request` use the same per-route body caps as direct native HTTP
 requests.
 
@@ -175,6 +273,100 @@ Returns:
   "ok": true
 }
 ```
+
+### Launch discovery, planning, profiles, and recovery
+
+`GET /g0litellama/v1/launch/discovery` returns `{ "discovery": ... }` from the
+shared Go launch service. `POST /g0litellama/v1/launch/plans` accepts one
+`Selection` object directly:
+
+```json
+{
+  "runtime": "llamacpp",
+  "backend": "metal",
+  "role": "main",
+  "variant": "llama-macos-arm64",
+  "modelId": "gemma4-gguf",
+  "device": "MTL0",
+  "offloadMode": "fit-to-memory",
+  "optionOverrides": {},
+  "customArgs": [],
+  "removedDefaults": [],
+  "portAuto": true,
+  "port": 0
+}
+```
+
+The response is `{ "plan": ... }`. Its `spec` is an explicit safe projection
+containing only `id`, `role`, `runtime`, `backend`, `modelId`, `host`, `port`,
+and `device`. It never serializes `control.RunnerSpec`, tokens, executable or
+model paths inside `spec`, `commandLine`, arbitrary external upstreams, or a
+process group. `argv` and `displayCommand` are the exact server-generated
+preview; `upstream`, when present, is reconstructed only for the plan's
+`127.0.0.1` listener.
+
+```json
+{
+  "plan": {
+    "id": "opaque-plan-id",
+    "expiresAt": "2026-07-22T12:05:00Z",
+    "spec": {
+      "id": "LM-M-2",
+      "role": "main",
+      "runtime": "llamacpp",
+      "backend": "metal",
+      "modelId": "gemma4-gguf",
+      "host": "127.0.0.1",
+      "port": 9482,
+      "device": "MTL0"
+    },
+    "argv": ["/safe/llama-server", "-m", "/safe/model.gguf", "--host", "127.0.0.1", "--port", "9482"],
+    "displayCommand": "/safe/llama-server -m /safe/model.gguf --host 127.0.0.1 --port 9482",
+    "upstream": "http://127.0.0.1:9482",
+    "requestedPort": 9482,
+    "warnings": [],
+    "blockers": []
+  }
+}
+```
+
+`POST /g0litellama/v1/launches` accepts only `{ "planId": "..." }`. The plan
+is single-use and revalidated before its exact cached `RunnerSpec` enters
+`CreateAndStartRunner`. Accepted work returns `202`:
+
+```json
+{ "actionId": "action-id", "taskId": "task-id", "runnerId": "LM-M-2", "revision": 12 }
+```
+
+Unknown, expired, stale, changed, concurrently consumed, and already consumed
+plan identities all return the same generic `409 launch_plan_stale` response so
+capability existence is not disclosed.
+
+`GET /g0litellama/v1/launch/profiles` returns `{ "profiles": [...] }`.
+`POST /g0litellama/v1/launch/profiles` accepts one profile directly and returns
+`{ "profile": ... }`; GPU profiles are returned and persisted with the
+concrete verified device target rather than an empty runtime-default alias.
+`POST /g0litellama/v1/launch/profiles/reset` accepts only `runtime`, `backend`,
+`device`, and `role`, then returns `204`. `device` may be empty for CPU/LiteRT
+profiles but is required for GPU profile keys.
+
+`GET /g0litellama/v1/launch/recovery` inspects only the manager's fixed
+configured/default ports. A plan response may additionally include one
+`recovery` candidate for its server-validated `blockedPort`, including a manual
+custom port; this performs one bounded inspection and does not add the port to
+the fixed scan set. Candidates expose observable `port`, optional `pid`, full
+`command`, `killable`/`reason`, and, only when killable, an opaque
+`confirmationId` and `expiresAt`.
+
+`POST /g0litellama/v1/launch/recovery/{confirmationId}` accepts no body and no
+renderer-supplied port, PID, command, or process group. The identity is
+single-use. The service revalidates the exact listener owner before graceful
+termination, bounded escalation, and proof that both the original process and
+listener are gone. Exact executable paths come only from installed/current
+runners or a successfully consumed validated launch plan; an empty executable
+allowlist fails closed.
+Permission, stale confirmation, changed process, refusal, and residue failures
+use structured errors without returning raw OS diagnostics.
 
 ### `GET /g0litellama/v1/status`
 
@@ -198,7 +390,6 @@ Returns:
     "version": "...",
     "modelId": "qwen35-08b-gguf",
     "modelFile": "models/...",
-    "upstream": "http://127.0.0.1:9482",
     "mode": "release",
     "logSequence": 42,
     "detail": "..."
@@ -214,6 +405,21 @@ Returns:
   }
 }
 ```
+
+The top-level `state` is derived from the reported runtime state with an
+explicit ready allowlist:
+
+| Runtime `state` | Top-level `state` |
+| --- | --- |
+| `running`, `external` | `available` |
+| `starting` | `starting` |
+| `created`, `stopped`, `exited`, `unavailable`, anything unrecognized | `unavailable` |
+
+`starting` means the core is up but the runtime is not ready to serve
+inference yet; clients should wait rather than treat it as ready or failed.
+When no runtime status source is configured the top-level `state` stays
+`available`. `backends` and `capabilities` treat only `unavailable` as not
+available, so a `starting` runtime keeps reporting pending backend evidence.
 
 `runtime` is omitted when no runtime status source is configured.
 `persistence` is `"sqlite"` when the shared command bus has a durable event
@@ -256,12 +462,35 @@ the request deadline or a 15-second default deadline.
 
 ### `GET /g0litellama/v1/backend-readiness`
 
-Returns deterministic backend readiness records from current hardware inventory
-and optional `runtime-config/backends.json` probe evidence. State vocabulary:
-`available`, `likely`, `missing`, `unsupported`, `unknown`.
+Returns deterministic backend readiness records from current hardware inventory,
+optional probe evidence, and separate operator overrides. Every record exposes
+`detectedState`, `probeState`, `operatorOverride`, `effectiveState`, devices,
+evidence metadata/time, and a stable `runtime/backend` key. State vocabulary is
+`available`, `likely`, `missing`, `unsupported`, `unknown`, `degraded`, and
+`blocked`. The report `revision` is the compare-and-swap token for overrides.
 
 ```json
-{ "backends": [ { "runtime": "llamacpp", "backend": "cuda", "state": "likely", "reason": "driver supports CUDA 12; toolkit CUDA 13.", "sources": ["nvidia-smi:driver-cuda-12", "nvcc:toolkit-cuda-13"], "metadata": { "cudaDriverSupportedMajor": "12", "cudaToolkitMajor": "13" } } ], "doctorMessages": ["CUDA readiness unknown: check nvidia-smi and CUDA toolkit reporting."] }
+{
+  "revision": 4,
+  "backends": [{
+    "key": "llamacpp/cuda",
+    "runtime": "llamacpp",
+    "backend": "cuda",
+    "state": "degraded",
+    "detectedState": "likely",
+    "detectedDetail": "driver supports CUDA 12; toolkit CUDA 13.",
+    "probeState": "missing",
+    "probeDetail": "runtime probe failed",
+    "probeMetadata": { "command": "llama-server --version" },
+    "operatorOverride": "enabled",
+    "effectiveState": "degraded",
+    "devices": ["gpu-0 NVIDIA RTX"],
+    "lastEvidenceAt": "2026-07-23T10:00:00Z",
+    "reason": "Operator enabled this backend without working probe proof.",
+    "sources": ["nvidia-smi:driver-cuda-12", "runtime-config:llamacpp/cuda13"]
+  }],
+  "doctorMessages": ["Rerun the CUDA probe after driver recovery."]
+}
 ```
 
 `doctorMessages` is omitted when empty. A configured failing runtime probe can
@@ -269,6 +498,27 @@ downgrade an otherwise likely backend to `missing`. CUDA readiness uses stable
 backend key `cuda`; detected CUDA version details live in `metadata`.
 Windows Intel or OpenVINO signals add an `llamacpp` / `openvino` candidate
 record.
+
+### `PATCH /g0litellama/v1/backend-overrides`
+
+Accepts one known pair, `action` (`enable`, `disable`, or `clear`), and the
+current readiness `revision`. The update atomically changes only the operator
+override; stale revisions return `409`, unknown pairs/actions return `400`, and
+probe command/output/model/time evidence is preserved. The shared operation
+also attempts to commit a typed `backend:override` event. `stateRevision`
+identifies that observable change when it succeeds and is omitted when the
+config mutation committed but post-commit observation was unavailable. A
+committed config mutation is never reported as failed. Manual enable affects
+Launch visibility but never changes
+failed/missing evidence into proven green.
+
+```json
+{ "runtime": "llamacpp", "backend": "cuda", "action": "disable", "revision": 4 }
+```
+
+```json
+{ "runtime": "llamacpp", "backend": "cuda", "override": "disabled", "revision": 5, "stateRevision": 42 }
+```
 
 ### `POST /g0litellama/v1/backend-probes`
 
@@ -305,12 +555,119 @@ Returns:
 
 Cancel with `POST /g0litellama/v1/tasks/{id}/cancel`.
 
+### Benchmark lifecycle
+
+`POST /g0litellama/v1/benchmarks` starts the complete built-in 24-document,
+12-query synthetic retrieval dataset through one exact managed, running,
+healthy runner:
+
+```json
+{ "runnerId": "rank-one", "role": "reranking" }
+```
+
+`role` is `main`, `embedding`, or `reranking`. Main and embedding require the
+matching runner role. Reranking accepts either a dedicated reranking runner or
+a main runner through the chat rerank adapter. Embedding preserves the
+`title: none | text:` document and `task: search result | query:` query
+prefixes. Only one benchmark may run at a time; a duplicate start returns
+`409 benchmark_active`. Accepted work returns `202`:
+
+```json
+{ "actionId": "action-id", "taskId": "task-id", "revision": 12 }
+```
+
+The task reports bounded progress with `completed`, `total`, `percent`, and a
+short message. Partial rankings are never returned as final metrics. Cancel
+through `POST /g0litellama/v1/tasks/{id}/cancel`. Stopping, restarting, or
+closing the selected runner cancels its active benchmark. Upstream failures
+produce one terminal failed task.
+
+`GET /g0litellama/v1/benchmarks/{id}` returns the task and, only after a
+successful completion, the typed result:
+
+```json
+{
+  "task": { "id": "task-id", "kind": "benchmark", "status": "completed" },
+  "result": {
+    "taskId": "task-id",
+    "report": {
+      "runnerId": "rank-one",
+      "role": "reranking",
+      "durationMs": 1250,
+      "throughput": 230.4,
+      "throughputUnit": "docs/s",
+      "p50Ms": 42,
+      "p95Ms": 73,
+      "hitAt1": 0.917,
+      "recallAt3": 1,
+      "mrr": 0.958,
+      "ndcgAt10": 0.969,
+      "cases": [{ "query": "What is the capital of France?", "relevantDocument": 0, "rank": 1 }]
+    }
+  }
+}
+```
+
+Rerank throughput is documents per second; embedding throughput is texts per
+second. Durations are milliseconds. The result contains exactly 12 case rows.
+`GET /g0litellama/v1/benchmarks` returns the latest task/result for renderer
+reload or reconnect. Completed results live only in memory for the life of the
+Go service: a full service restart intentionally loses the result even if its
+persisted terminal task remains.
+
+
+### `GET/PATCH /g0litellama/v1/host-configuration`
+
+`GET` returns effective process paths, saved next-start defaults, precedence,
+active overrides, derived application paths, and restart evidence:
+
+```json
+{
+  "applicationHome": {
+    "current": "/Users/me/override-home",
+    "savedNextStart": "/Users/me/.g0liteLLaMa",
+    "source": "environment",
+    "overrideActive": true,
+    "restartRequired": true
+  },
+  "modelFolder": {
+    "current": "/Volumes/current-models",
+    "savedNextStart": "/Volumes/Model Store",
+    "source": "config",
+    "overrideActive": false,
+    "restartRequired": true
+  },
+  "database": { "path": "/Users/me/override-home/g0litellama.db", "source": "application home", "overrideActive": false },
+  "liteRTRuntimes": { "path": "/Users/me/override-home/litert-runtimes", "source": "application home", "overrideActive": false },
+  "llamaRuntimes": { "path": "/Volumes/runtimes", "source": "environment", "overrideActive": true },
+  "backendConfig": { "path": "/Users/me/override-home/runtime-config/backends.json", "source": "application home", "overrideActive": false },
+  "configPath": "/Users/me/.g0liteLLaMa/config.json"
+}
+```
+
+`PATCH` accepts only typed next-start path fields:
+
+```json
+{ "applicationHome": "/Users/me/New Home" }
+```
+
+```json
+{ "modelFolder": "/Volumes/Model Store" }
+```
+
+Both fields may be changed in one atomic config replacement. Values must be
+absolute, dedicated directories with an existing writable parent. Empty,
+relative, filesystem-root, missing-parent, file, or unwritable destinations
+return `400` with recovery guidance. Saving never creates the destination,
+moves data, or changes effective process paths. A flag/environment override
+continues to win until removed; the response still records the future default
+and restart requirement. The route cannot read/write generic files or accept a
+config blob.
 
 ### `GET /g0litellama/v1/models`
 
-When the command bus is configured, this route returns the state projection from
-`/g0litellama/v1/state/models`. The direct catalog fallback is compatibility
-startup behavior for no-command-bus processes.
+Returns the live Go-owned catalog when configured. A command-bus-only process
+falls back to `/g0litellama/v1/state/models`.
 
 Returns:
 
@@ -324,7 +681,9 @@ Returns:
       "targetPath": "models/llamacpp/main/Qwen3.5-0.8B-UD-Q8_K_XL.gguf",
       "runtime": "llamacpp",
       "role": "main",
+      "variant": "UD-Q8_K_XL",
       "required": true,
+      "source": "huggingface",
       "state": "missing",
       "sha256": "0123...",
       "bytesDownloaded": 0,
@@ -336,7 +695,8 @@ Returns:
 ```
 
 Known model states: `missing`, `present`, `downloading`, `error`.
-`sha256` is the pinned expected digest. Downloads stream-verify that digest
+`source` reports the source used for the current attempt (`huggingface` or
+`nextcloud`). `sha256` is the pinned expected digest. Downloads stream-verify that digest
 before atomically replacing the final file; missing or mismatched digests return
 a structured error with expected and actual checksums, never credentials.
 
@@ -365,17 +725,20 @@ Optional source selection:
 the share token is used only for in-memory Basic auth and is redacted from
 errors and persisted model state. Download failures remove the `.part` file and
 leave the catalog entry retryable. Both HTTP and TUI requests use the same
-`modelDownload` operation, cancellation, and terminal task state. HTTP waits
-for that operation so this route preserves its response shape; request
-disconnection cancels the owned download context.
+`modelDownload` operation, progress, cancellation, and terminal task state.
+Accepted HTTP work continues after renderer navigation, reload, or window hide;
+full application Quit cancels it. A duplicate active download returns `409`.
 
 Returns:
 
 ```json
-{ "model": { "id": "qwen35-08b-gguf", "state": "present" } }
+{ "actionId": "action-id", "taskId": "task-id", "revision": 12 }
 ```
 
-The `model` object uses the same catalog entry shape as `GET /models`.
+The route returns `202 Accepted`. Observe progress through
+`GET /g0litellama/v1/tasks/{id}` and SSE; cancel through
+`POST /g0litellama/v1/tasks/{id}/cancel`. Reload the catalog after terminal
+state for final size, source, integrity, and error evidence.
 
 ### `POST /g0litellama/v1/models/delete`
 
@@ -431,6 +794,9 @@ llama.cpp candidates:
       "key": "macos-arm64",
       "kind": "llamacpp",
       "backend": "metal",
+      "platform": "darwin/arm64",
+      "version": "latest",
+      "updateState": "check-on-update",
       "label": "macOS Apple Silicon",
       "targetFolder": "llama-runtimes/llama-macos-arm64",
       "sourceUrl": "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest",
@@ -448,6 +814,12 @@ install through `uv tool install --force` with `UV_TOOL_DIR` set to
 `litert-runtimes/<folder>/bin`. If `uv` is missing, candidates report
 `"missingPrerequisites": ["uv"]`.
 
+`platform` is the filtered Go OS/architecture pair. `version` is the pinned
+package version or `latest` for release-channel llama.cpp artifacts.
+`updateState` is `not-installed`, `current`, or `check-on-update`; installed
+latest-channel candidates expose Update because the release is resolved only
+when that operation starts.
+
 llama.cpp candidates resolve the latest compatible official release asset when
 the install task starts, verify GitHub's SHA-256 asset digest, extract through a
 temporary directory, then move the extracted tree under
@@ -462,7 +834,8 @@ POST /g0litellama/v1/runtime-installs/{key}/install
 ```
 
 Returns an action/task response. The task kind is `runtimeInstall`; cancel with
-`POST /g0litellama/v1/tasks/{id}/cancel`.
+`POST /g0litellama/v1/tasks/{id}/cancel`. A second install or delete for the
+same runtime state path returns `409` while the first operation is active.
 
 ```json
 { "actionId": "action-id", "taskId": "task-id", "revision": 12 }
@@ -539,7 +912,6 @@ range `1..65535`.
       "verbose": false,
       "state": "running",
       "pid": 24037,
-      "upstream": "http://127.0.0.1:9482",
       "command": ["llama-server", "..."],
       "capabilities": { "chat": "true" },
       "lastError": "...",
@@ -559,6 +931,14 @@ range `1..65535`.
   }
 }
 ```
+
+Public runner snapshots omit the internal `upstream` URL. Their `command`
+array is a diagnostic preview only: every HTTP(S) argument or flag value and
+every secret flag or environment value is replaced with `[REDACTED]`. The
+controller retains the original command server-side. Public status, runner,
+state, and event diagnostics also replace `lastError` or `detail` values that
+contain transport URLs or credentials with `[REDACTED]`; internal controller
+state retains the original text.
 
 `POST /g0litellama/v1/runners` request:
 
@@ -605,9 +985,11 @@ For external runners (`"launch": false`), `upstream` must be an absolute
 > **Trust boundary.** The caller-supplied `executable`, `command`, and
 > `commandLine` fields on `POST /g0litellama/v1/runners` (and the subsequent
 > `.../start` and `.../restart` actions) are passed through to the operating
-> system and executed as-is. There is no allow-list or authentication on the
-> runner control surface: any client that can reach the g0liteLLaMa port can
-> launch arbitrary local commands with the privileges of the server process.
+> system and executed as-is. There is no allow-list. TUI/headless compatibility
+> mode has no authentication; desktop-service requires its process-local
+> session. Any authorized desktop client, or any client that can reach a legacy
+> mode port, can launch arbitrary local commands with the privileges of the
+> server process.
 > g0liteLLaMa is a localhost-only operator API. Do not expose it to your LAN,
 > a reverse proxy, a VPN, or the public internet. Default startup enforces a
 > loopback bind (`127.0.0.1`, `localhost`, or `[::1]`) plus CORS. Non-loopback
@@ -663,6 +1045,60 @@ executable/model remains inspectable as `unavailable`; `lastError` and
 `degraded`, or `failed`; `lastHealthCheck` and `healthFailures` report the
 bounded `/v1/models` probe evidence. `restartPolicy` and `restartAttempts`
 report managed-runner recovery evidence.
+
+Public status, runner, state, and event responses never serialize the computed
+upstream URL. The server retains it internally for proxy resolution; request
+contracts may still accept an external upstream where documented. Host and
+port remain visible runner configuration evidence. Public `lastError` and
+`detail` diagnostics that contain transport URLs or credentials are replaced
+with `[REDACTED]`; internal diagnostics remain unchanged.
+
+### Concrete Runner Inference
+
+```text
+POST /g0litellama/v1/runners/{id}/chat/completions
+POST /g0litellama/v1/runners/{id}/embeddings
+POST /g0litellama/v1/runners/{id}/rerank
+```
+
+These typed routes send an OpenAI-compatible JSON request to one exact runner.
+They do not read or change `runners.routes`, and renderer input cannot override
+the upstream URL, executable, host, port, query string, or fixed upstream path.
+The server removes `Authorization`, `Proxy-Authorization`, and `Cookie` before
+dialing the runner. There is no generic concrete-runner proxy route.
+
+Only registered, launch-managed (`launch: true`), `running`, `healthy` runners
+with a valid upstream are eligible. Chat requires role `main`; embeddings
+requires `embedding`; rerank accepts `reranking` or `main`. A main runner uses
+the existing chat-based rerank adapter, including its retrieval/ranking
+semantics. Resolution errors are structured JSON:
+
+| Condition | Status | Code |
+| --- | --- | --- |
+| Missing ID | `404` | `runner_not_found` |
+| External runner | `409` | `runner_external` |
+| Incompatible role | `409` | `runner_incompatible` |
+| Stopped runner | `503` | `runner_stopped` |
+| Unhealthy or invalid upstream | `503` | `runner_unready` |
+
+Requests are one JSON object, must include the `application/json` media type
+(optional media parameters are accepted), and are capped at 1 MiB. Missing or
+different media types return `415`. Redirects are rejected. Non-stream
+responses are capped at 1 MiB and must be a JSON object or array. Targeted
+proxy requests wait at most 30 seconds for response headers without imposing a
+deadline on a streaming body; the main-runner rerank adapter has a 30-second
+request deadline. Upstream transport, redirect, non-success status,
+malformed-response, and oversized-response failures return structured `502`
+with code `runner_upstream_error` without exposing the target or upstream
+response body. This mapping applies before a streaming response is exposed.
+Global `/v1/*` proxy requests retain their prior transport. The global
+main-model rerank adapter shares this bounded client, its 30-second deadline,
+and its 1 MiB response cap, but keeps OpenAI-shaped error bodies.
+
+Only chat honors `"stream": true`. It preserves the upstream
+OpenAI-compatible SSE chunks and backpressure, and request cancellation closes
+the upstream request. Embeddings and rerank remain bounded non-stream JSON even
+if their input contains a `stream` field.
 
 ### `POST /g0litellama/v1/multimodal`
 
@@ -751,6 +1187,12 @@ Returns:
 
 `taskId` is present when an action creates or updates task-backed work.
 
+Chat rename, close, and update actions require the session's
+`expectedRevision`. A stale value returns structured `409` with code
+`revision_conflict`; it does not append an event or mutate state. For a narrow
+`chat:update-session`, `assistantIndex` is validated against the effective
+canonical message list, including when `messages` is omitted from the payload.
+
 `/actions` accepts only the documented public types below. It requires an
 object payload with the documented shape, rejects unknown payload fields and
 invalid IDs, enums, or numeric bounds, and returns structured `400`
@@ -777,11 +1219,11 @@ envelope discriminator rather than a formal payload-local discriminator.
 
 | Type | Payload |
 | --- | --- |
-| `chat:new-session` | `{ "label": "optional" }` |
+| `chat:new-session` | `{ "label": "optional", "thinking": false }` |
 | `chat:select-session` | `{ "id": "session-id" }` |
-| `chat:rename-session` | `{ "id": "session-id", "label": "New label" }` |
-| `chat:close-session` | `{ "id": "session-id" }` |
-| `chat:update-session` | `{ "id": "session-id", "runnerId": "LM-M-1", "messages": [ { "role": "user", "content": "Hello" } ], "draft": "...", "thinkingText": "...", "showThinking": true, "scrollOffset": 0, "scrollPinned": true, "busy": false, "status": "idle", "assistantIndex": -1 }` |
+| `chat:rename-session` | `{ "id": "session-id", "expectedRevision": 7, "label": "New label" }` |
+| `chat:close-session` | `{ "id": "session-id", "expectedRevision": 7 }` |
+| `chat:update-session` | `{ "id": "session-id", "expectedRevision": 7, "runnerId": "LM-M-1", "messages": [ { "role": "user", "content": "Hello", "status": "final" } ], "systemPrompt": "...", "targetRole": "main", "temperature": 0.7, "topP": 0.95, "maxTokens": 512, "stream": true, "thinking": false, "draft": "...", "thinkingText": "...", "showThinking": true, "scrollOffset": 0, "scrollPinned": true, "busy": false, "status": "idle", "assistantIndex": -1 }`; fields other than `id` and `expectedRevision` may be omitted and then remain unchanged. |
 | `ui:select-tab` | `{ "tab_id": "install" }`; root workspace IDs are `install`, `setup`, `wizard`, `dashboard`, `chat`, and `runners`. |
 | `wizard:state` | `{ "profile": { "runtime": "llamacpp", "backend": "openvino", "device": "GPU.0", "role": "main", "modelId": "model-id", "variant": "llama-openvino", "offloadMode": "fit-to-memory", "optionOverrides": {}, "customArgs": [], "removedDefaults": [] }, "resetProfile": false }`; `resetProfile: true` deletes only the selected runtime/backend/device profile while retaining the supplied defaults as the last active wizard state. Legacy top-level runtime/backend/role fields remain accepted. |
 | `settings:update` | `{ "chatDefaults": { "targetRole": "main", "stream": true, "thinking": false }, "wizardDefaults": { "runtime": "litert", "backend": "cpu", "device": "", "role": "main", "modelId": "...", "variant": "...", "offloadMode": "fit-to-memory", "optionOverrides": {}, "customArgs": [], "removedDefaults": [] }, "wizardProfiles": [], "ui": { "activeTab": "chat" } }`; all top-level sections and fields are optional. Invalid role/runtime/backend values return structured `bad_request`. |
@@ -791,12 +1233,13 @@ envelope discriminator rather than a formal payload-local discriminator.
 | `proxy:response-error` | `{ "correlationId": "...", "error": "..." }` |
 | `runner:start` | `{ "runnerId": "LM-M-1" }`; creates a `runnerStart` task, schedules runner start, then records task completion, failure, or cancellation. |
 | `task:create` | `{ "taskId": "optional-task-id", "parentId": "optional-parent-id", "kind": "runnerStart", "status": "running", "statePath": "runners.LM-M-1.start", "summary": "...", "message": "..." }`; runtime installer routes also create `runtimeInstall` and `runtimeDelete` tasks; backend probe routes create `backendProbe` tasks; HTTP and TUI model downloads create `modelDownload` tasks. |
-| `task:progress` | `{ "taskId": "task-id", "progress": { "percent": 50, "message": "..." }, "message": "..." }` |
+| `task:progress` | `{ "taskId": "task-id", "progress": { "percent": 50, "completed": 6, "total": 12, "message": "..." }, "message": "..." }` |
 | `task:complete` | `{ "taskId": "task-id", "summary": "...", "message": "..." }` |
 | `task:fail` | `{ "taskId": "task-id", "error": "...", "message": "..." }` |
 | `task:cancel` | `{ "taskId": "task-id", "message": "..." }` |
 | `runners:registry-set` | `{ "registry": { "version": 1, "runners": [], "routes": {} } }`; normally system-emitted when runner-controller persistence records durable intent and selected routes. Runner ports must be `1` through `65535`. It can appear in persisted events or SSE; current `/actions` validation also accepts this type. |
 | `projection:refresh` | Internal-only. Public `/actions` dispatch rejects it. Payload: `{ "runners": { "runners": [], "routes": {} }, "models": { "models": [] }, "runtime": { "state": "running" } }` |
+| `backend:override` | Internal-only. Public `/actions` dispatch rejects it. Payload: `{ "runtime": "llamacpp", "backend": "cuda", "override": "disabled", "configRevision": 5 }`; emitted only after the shared override service commits the config write. |
 
 `proxy:*` actions are normally emitted by the observing proxy, not manually.
 
@@ -818,8 +1261,7 @@ Returns the current app state projection:
         "modelId": "qwen35-08b-gguf",
         "launch": true,
         "verbose": false,
-        "state": "running",
-        "upstream": "http://127.0.0.1:9482"
+        "state": "running"
       }
     ],
     "routes": { "main": "main-llama" }
@@ -838,7 +1280,6 @@ Returns the current app state projection:
         "host": "127.0.0.1",
         "port": 9482,
         "launch": true,
-        "upstream": "http://127.0.0.1:9482",
         "command": ["llama-server", "--model", "..."],
         "verbose": false
       }
@@ -861,29 +1302,39 @@ Returns the current app state projection:
   },
   "runtime": {
     "state": "running",
-    "modelId": "qwen35-08b-gguf",
-    "upstream": "http://127.0.0.1:9482"
+    "modelId": "qwen35-08b-gguf"
   },
   "chat": {
+    "version": 1,
     "sessions": {
-"session-id": {
-"id": "session-id",
-"label": "Chat 1",
-"source": "tui",
-"messages": [
-{ "role": "user", "content": "Hello" }
-],
+      "session-id": {
+        "id": "session-id",
+        "revision": 7,
+        "label": "Chat 1",
+        "source": "tui",
+        "runnerId": "LM-M-1",
+        "messages": [
+          { "role": "user", "content": "Hello", "status": "final" },
+          { "role": "assistant", "content": "Hi", "status": "final" }
+        ],
         "draft": "next prompt",
+        "systemPrompt": "Be concise.",
+        "targetRole": "main",
+        "temperature": 0.7,
+        "topP": 0.95,
+        "maxTokens": 512,
+        "stream": true,
+        "thinking": true,
         "thinkingText": "reasoning tokens",
         "showThinking": true,
         "scrollOffset": 0,
-"scrollPinned": true,
-"busy": false,
-"status": "idle",
-"assistantIndex": -1,
-"createdAt": "2026-06-25T12:00:00Z",
-"updatedAt": "2026-06-25T12:00:00Z"
-}
+        "scrollPinned": true,
+        "busy": false,
+        "status": "idle",
+        "assistantIndex": -1,
+        "createdAt": "2026-06-25T12:00:00Z",
+        "updatedAt": "2026-06-25T12:00:00Z"
+      }
     },
     "activeSessionId": "session-id"
   },
@@ -904,15 +1355,27 @@ Returns the current app state projection:
 
 The server emits internal `projection:refresh` actions through the command bus
 before state reads when runner, model, or runtime projections have changed.
-API-observed chat sessions remain separate from local TUI chat sessions.
+TUI and native HTTP clients read and write this same canonical chat projection;
+`source` is migration provenance only and never a visibility boundary.
+
+Persisted legacy TUI-only and API-observed sessions migrate idempotently to
+chat schema version `1`. Session IDs, labels, messages, drafts, provenance,
+settings, and runner selections are retained. Startup preserves canonical chat,
+settings, and durable runner intent while clearing transient live projections
+and task state. An unfinished assistant message is retained with status
+`interrupted`, the session is no longer busy, and that non-final assistant is
+excluded from later model context. Message statuses are `final`, `partial`,
+`interrupted`, or `error`.
 
 `runnerRegistry` is the versioned durable runner intent included only in the
 full state. Persisted registries currently use version `1`; version `0` means
-no restored registry. Each definition contains `id`, `runtime`, `role`, `backend`,
-`executable`, `modelPath`, `modelId`, `host`, `port`, `launch`, `upstream`,
-`command`, and `verbose`; it deliberately omits live process and observation
-fields such as PID, lifecycle state, version, capabilities, errors, and log
-sequence.
+no restored registry. Each internal definition contains `id`, `runtime`,
+`role`, `backend`, `executable`, `modelPath`, `modelId`, `host`, `port`,
+`launch`, `upstream`, `command`, and `verbose`; it deliberately omits live
+process and observation fields such as PID, lifecycle state, version,
+capabilities, errors, and log sequence. Public state responses redact the
+internal `upstream` value and expose only the sanitized command preview
+described above.
 
 `runnerRegistry.routes` records explicit durable role selections. By contrast,
 `runners.routes` records currently active proxy routes and includes only
@@ -942,8 +1405,7 @@ GET /g0litellama/v1/state/chat/sessions/{id}
       "backend": "cpu",
       "launch": true,
       "verbose": false,
-      "state": "running",
-      "upstream": "http://127.0.0.1:9482"
+      "state": "running"
     }
   ],
   "routes": { "main": "main-llama" }
@@ -992,6 +1454,7 @@ Chat session routes:
 GET /g0litellama/v1/chat/sessions
 POST /g0litellama/v1/chat/sessions
 GET /g0litellama/v1/chat/sessions/{id}
+POST /g0litellama/v1/chat/sessions/{id}/select
 PATCH /g0litellama/v1/chat/sessions/{id}
 DELETE /g0litellama/v1/chat/sessions/{id}
 ```
@@ -999,14 +1462,58 @@ DELETE /g0litellama/v1/chat/sessions/{id}
 `POST /chat/sessions` request:
 
 ```json
-{ "label": "optional" }
+{ "label": "optional", "thinking": false }
 ```
+
+Create returns `201`; create, select, and patch return action metadata plus the
+resulting canonical `session` object.
+
+`POST /chat/sessions/{id}/select` has no request body.
 
 `PATCH /chat/sessions/{id}` request:
 
 ```json
-{ "label": "New label" }
+{
+  "expectedRevision": 7,
+  "label": "New label",
+  "runnerId": "LM-M-1",
+  "messages": [
+    { "role": "user", "content": "Hello", "status": "final" }
+  ],
+  "draft": "",
+  "systemPrompt": "Be concise.",
+  "targetRole": "main",
+  "temperature": null,
+  "topP": 0.95,
+  "maxTokens": 512,
+  "stream": true,
+  "thinking": false,
+  "thinkingText": "",
+  "showThinking": false,
+  "scrollOffset": 0,
+  "scrollPinned": true,
+  "busy": false,
+  "status": "idle",
+  "assistantIndex": -1
+}
 ```
+
+`expectedRevision` is the session's `revision`, not the top-level app
+`revision`, and is required for patch and delete. Patch is presence-aware:
+omitted fields remain unchanged; empty strings, `false`, empty arrays, and
+explicit `null` for `temperature`, `topP`, or `maxTokens` clear those values.
+A matching mutation increments the session revision atomically. A stale value
+does not mutate or persist state and returns structured `409` with code
+`revision_conflict`.
+
+`DELETE /chat/sessions/{id}` request:
+
+```json
+{ "expectedRevision": 7 }
+```
+
+Delete returns action metadata plus the resulting canonical `chat` state.
+Missing sessions return structured `404`.
 
 Task cancel route:
 
@@ -1051,7 +1558,7 @@ Task shape:
   "kind": "runnerStart",
   "status": "running",
   "statePath": "runners.LM-M-1.start",
-  "progress": { "percent": 50, "message": "halfway" },
+  "progress": { "percent": 50, "completed": 6, "total": 12, "message": "completed 6 of 12 queries" },
   "summary": "...",
   "error": "...",
   "events": [
@@ -1064,10 +1571,15 @@ Task shape:
 
 Task records model parent/child work with `parentId`. Current task kinds
 implemented end-to-end or projected by the TUI: `runnerStart`,
-`runtimeInstall`, `runtimeDelete`, `modelDownload`, and `backendProbe`.
+`runtimeInstall`, `runtimeDelete`, `modelDownload`, `backendProbe`, and
+`benchmark`.
 
 Known task statuses: `pending`, `running`, `completed`, `failed`, `cancelled`.
 `completed`, `failed`, and `cancelled` are terminal.
+
+Public task `summary`, `error`, `progress.message`, and event `message`
+diagnostics that contain transport URLs or credentials are replaced with
+`[REDACTED]`. The command bus retains the original task diagnostics internally.
 
 ### `GET /g0litellama/v1/settings`
 
@@ -1115,7 +1627,9 @@ Returns versioned persisted app settings:
 Event history can include system-generated `runners:registry-set` actions with
 source `system` and payload `{ "registry": <runnerRegistry> }`. This is
 durable registry persistence; current `/actions` validation also accepts the
-same type.
+same type. Before event payloads cross the public HTTP/SSE boundary, the server
+removes upstream, command-line, and secret fields and sanitizes command arrays;
+persisted event rows remain unchanged.
 
 Query parameters:
 
@@ -1165,6 +1679,9 @@ the stream is revision-backed: clients should reconnect with the last received
 reconstructed from stored event rows, so `action.id`, `action.type`,
 `action.source`, `action.payload`, `action.time`, and `revision` are reliable;
 fields not stored in the event row may be empty.
+
+Both replayed and live SSE actions use the same public event-payload redaction
+as `GET /g0litellama/v1/events`.
 
 In best-effort mode, if the live stream detects a revision jump while connected,
 it sends a detectable gap event and closes:
@@ -1441,6 +1958,7 @@ Known structured error codes:
 
 ```text
 bad_request
+unauthorized
 not_found
 conflict
 internal_error
@@ -1456,14 +1974,19 @@ Proxy route errors:
 
 ## CORS
 
-Default allowed origins:
+Default TUI/headless development origins:
 
 ```text
 http://127.0.0.1:5173
 http://localhost:5173
 ```
 
-When an allowed `Origin` is present, the server returns:
+Every request with a non-empty disallowed `Origin` returns `403` before body
+reading, route dispatch, task creation, WebSocket upgrade, or upstream proxying.
+This includes CORS-simple requests, not only preflight. Requests without an
+`Origin` remain valid local non-browser calls.
+
+When an allowed `Origin` is present in TUI/headless mode, the server returns:
 
 ```text
 Access-Control-Allow-Origin: <origin>
@@ -1473,8 +1996,20 @@ Access-Control-Allow-Methods: GET,POST,PATCH,DELETE,OPTIONS
 ```
 
 Allowed origins are normalized without trailing slashes. Requests without an
-`Origin` header do not receive CORS allow headers. Preflight `OPTIONS` requests
-from disallowed origins return `403` and do not include CORS allow headers.
+`Origin` header do not receive CORS allow headers.
+
+Desktop-service allows its exact same-origin base URL plus, only when explicitly
+configured, one exact `-desktop-dev-origin`. It does not inherit the default
+Vite origins. Credentialed desktop responses additionally return:
+
+```text
+Access-Control-Allow-Credentials: true
+Access-Control-Allow-Headers: authorization,content-type
+```
+
+Use the same host literal for Vite and service (`127.0.0.1` or `localhost`) so
+the strict cookie remains same-site. Wildcards and arbitrary localhost ports
+are not accepted implicitly.
 
 ## Persistence
 

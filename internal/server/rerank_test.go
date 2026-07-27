@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"g0litellama/internal/control"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/supervisor"
 )
@@ -23,6 +25,10 @@ func TestMainModelRerankAdaptsChatCompletion(t *testing.T) {
 		Temperature         float64 `json:"temperature"`
 		MaxCompletionTokens int     `json:"max_completion_tokens"`
 		Stream              bool    `json:"stream"`
+		Thinking            *bool   `json:"thinking"`
+		ChatTemplateKwargs  struct {
+			EnableThinking *bool `json:"enable_thinking"`
+		} `json:"chat_template_kwargs"`
 	}
 	main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
@@ -45,6 +51,9 @@ func TestMainModelRerankAdaptsChatCompletion(t *testing.T) {
 	}
 	if chatBody.Model != "gemma-main" || chatBody.Temperature != 0 || chatBody.MaxCompletionTokens < 16384 || chatBody.Stream {
 		t.Fatalf("chat request = %#v", chatBody)
+	}
+	if chatBody.Thinking == nil || *chatBody.Thinking || chatBody.ChatTemplateKwargs.EnableThinking == nil || *chatBody.ChatTemplateKwargs.EnableThinking {
+		t.Fatalf("chat rerank did not explicitly disable thinking: %#v", chatBody)
 	}
 	if len(chatBody.Messages) != 2 || !strings.Contains(chatBody.Messages[1].Content, `"query":"panda"`) {
 		t.Fatalf("prompt = %#v", chatBody.Messages)
@@ -118,6 +127,136 @@ func TestMainModelRerankCompletesPartialRanking(t *testing.T) {
 	}
 	if len(response.Results) != 3 || response.Results[0].Index != 2 || response.Results[1].Index != 0 || response.Results[2].Index != 1 {
 		t.Fatalf("completed ranking = %#v, want 2,0,1", response.Results)
+	}
+}
+
+func TestMainModelRerankBoundsUpstreamResponse(t *testing.T) {
+	t.Parallel()
+	main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"[0]"}}],"padding":"`)
+		_, _ = io.WriteString(w, strings.Repeat("x", maxRerankUpstreamResponseBytes+1))
+		_, _ = io.WriteString(w, `"}`)
+	}))
+	t.Cleanup(main.Close)
+	handler := rerankTestHandler(t, main.URL, "")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/rerank", strings.NewReader(`{"query":"q","documents":["d"]}`)))
+	if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), "response too large") {
+		t.Fatalf("global rerank response bound = %d: %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// countingBodyReader reports how many bytes the server actually pulled from the
+// request body, so an oversized post can be shown to be rejected without being
+// buffered in full.
+type countingBodyReader struct {
+	remaining int
+	read      int
+}
+
+func (c *countingBodyReader) Read(p []byte) (int, error) {
+	if c.remaining <= 0 {
+		return 0, io.EOF
+	}
+	n := len(p)
+	if n > c.remaining {
+		n = c.remaining
+	}
+	for i := range n {
+		p[i] = 'x'
+	}
+	c.remaining -= n
+	c.read += n
+	return n, nil
+}
+
+func TestMainModelRerankRejectsOversizedRequestBody(t *testing.T) {
+	t.Parallel()
+
+	main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("upstream must not be called for an oversized rerank body")
+	}))
+	t.Cleanup(main.Close)
+
+	const oversize = 4 * maxNativeRequestBytes
+	body := &countingBodyReader{remaining: oversize}
+	handler := rerankTestHandler(t, main.URL, "")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/rerank", body))
+
+	if body.read > maxNativeRequestBytes+4096 {
+		t.Fatalf("server buffered %d bytes of a %d byte body, want at most %d", body.read, oversize, maxNativeRequestBytes+4096)
+	}
+	if recorder.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized rerank status = %d, want 413: %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestMainModelRerankUsesTimeoutBoundedUpstreamClient(t *testing.T) {
+	t.Parallel()
+
+	if runnerInferenceHTTPClient.Timeout <= 0 {
+		t.Fatalf("runner inference client timeout = %v, want a positive timeout", runnerInferenceHTTPClient.Timeout)
+	}
+
+	// http.DefaultClient follows redirects; the bounded runner inference client
+	// does not. A redirecting upstream therefore proves which client the
+	// main-model rerank path used.
+	redirected := false
+	main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/followed" {
+			redirected = true
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"[0]"}}]}`)
+			return
+		}
+		http.Redirect(w, r, "/followed", http.StatusFound)
+	}))
+	t.Cleanup(main.Close)
+
+	handler := rerankTestHandler(t, main.URL, "")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/rerank", strings.NewReader(`{"query":"q","documents":["d"]}`)))
+
+	if redirected {
+		t.Fatal("main-model rerank followed an upstream redirect, so it did not use the bounded runner inference client")
+	}
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("redirecting upstream status = %d, want 502: %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestMainModelRerankUpstreamTimesOut(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	hanging := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	// Cleanups run last-registered-first: release the handler before closing
+	// the server, which waits for in-flight requests.
+	t.Cleanup(hanging.Close)
+	t.Cleanup(func() { close(release) })
+
+	runner := control.RunnerSnapshot{ID: "main-one", Role: "main", ModelID: "gemma-main", Upstream: hanging.URL}
+	request := rerankRequest{Query: "q", Documents: []string{"a"}}
+	client := &http.Client{Timeout: 50 * time.Millisecond}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := runChatRerankWithLimits(httptest.NewRequest(http.MethodPost, "/v1/rerank", nil), runner, request, client, maxRerankUpstreamResponseBytes)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "main model rerank request") {
+			t.Fatalf("timed out rerank error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("main-model rerank upstream call did not time out")
 	}
 }
 

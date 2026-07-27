@@ -1,0 +1,25 @@
+import { defineConfig } from '@playwright/test';
+
+export default defineConfig({
+  testDir: './e2e',
+  fullyParallel: false,
+  forbidOnly: true,
+  retries: 0,
+  workers: 1,
+  reporter: 'line',
+  outputDir: '/tmp/g0litellama-spec-072/playwright-results',
+  use: {
+    baseURL: 'http://127.0.0.1:4173',
+    browserName: 'chromium',
+    colorScheme: 'dark',
+    viewport: { width: 1440, height: 960 },
+    trace: 'retain-on-failure',
+  },
+  webServer: {
+    command:
+      'VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:4174 bun run web:dev -- --port 4173',
+    url: 'http://127.0.0.1:4173',
+    reuseExistingServer: false,
+    timeout: 120_000,
+  },
+});

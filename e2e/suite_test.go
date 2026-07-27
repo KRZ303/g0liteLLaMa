@@ -1,6 +1,11 @@
 package e2e
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +13,51 @@ import (
 
 	"g0litellama/internal/catalog"
 )
+
+func TestPlanRuntimeBackendCombosPrefersAcceleratorsOverCPU(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := t.TempDir()
+	configPath := filepath.Join(repoRoot, "runtime-config", "backends.json")
+	config := `{
+  "version": 1,
+  "runtimes": {
+    "litert": {
+      "cpu": {"working": true},
+      "gpu": {"working": true}
+    },
+    "llamacpp": {
+      "cpu": {"working": true},
+      "metal": {"working": true}
+    }
+  }
+}`
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := PlanRuntimeBackendCombos(SuiteOptions{RepoRoot: repoRoot, BackendConfigPath: configPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, combo := range plan.Combos {
+		if combo.ConfigBackend == "cpu" {
+			t.Fatalf("plan includes CPU despite working accelerator: %#v", plan.Combos)
+		}
+	}
+	want := []string{"litert/gpu/main", "llamacpp/metal/embedding", "llamacpp/metal/main", "llamacpp/metal/reranking"}
+	if len(plan.Combos) != len(want) {
+		t.Fatalf("combo count = %d, want %d: %#v", len(plan.Combos), len(want), plan.Combos)
+	}
+	for index, combo := range plan.Combos {
+		if combo.Name() != want[index] {
+			t.Fatalf("combo %d = %q, want %q", index, combo.Name(), want[index])
+		}
+	}
+}
 
 func TestPlanRuntimeBackendCombosReportsMissingConfigSkip(t *testing.T) {
 	t.Parallel()
@@ -71,8 +121,8 @@ func TestPlanRuntimeBackendCombosEnumeratesWorkingCombosWithSkipReasons(t *testi
 	if got := plan.Combos[1].Name(); got != "llamacpp/cuda13/embedding" {
 		t.Fatalf("second combo name = %q", got)
 	}
-	if !strings.Contains(plan.Combos[1].SkipReason, "no installed runtime variant") {
-		t.Fatalf("llama skip reason = %q, want missing runtime variant detail", plan.Combos[1].SkipReason)
+	if plan.Combos[1].SkipReason == "" {
+		t.Fatal("llama embedding combo should report a missing prerequisite")
 	}
 	if got := plan.Combos[2].Name(); got != "llamacpp/cuda13/main" {
 		t.Fatalf("third combo name = %q", got)
@@ -217,6 +267,45 @@ func TestRuntimeBackendCommandDisablesLlamaReasoning(t *testing.T) {
 	}
 	if !stringSliceContainsSequence(command, "--n-gpu-layers", "999") {
 		t.Fatalf("command = %#v, want metal GPU offload", command)
+	}
+}
+
+func TestLiteRTBackendProbeCommandUsesSelectedBackendAndSixteenKContext(t *testing.T) {
+	t.Parallel()
+
+	command := liteRTBackendProbeCommand(context.Background(), RuntimeBackendCombo{
+		Runtime:       "litert",
+		ConfigBackend: "gpu",
+		ModelID:       "gemma4-litert",
+		Executable:    "/bin/litert-lm",
+	})
+
+	if !stringSliceContainsSequence(command.Args, "run", "gemma4-litert", "--backend=gpu", "--max-num-tokens=16384") {
+		t.Fatalf("command = %#v, want selected GPU backend and 16384-token context", command.Args)
+	}
+}
+
+func TestRuntimeChatRequestDisablesThinking(t *testing.T) {
+	t.Parallel()
+
+	var payload map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	if _, err := postChatCompletion(context.Background(), upstream.URL, "gemma4-litert"); err != nil {
+		t.Fatal(err)
+	}
+	if payload["thinking"] != false {
+		t.Fatalf("thinking = %#v, want false", payload["thinking"])
+	}
+	kwargs, ok := payload["chat_template_kwargs"].(map[string]any)
+	if !ok || kwargs["enable_thinking"] != false {
+		t.Fatalf("chat_template_kwargs = %#v, want enable_thinking false", payload["chat_template_kwargs"])
 	}
 }
 

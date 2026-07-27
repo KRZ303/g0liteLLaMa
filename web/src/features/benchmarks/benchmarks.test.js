@@ -1,0 +1,61 @@
+import { describe, expect, test } from 'bun:test';
+
+import {
+  eligibleBenchmarkRunners,
+  filterAndSortCases,
+  formatMilliseconds,
+  readBenchmark,
+  startBenchmark,
+} from './benchmarks';
+
+const runner = (id, role, fields = {}) => ({
+  id, role, runtime: 'llamacpp', backend: 'cpu', state: 'running', health: 'healthy', launch: true, ...fields,
+});
+
+describe('benchmark workspace contracts', () => {
+  test('targets only ready managed compatible runners', () => {
+    const runners = [
+      runner('main', 'main'), runner('embed', 'embedding'), runner('rank', 'reranking'),
+      runner('stopped', 'main', { state: 'stopped' }), runner('external', 'main', { launch: false }),
+      runner('unhealthy', 'main', { health: 'failed' }),
+    ];
+    expect(eligibleBenchmarkRunners(runners, 'main').map(({ id }) => id)).toEqual(['main']);
+    expect(eligibleBenchmarkRunners(runners, 'embedding').map(({ id }) => id)).toEqual(['embed']);
+    expect(eligibleBenchmarkRunners(runners, 'reranking').map(({ id }) => id)).toEqual(['main', 'rank']);
+  });
+
+  test('uses typed start/read routes and explicit duration units', async () => {
+    const calls = [];
+    const cases = Array.from({ length: 12 }, (_, index) => ({ query: `query ${index}`, relevantDocument: index, rank: 12 - index }));
+    const api = { async request(path, init = {}) {
+      calls.push({ path, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : undefined });
+      if (init.method === 'POST') return { actionId: 'a', taskId: 't', revision: 2 };
+      return { task: { id: 't', kind: 'benchmark', status: 'completed', progress: { completed: 12, total: 12, percent: 100 } }, result: {
+        taskId: 't', report: { runnerId: 'rank', role: 'reranking', durationMs: 1250, throughput: 230.5,
+          throughputUnit: 'docs/s', p50Ms: 10, p95Ms: 20, hitAt1: 1, recallAt3: 1, mrr: 1, ndcgAt10: 1, cases },
+      } };
+    } };
+    expect(await startBenchmark(api, 'rank', 'reranking')).toMatchObject({ taskId: 't' });
+    const read = await readBenchmark(api, 't/slash');
+    expect(read.result.report).toMatchObject({ durationMs: 1250, p50Ms: 10, throughputUnit: 'docs/s' });
+    expect(read.task.progress).toMatchObject({ completed: 12, total: 12 });
+    expect(calls).toEqual([
+      { path: '/g0litellama/v1/benchmarks', method: 'POST', body: { runnerId: 'rank', role: 'reranking' } },
+      { path: '/g0litellama/v1/benchmarks/t%2Fslash', method: 'GET', body: undefined },
+    ]);
+    expect(formatMilliseconds(1250)).toBe('1.25 s');
+  });
+
+  test('rejects partial final metrics and sorts/filter rows independently of color', async () => {
+    const api = { async request() { return { result: { taskId: 't', report: { role: 'main', cases: [{ query: 'partial', rank: 1 }] } } }; } };
+    expect((await readBenchmark(api)).result).toBeUndefined();
+    const rows = [
+      { query: 'Zulu question', relevantDocument: 2, rank: 1 },
+      { query: 'Alpha question', relevantDocument: 1, rank: 3 },
+      { query: 'Lost result', relevantDocument: 0, rank: 0 },
+    ];
+    expect(filterAndSortCases(rows, '', 'rank', 'ascending').map(({ rank }) => rank)).toEqual([1, 3, 0]);
+    expect(filterAndSortCases(rows, 'miss', 'rank', 'ascending').map(({ rank }) => rank)).toEqual([0]);
+    expect(filterAndSortCases(rows, 'alpha', 'query', 'descending').map(({ query }) => query)).toEqual(['Alpha question']);
+  });
+});

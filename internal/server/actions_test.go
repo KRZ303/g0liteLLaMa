@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -186,7 +187,8 @@ func TestActionDispatchRejectsInvalidPublicActionsBeforeMutation(t *testing.T) {
 		{name: "missing runner id", body: `{"type":"runner:start","payload":{}}`, code: ErrCodeBadRequest},
 		{name: "missing task id", body: `{"type":"task:cancel","payload":{}}`, code: ErrCodeBadRequest},
 		{name: "task progress bound", body: `{"type":"task:progress","payload":{"taskId":"task-1","progress":{"percent":101}}}`, code: ErrCodeBadRequest},
-		{name: "chat update index", body: `{"type":"chat:update-session","payload":{"id":"session-1","messages":[],"assistantIndex":0}}`, code: ErrCodeBadRequest},
+		{name: "task progress completed bound", body: `{"type":"task:progress","payload":{"taskId":"task-1","progress":{"percent":50,"completed":7,"total":6}}}`, code: ErrCodeBadRequest},
+		{name: "chat update index", body: `{"type":"chat:update-session","payload":{"id":"session-1","expectedRevision":1,"messages":[],"assistantIndex":0}}`, code: ErrCodeBadRequest},
 		{name: "invalid registry restart policy", body: `{"type":"runners:registry-set","payload":{"registry":{"version":1,"runners":[{"id":"runner-1","runtime":"litert","role":"main","backend":"cpu","restartPolicy":"always"}]}}}`, code: ErrCodeBadRequest},
 		{name: "registry port zero", body: `{"type":"runners:registry-set","payload":{"registry":{"version":1,"runners":[{"id":"runner-1","runtime":"litert","role":"main","backend":"cpu","port":0}]}}}`, code: ErrCodeBadRequest},
 		{name: "registry negative port", body: `{"type":"runners:registry-set","payload":{"registry":{"version":1,"runners":[{"id":"runner-1","runtime":"litert","role":"main","backend":"cpu","port":-1}]}}}`, code: ErrCodeBadRequest},
@@ -224,13 +226,69 @@ func TestActionDispatchRejectsInvalidPublicActionsBeforeMutation(t *testing.T) {
 	}
 }
 
+func TestActionDispatchRejectsNarrowAssistantIndexAgainstCanonicalMessages(t *testing.T) {
+	t.Parallel()
+	initial := store.AppState{Chat: store.ChatState{Version: store.ChatStateVersion, ActiveSessionID: "session-1", Sessions: map[string]store.ChatSession{
+		"session-1": {ID: "session-1", Revision: 3, TargetRole: "main", Stream: true, Status: "idle", AssistantIndex: -1, Messages: []store.ChatMessage{{Role: "user", Content: "keep", Status: store.ChatMessageStatusFinal}}},
+	}}}
+	bus := store.NewCommandBus(initial)
+	handler := newActionTestServerWithBus(t, bus)
+	req := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/actions", strings.NewReader(`{"type":"chat:update-session","payload":{"id":"session-1","expectedRevision":3,"assistantIndex":999}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	var response ActionAPIError
+	if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != ErrCodeBadRequest || !strings.Contains(response.Message, "assistantIndex") {
+		t.Fatalf("response = %#v", response)
+	}
+	state := bus.State()
+	if state.Revision != 0 || state.Chat.Sessions["session-1"].Revision != 3 || len(state.Chat.Sessions["session-1"].Messages) != 1 {
+		t.Fatalf("invalid narrow update mutated state: %#v", state.Chat)
+	}
+}
+
+func TestActionDispatchMapsStaleChatRevisionToConflict(t *testing.T) {
+	t.Parallel()
+	initial := store.AppState{Chat: store.ChatState{Version: store.ChatStateVersion, ActiveSessionID: "session-1", Sessions: map[string]store.ChatSession{
+		"session-1": {ID: "session-1", Revision: 4, TargetRole: "main", Stream: true, Status: "idle", AssistantIndex: -1},
+	}}}
+	bus := store.NewCommandBus(initial)
+	handler := newActionTestServerWithBus(t, bus)
+	req := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/actions", strings.NewReader(`{"type":"chat:update-session","payload":{"id":"session-1","expectedRevision":3,"draft":"stale"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusConflict, rec.Body.String())
+	}
+	var response ActionAPIError
+	if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != "revision_conflict" {
+		t.Fatalf("code = %q, want revision_conflict", response.Code)
+	}
+	state := bus.State()
+	if state.Revision != 0 || state.Chat.Sessions["session-1"].Revision != 4 || state.Chat.Sessions["session-1"].Draft != "" {
+		t.Fatalf("stale action mutated state: %#v", state.Chat)
+	}
+}
+
 func TestValidatePublicActionAllowsDocumentedPayloads(t *testing.T) {
 	tests := []store.ActionEnvelope{
 		{Type: store.ActionTypeNewChatSession, Payload: json.RawMessage(`{}`)},
 		{Type: store.ActionTypeSelectChatSession, Payload: json.RawMessage(`{"id":"session-1"}`)},
-		{Type: store.ActionTypeRenameChatSession, Payload: json.RawMessage(`{"id":"session-1","label":"Chat"}`)},
-		{Type: store.ActionTypeCloseChatSession, Payload: json.RawMessage(`{"id":"session-1"}`)},
-		{Type: store.ActionTypeUpdateChatSession, Payload: json.RawMessage(`{"id":"session-1","messages":[{"role":"user","content":"Hello"}],"assistantIndex":-1,"status":"idle"}`)},
+		{Type: store.ActionTypeRenameChatSession, Payload: json.RawMessage(`{"id":"session-1","label":"Chat","expectedRevision":1}`)},
+		{Type: store.ActionTypeCloseChatSession, Payload: json.RawMessage(`{"id":"session-1","expectedRevision":1}`)},
+		{Type: store.ActionTypeUpdateChatSession, Payload: json.RawMessage(`{"id":"session-1","expectedRevision":1,"messages":[{"role":"user","content":"Hello"}],"assistantIndex":-1,"status":"idle"}`)},
 		{Type: store.ActionTypeSelectTab, Payload: json.RawMessage(`{"tab_id":"chat"}`)},
 		{Type: store.ActionTypeWizard, Payload: json.RawMessage(`{"runtime":"litert","backend":"cpu","role":"main","optionOverrides":{"ctx-size":"4096"}}`)},
 		{Type: store.ActionTypeSettingsUpdate, Payload: json.RawMessage(`{"chatDefaults":{"targetRole":"main","stream":true}}`)},
@@ -672,6 +730,7 @@ func TestGetStateRunnersProjectsControllerSnapshot(t *testing.T) {
 				Runtime:         "llamacpp",
 				Role:            "main",
 				Backend:         "cpu",
+				Device:          "GPU.0",
 				State:           "running",
 				Upstream:        "http://127.0.0.1:9482",
 				Health:          "healthy",
@@ -691,6 +750,9 @@ func TestGetStateRunnersProjectsControllerSnapshot(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
+	if strings.Contains(rec.Body.String(), `"upstream"`) || strings.Contains(rec.Body.String(), "http://127.0.0.1:9482") {
+		t.Fatalf("runner state leaked upstream: %s", rec.Body.String())
+	}
 
 	var runners store.RunnersState
 	if err := json.NewDecoder(rec.Body).Decode(&runners); err != nil {
@@ -706,7 +768,8 @@ func TestGetStateRunnersProjectsControllerSnapshot(t *testing.T) {
 		t.Fatalf("bus runner = %q, want projection dispatched through store", got)
 	}
 	projected := bus.State().Runners.Runners[0]
-	if projected.Health != "healthy" || projected.HealthFailures != 2 ||
+	if projected.Device != "GPU.0" ||
+		projected.Health != "healthy" || projected.HealthFailures != 2 ||
 		projected.RestartPolicy != "on-failure" || projected.RestartAttempts != 1 ||
 		projected.LastHealthCheck.IsZero() {
 		t.Fatalf("projected health/restart evidence = %#v", projected)
@@ -743,16 +806,34 @@ func TestGetStateModelsProjectsCatalogEntries(t *testing.T) {
 
 func TestGetStateProjectsRunnersModelsRuntime(t *testing.T) {
 	t.Parallel()
-	bus := store.NewCommandBus(store.AppState{})
+	registryCommand := []string{"runner", "--endpoint=https://user:registry-secret@registry.invalid/private?token=registry-secret", "HF_TOKEN=registry-token"}
+	runnerCommand := []string{"runner", "--endpoint=https://user:runner-secret@runner.invalid/private?token=runner-secret", "--api-key", "runner-token"}
+	runnerDiagnostic := "probe failed: GET https://probe-user:probe-diagnostic-secret@runner.invalid/v1/models?token=probe-query-secret"
+	runtimeDiagnostic := "runtime failed at https://runtime-user:runtime-diagnostic-secret@runtime.invalid/start?token=runtime-query-secret"
+	initialState := store.AppState{
+		RunnerRegistry: store.RunnerRegistry{Version: store.RunnerRegistryVersion, Runners: []store.RunnerDefinition{{ID: "registered", Runtime: "litert", Role: "main", Backend: "cpu", Launch: false, Upstream: "http://registry-secret.invalid/private", Command: registryCommand}}},
+		Tasks: store.TaskState{Items: map[string]store.Task{"runner-task": {
+			ID:       "runner-task",
+			Summary:  runnerDiagnostic,
+			Error:    runnerDiagnostic,
+			Progress: store.TaskProgress{Message: runtimeDiagnostic},
+			Events:   []store.TaskEvent{{Message: runnerDiagnostic}},
+		}}},
+	}
+	bus := store.NewCommandBus(initialState)
 	handler := New(Options{
 		CommandBus: bus,
 		RunnerController: staticRunnerController{snapshot: RunnerSnapshotResponse{
 			Runners: []RunnerSnapshot{{
-				ID:      "main-llama",
-				Runtime: "llamacpp",
-				Role:    "main",
-				Backend: "cpu",
-				State:   "running",
+				ID:        "main-llama",
+				Runtime:   "llamacpp",
+				Role:      "main",
+				Backend:   "cpu",
+				State:     "running",
+				Upstream:  "http://runner-secret.invalid/private",
+				Command:   runnerCommand,
+				LastError: runnerDiagnostic,
+				Detail:    runnerDiagnostic,
 			}},
 			Routes: map[string]string{"main": "main-llama"},
 		}},
@@ -762,6 +843,7 @@ func TestGetStateProjectsRunnersModelsRuntime(t *testing.T) {
 				State:    "running",
 				ModelID:  "qwen35-08b-gguf",
 				Upstream: "http://127.0.0.1:9482",
+				Detail:   runtimeDiagnostic,
 			}
 		},
 	}).Handler()
@@ -773,6 +855,11 @@ func TestGetStateProjectsRunnersModelsRuntime(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
+	for _, leaked := range []string{`"upstream"`, "registry-secret", "runner-secret", "registry-token", "runner-token", "probe-diagnostic-secret", "probe-query-secret", "runtime-diagnostic-secret", "runtime-query-secret", "user:", "http://", "https://"} {
+		if strings.Contains(rec.Body.String(), leaked) {
+			t.Fatalf("full state leaked %q: %s", leaked, rec.Body.String())
+		}
+	}
 
 	var state store.AppState
 	if err := json.NewDecoder(rec.Body).Decode(&state); err != nil {
@@ -780,6 +867,22 @@ func TestGetStateProjectsRunnersModelsRuntime(t *testing.T) {
 	}
 	if state.Runtime.State != "running" || state.Runtime.ModelID != "qwen35-08b-gguf" {
 		t.Fatalf("runtime = %#v, want current status projection", state.Runtime)
+	}
+	if state.Runtime.Upstream != "" || state.Runners.Runners[0].Upstream != "" || state.RunnerRegistry.Runners[0].Upstream != "" {
+		t.Fatalf("decoded public state retained upstream: %#v", state)
+	}
+	if state.Runtime.Detail != redactedCommandValue || state.Runners.Runners[0].LastError != redactedCommandValue || state.Runners.Runners[0].Detail != redactedCommandValue {
+		t.Fatalf("decoded public state retained diagnostic transport data: %#v", state)
+	}
+	publicTask := state.Tasks.Items["runner-task"]
+	if publicTask.Error != redactedCommandValue || publicTask.Summary != redactedCommandValue || publicTask.Progress.Message != redactedCommandValue || publicTask.Events[0].Message != redactedCommandValue {
+		t.Fatalf("decoded public state retained task diagnostic transport data: %#v", publicTask)
+	}
+	if got := state.Runners.Runners[0].Command; !reflect.DeepEqual(got, []string{"runner", "--endpoint=" + redactedCommandValue, "--api-key", redactedCommandValue}) {
+		t.Fatalf("public runner command = %#v", got)
+	}
+	if got := state.RunnerRegistry.Runners[0].Command; !reflect.DeepEqual(got, []string{"runner", "--endpoint=" + redactedCommandValue, "HF_TOKEN=" + redactedCommandValue}) {
+		t.Fatalf("public registry command = %#v", got)
 	}
 	if len(state.Runners.Runners) != 1 || state.Runners.Runners[0].ID != "main-llama" {
 		t.Fatalf("state runners = %#v, want main-llama projection", state.Runners.Runners)
@@ -789,6 +892,21 @@ func TestGetStateProjectsRunnersModelsRuntime(t *testing.T) {
 	}
 	if got := bus.State().Runtime.State; got != "running" {
 		t.Fatalf("bus runtime = %q, want projection dispatched through store", got)
+	}
+	if got := bus.State().Runtime.Detail; got != runtimeDiagnostic {
+		t.Fatalf("public redaction mutated internal runtime detail = %q", got)
+	}
+	if got := bus.State().Runners.Runners[0]; got.LastError != runnerDiagnostic || got.Detail != runnerDiagnostic {
+		t.Fatalf("public redaction mutated internal runner diagnostics = %#v", got)
+	}
+	if got := bus.State().Tasks.Items["runner-task"]; got.Error != runnerDiagnostic || got.Summary != runnerDiagnostic || got.Progress.Message != runtimeDiagnostic || got.Events[0].Message != runnerDiagnostic {
+		t.Fatalf("public redaction mutated internal task diagnostics = %#v", got)
+	}
+	if got := bus.State().RunnerRegistry.Runners[0].Upstream; got != "http://registry-secret.invalid/private" {
+		t.Fatalf("public redaction mutated internal registry upstream = %q", got)
+	}
+	if got := bus.State().RunnerRegistry.Runners[0].Command; !reflect.DeepEqual(got, registryCommand) {
+		t.Fatalf("public redaction mutated internal registry command = %#v", got)
 	}
 }
 
@@ -836,17 +954,23 @@ func TestGetChatSessionNotFound(t *testing.T) {
 
 func TestGetTask(t *testing.T) {
 	t.Parallel()
-	handler := newActionTestServerWithState(t, store.AppState{
+	diagnostic := "runner start failed at https://task-user:task-diagnostic-secret@runner.invalid/start?token=task-query-secret"
+	bus := store.NewCommandBus(store.AppState{
 		Tasks: store.TaskState{
 			Items: map[string]store.Task{
 				"abc123": {
-					ID:     "abc123",
-					Kind:   store.TaskKind("download"),
-					Status: store.TaskRunning,
+					ID:       "abc123",
+					Kind:     store.TaskKind("download"),
+					Status:   store.TaskRunning,
+					Summary:  diagnostic,
+					Error:    diagnostic,
+					Progress: store.TaskProgress{Message: diagnostic},
+					Events:   []store.TaskEvent{{Message: diagnostic}},
 				},
 			},
 		},
 	})
+	handler := newActionTestServerWithBus(t, bus)
 
 	req := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/tasks/abc123", nil)
 	rec := httptest.NewRecorder()
@@ -861,6 +985,16 @@ func TestGetTask(t *testing.T) {
 	}
 	if task.ID != "abc123" {
 		t.Fatalf("task ID = %q, want abc123", task.ID)
+	}
+	if task.Error != redactedCommandValue || task.Summary != redactedCommandValue || task.Progress.Message != redactedCommandValue || len(task.Events) != 1 || task.Events[0].Message != redactedCommandValue {
+		t.Fatalf("public task retained diagnostic transport data: %#v", task)
+	}
+	if strings.Contains(rec.Body.String(), "http://") || strings.Contains(rec.Body.String(), "https://") || strings.Contains(rec.Body.String(), "task-diagnostic-secret") || strings.Contains(rec.Body.String(), "task-query-secret") {
+		t.Fatalf("public task leaked diagnostic: %s", rec.Body.String())
+	}
+	internal := bus.State().Tasks.Items["abc123"]
+	if internal.Error != diagnostic || internal.Summary != diagnostic || internal.Progress.Message != diagnostic || internal.Events[0].Message != diagnostic {
+		t.Fatalf("public task redaction mutated internal state: %#v", internal)
 	}
 }
 
@@ -949,6 +1083,158 @@ func TestGetEventsInvalidAfter(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+}
+
+func TestGetEventsRedactsRunnerSecretsWithoutMutatingLog(t *testing.T) {
+	t.Parallel()
+	events := &actionTestEventLog{}
+	bus := store.NewCommandBus(store.AppState{}, store.WithEventLog(events))
+	if _, err := bus.Dispatch(context.Background(), sensitiveRegistryAction("get-events-secret")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bus.Dispatch(context.Background(), sensitiveProjectionAction("get-projection-secret")); err != nil {
+		t.Fatal(err)
+	}
+	taskDiagnostic := "runner start failed at https://task-user:task-diagnostic-secret@runner.invalid/start?token=task-query-secret"
+	if _, err := bus.Dispatch(context.Background(), store.ActionEnvelope{
+		ID:     "get-task-secret",
+		Type:   store.ActionTypeTaskFail,
+		Source: store.SourceTask,
+		Payload: store.MustPayload(store.TaskFailPayload{
+			TaskID:  "runner-task",
+			Error:   taskDiagnostic,
+			Message: taskDiagnostic,
+		}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := newActionTestServerWithBus(t, bus)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/g0litellama/v1/events", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	assertPublicRunnerEvidenceSanitized(t, recorder.Body.String())
+	internal, err := bus.EventsSince(0)
+	if err != nil || len(internal) != 3 {
+		t.Fatalf("internal events = %#v err=%v", internal, err)
+	}
+	internalPayloads := string(internal[0].Payload) + string(internal[1].Payload) + string(internal[2].Payload)
+	for _, retained := range []string{"upstream-secret", "command-secret", "query-secret", "flag-secret", "env-secret", "probe-diagnostic-secret", "runtime-diagnostic-secret", "task-diagnostic-secret", "task-query-secret"} {
+		if !strings.Contains(internalPayloads, retained) {
+			t.Fatalf("internal event lost %q: %s", retained, internalPayloads)
+		}
+	}
+}
+
+func TestEventStreamReplayRedactsRunnerSecrets(t *testing.T) {
+	t.Parallel()
+	events := &actionTestEventLog{}
+	bus := store.NewCommandBus(store.AppState{}, store.WithEventLog(events))
+	if _, err := bus.Dispatch(context.Background(), sensitiveRegistryAction("replay-secret")); err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(newActionTestServerWithBus(t, bus))
+	t.Cleanup(httpServer.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+"/g0litellama/v1/events/stream?after=0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := (&http.Client{Timeout: time.Second}).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	assertPublicRunnerEvidenceSanitized(t, readSSEData(t, response.Body))
+}
+
+func TestEventStreamLiveRedactsRunnerSecrets(t *testing.T) {
+	t.Parallel()
+	bus := store.NewCommandBus(store.AppState{})
+	httpServer := httptest.NewServer(newActionTestServerWithBus(t, bus))
+	t.Cleanup(httpServer.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+"/g0litellama/v1/events/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := (&http.Client{Timeout: time.Second}).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if _, err := bus.Dispatch(context.Background(), sensitiveProjectionAction("live-secret")); err != nil {
+		t.Fatal(err)
+	}
+	assertPublicRunnerEvidenceSanitized(t, readSSEData(t, response.Body))
+}
+
+func sensitiveProjectionAction(id store.ActionID) store.ActionEnvelope {
+	return store.ActionEnvelope{
+		ID:     id,
+		Type:   store.ActionTypeProjectionRefresh,
+		Source: store.SourceSystem,
+		Payload: store.MustPayload(store.ProjectionRefreshPayload{
+			Runners: &store.RunnersState{Runners: []store.RunnerSnapshot{{
+				ID:        "runner",
+				Runtime:   "litert",
+				Role:      "main",
+				Backend:   "cpu",
+				Upstream:  "https://user:upstream-secret@runner.invalid/private?token=query-secret",
+				Command:   []string{"runner", "--endpoint=https://user:command-secret@runner.invalid/private?token=query-secret", "--api-key", "flag-secret", "HF_TOKEN=env-secret"},
+				LastError: "probe failed: GET https://probe-user:probe-diagnostic-secret@runner.invalid/v1/models?token=probe-query-secret",
+				Detail:    "probe failed: GET https://probe-user:probe-diagnostic-secret@runner.invalid/v1/models?token=probe-query-secret",
+			}}},
+			Runtime: &store.RuntimeState{
+				State:    "unavailable",
+				Upstream: "https://runtime-user:upstream-secret@runtime.invalid/private?token=query-secret",
+				Detail:   "runtime failed at https://runtime-user:runtime-diagnostic-secret@runtime.invalid/start?token=runtime-query-secret",
+			},
+		}),
+	}
+}
+
+func sensitiveRegistryAction(id store.ActionID) store.ActionEnvelope {
+	return store.ActionEnvelope{
+		ID:     id,
+		Type:   store.ActionTypeRunnerRegistrySet,
+		Source: store.SourceSystem,
+		Payload: store.MustPayload(store.RunnerRegistrySetPayload{Registry: store.RunnerRegistry{
+			Version: store.RunnerRegistryVersion,
+			Runners: []store.RunnerDefinition{{
+				ID:       "runner",
+				Runtime:  "litert",
+				Role:     "main",
+				Backend:  "cpu",
+				Port:     9491,
+				Upstream: "https://user:upstream-secret@runner.invalid/private?token=query-secret",
+				Command: []string{
+					"runner",
+					"--endpoint=https://user:command-secret@runner.invalid/private?token=query-secret",
+					"--api-key",
+					"flag-secret",
+					"HF_TOKEN=env-secret",
+				},
+			}},
+		}}),
+	}
+}
+
+func assertPublicRunnerEvidenceSanitized(t *testing.T, body string) {
+	t.Helper()
+	for _, leaked := range []string{`"upstream"`, "upstream-secret", "command-secret", "query-secret", "flag-secret", "env-secret", "probe-diagnostic-secret", "probe-query-secret", "runtime-diagnostic-secret", "runtime-query-secret", "task-diagnostic-secret", "task-query-secret", "user:", "http://", "https://"} {
+		if strings.Contains(body, leaked) {
+			t.Fatalf("public payload leaked %q: %s", leaked, body)
+		}
+	}
+	for _, safe := range []string{"runner", "--endpoint=" + redactedCommandValue, "--api-key", redactedCommandValue, "HF_TOKEN=" + redactedCommandValue} {
+		if !strings.Contains(body, safe) {
+			t.Fatalf("public payload lost safe command evidence %q: %s", safe, body)
+		}
 	}
 }
 

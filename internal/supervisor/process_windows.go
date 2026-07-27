@@ -53,7 +53,9 @@ func attachManagedProcess(cmd *exec.Cmd) error {
 	return nil
 }
 
-func cleanupManagedProcess(cmd *exec.Cmd) {
+// releaseManagedProcess runs after the child has been reaped. Closing the job
+// handle is bookkeeping, not a signal, so it stays safe post-reap.
+func releaseManagedProcess(cmd *exec.Cmd) {
 	if job, ok := managedJobs.LoadAndDelete(cmd); ok {
 		_ = windows.CloseHandle(job.(windows.Handle))
 	}

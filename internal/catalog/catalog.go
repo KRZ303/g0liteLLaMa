@@ -50,7 +50,9 @@ type Entry struct {
 	TargetPath      string `json:"targetPath"`
 	Runtime         string `json:"runtime"`
 	Role            string `json:"role"`
+	Variant         string `json:"variant"`
 	Required        bool   `json:"required"`
+	Source          string `json:"source"`
 	State           State  `json:"state"`
 	BytesDownloaded int64  `json:"bytesDownloaded,omitempty"`
 	SizeBytes       int64  `json:"sizeBytes,omitempty"`
@@ -69,7 +71,8 @@ type DownloadRequest struct {
 }
 
 type DownloadOptions struct {
-	Source DownloadSource
+	Source   DownloadSource
+	Progress func(completed, total int64)
 }
 
 type DownloadOption func(*DownloadOptions)
@@ -77,6 +80,22 @@ type DownloadOption func(*DownloadOptions)
 func WithDownloadSource(source DownloadSource) DownloadOption {
 	return func(options *DownloadOptions) {
 		options.Source = source
+	}
+}
+
+func WithDownloadProgress(progress func(completed, total int64)) DownloadOption {
+	return func(options *DownloadOptions) { options.Progress = progress }
+}
+
+func ValidateDownloadSource(source DownloadSource) error {
+	switch downloadSourceType(source) {
+	case DownloadSourceHuggingFace:
+		return nil
+	case DownloadSourceNextcloud:
+		_, _, err := parseNextcloudShare(source.PublicShareURL)
+		return err
+	default:
+		return fmt.Errorf("%w: unsupported source type", ErrInvalidDownloadSource)
 	}
 }
 
@@ -140,6 +159,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "main", "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"),
 		Runtime:    "llamacpp",
 		Role:       "main",
+		Variant:    "UD-Q4_K_XL",
 		Required:   true,
 		SHA256:     "cd4526493dccbfd6791bee8822e37e30340074d1d4d9aada52ce09afefd6a33a",
 	})
@@ -150,6 +170,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "main", "Qwen3.5-2B-IQ4_NL.gguf"),
 		Runtime:    "llamacpp",
 		Role:       "main",
+		Variant:    "IQ4_NL",
 		Required:   true,
 		SHA256:     "e430d87ebc5abbb269c2e2461f1a49b9c5dc79847c13c786dc3615d0b116c4ba",
 	})
@@ -160,6 +181,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "main", "Qwen3.5-0.8B-UD-Q8_K_XL.gguf"),
 		Runtime:    "llamacpp",
 		Role:       "main",
+		Variant:    "UD-Q8_K_XL",
 		Required:   true,
 		SHA256:     "167183aecc0735359970e977c21a88c7d69112be06aa5d2df27c0d2a23662805",
 	})
@@ -170,6 +192,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "embedding", "Qwen3-Embedding-0.6B-q8_0.gguf"),
 		Runtime:    "llamacpp",
 		Role:       "embedding",
+		Variant:    "Q8_0",
 		Required:   true,
 		SHA256:     "a0e820fb3f8f448d3582862f9161bfaf58a63f89b46353f061e017597655821c",
 	})
@@ -180,6 +203,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "embedding", "Qwen3-Embedding-0.6B-iq4_nl.gguf"),
 		Runtime:    "llamacpp",
 		Role:       "embedding",
+		Variant:    "IQ4_NL",
 		Required:   true,
 		SHA256:     "2cb2b1feb724fa6feb997133a5577fe9bdc9f1fbaad38f0bd8ac77652507cd7e",
 	})
@@ -190,6 +214,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "reranking", "Qwen3-Reranker-0.6B-Q4_K_M.gguf"),
 		Runtime:    "llamacpp",
 		Role:       "reranking",
+		Variant:    "Q4_K_M",
 		Required:   true,
 		SHA256:     "c04f5f5657c52e04538c455e8c62817db3d3b795b39e9f547f8581510445f075",
 	})
@@ -200,6 +225,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		TargetPath: filepath.Join(modelRoot, "litert", "main", "gemma-4-E2B-it.litertlm"),
 		Runtime:    "litert",
 		Role:       "main",
+		Variant:    "E2B",
 		Required:   true,
 		SHA256:     "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
 	})
@@ -250,7 +276,7 @@ func (c *Catalog) Download(ctx context.Context, id string, options ...DownloadOp
 	c.entries[id] = entry
 	c.mu.Unlock()
 
-	updated, err := c.download(ctx, entry, downloadOptions.Source)
+	updated, err := c.download(ctx, entry, downloadOptions)
 	if err != nil {
 		safeErr := redactedDownloadError(err, downloadOptions.Source)
 		c.mu.Lock()
@@ -346,6 +372,7 @@ func (c *Catalog) add(entry Entry) {
 		entry.SHA256 = checksum
 	}
 	entry.State = StateMissing
+	entry.Source = DownloadSourceHuggingFace
 	c.entries[entry.ID] = entry
 	c.order = append(c.order, entry.ID)
 }
@@ -382,7 +409,7 @@ func (c *Catalog) entriesLocked() []Entry {
 	return entries
 }
 
-func (c *Catalog) download(ctx context.Context, entry Entry, source DownloadSource) (Entry, error) {
+func (c *Catalog) download(ctx context.Context, entry Entry, options DownloadOptions) (Entry, error) {
 	if _, err := expectedSHA256(entry); err != nil {
 		return Entry{}, err
 	}
@@ -401,7 +428,7 @@ func (c *Catalog) download(ctx context.Context, entry Entry, source DownloadSour
 		}
 	}()
 
-	requestURL, authUser, authPassword, err := c.downloadURL(entry, source)
+	requestURL, authUser, authPassword, err := c.downloadURL(entry, options.Source)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -435,8 +462,35 @@ func (c *Catalog) download(ctx context.Context, entry Entry, source DownloadSour
 	if err != nil {
 		return Entry{}, fmt.Errorf("open partial model file: %w", err)
 	}
+	total := contentLength(response, 0)
+	lastPercent := int64(-1)
+	report := func(completed int64) {
+		percent := int64(0)
+		if total > 0 {
+			percent = completed * 100 / total
+			if percent == lastPercent && completed != total {
+				return
+			}
+		} else if completed > 0 && completed%(8<<20) != 0 {
+			return
+		}
+		lastPercent = percent
+		c.mu.Lock()
+		current := c.entries[entry.ID]
+		current.BytesDownloaded = completed
+		current.SizeBytes = total
+		current.Source = downloadSourceType(options.Source)
+		c.entries[entry.ID] = current
+		c.mu.Unlock()
+		if options.Progress != nil {
+			options.Progress(completed, total)
+		}
+	}
 	hash := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(file, hash), response.Body)
+	written, copyErr := io.Copy(io.MultiWriter(file, hash), &downloadProgressReader{reader: response.Body, report: report})
+	if copyErr == nil {
+		report(written)
+	}
 	closeErr := file.Close()
 	if copyErr != nil {
 		return Entry{}, fmt.Errorf("write partial model file: %w", copyErr)
@@ -457,9 +511,25 @@ func (c *Catalog) download(ctx context.Context, entry Entry, source DownloadSour
 	entry.State = StatePresent
 	entry.BytesDownloaded = written
 	entry.SizeBytes = contentLength(response, written)
+	entry.Source = downloadSourceType(options.Source)
 	entry.LastError = ""
 	c.cacheVerified(entry.TargetPath, written, actual)
 	return entry, nil
+}
+
+type downloadProgressReader struct {
+	reader io.Reader
+	read   int64
+	report func(int64)
+}
+
+func (r *downloadProgressReader) Read(buffer []byte) (int, error) {
+	n, err := r.reader.Read(buffer)
+	if n > 0 {
+		r.read += int64(n)
+		r.report(r.read)
+	}
+	return n, err
 }
 
 func expectedSHA256(entry Entry) (string, error) {

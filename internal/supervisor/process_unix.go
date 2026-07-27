@@ -19,9 +19,11 @@ func attachManagedProcess(_ *exec.Cmd) error {
 	return nil
 }
 
-func cleanupManagedProcess(cmd *exec.Cmd) {
-	killProcessGroup(cmd)
-}
+// releaseManagedProcess runs after the child has been reaped. It must never
+// signal the process group: once the leader is reaped its pid is free for reuse,
+// so kill(-pid) could land on an unrelated recycled group. Group termination is
+// owned by the stop path, which signals while the leader is still alive.
+func releaseManagedProcess(_ *exec.Cmd) {}
 
 func interruptManagedProcess(cmd *exec.Cmd) {
 	if !signalProcessGroup(cmd, syscall.SIGINT) && cmd != nil && cmd.Process != nil {

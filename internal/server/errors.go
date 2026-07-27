@@ -19,11 +19,12 @@ func (e *ActionAPIError) Error() string {
 
 // ActionAPIErrorCode constants identify error categories.
 const (
-	ErrCodeBadRequest  = "bad_request"
-	ErrCodeNotFound    = "not_found"
-	ErrCodeConflict    = "conflict"
-	ErrCodeInternal    = "internal_error"
-	ErrCodeUnsupported = "unsupported"
+	ErrCodeBadRequest   = "bad_request"
+	ErrCodeUnauthorized = "unauthorized"
+	ErrCodeNotFound     = "not_found"
+	ErrCodeConflict     = "conflict"
+	ErrCodeInternal     = "internal_error"
+	ErrCodeUnsupported  = "unsupported"
 )
 
 var (
@@ -63,6 +64,8 @@ func actionAPIErrorCode(status int) string {
 	switch status {
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return ErrCodeBadRequest
+	case http.StatusUnauthorized:
+		return ErrCodeUnauthorized
 	case http.StatusNotFound:
 		return ErrCodeNotFound
 	case http.StatusConflict:

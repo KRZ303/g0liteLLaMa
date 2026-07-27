@@ -69,19 +69,31 @@ func validatePublicAction(env store.ActionEnvelope) error {
 		if err := requireActionID("id", payload.ID); err != nil {
 			return err
 		}
+		if payload.ExpectedRevision == nil {
+			return badActionRequest("expectedRevision is required")
+		}
 		return requireActionText("label", payload.Label)
 	case store.ActionTypeCloseChatSession:
 		var payload store.CloseChatSessionPayload
 		if err := decodePublicActionPayload(env.Payload, &payload); err != nil {
 			return err
 		}
-		return requireActionID("id", payload.ID)
+		if err := requireActionID("id", payload.ID); err != nil {
+			return err
+		}
+		if payload.ExpectedRevision == nil {
+			return badActionRequest("expectedRevision is required")
+		}
+		return nil
 	case store.ActionTypeUpdateChatSession:
 		var payload store.UpdateChatSessionPayload
 		if err := decodePublicActionPayload(env.Payload, &payload); err != nil {
 			return err
 		}
-		return validateChatUpdate(payload)
+		if err := validateChatUpdate(payload); err != nil {
+			return err
+		}
+		return validateChatUpdateIndex(env.Payload, payload, nil)
 	case store.ActionTypeSelectTab:
 		var payload store.SelectTabPayload
 		if err := decodePublicActionPayload(env.Payload, &payload); err != nil {
@@ -176,6 +188,15 @@ func validatePublicAction(env store.ActionEnvelope) error {
 		if *payload.Progress.Percent < 0 || *payload.Progress.Percent > 100 {
 			return badActionRequest("progress.percent must be between 0 and 100")
 		}
+		if payload.Progress.Completed != nil && *payload.Progress.Completed < 0 {
+			return badActionRequest("progress.completed must not be negative")
+		}
+		if payload.Progress.Total != nil && *payload.Progress.Total < 0 {
+			return badActionRequest("progress.total must not be negative")
+		}
+		if payload.Progress.Completed != nil && payload.Progress.Total != nil && *payload.Progress.Completed > *payload.Progress.Total {
+			return badActionRequest("progress.completed must not exceed progress.total")
+		}
 		return nil
 	case store.ActionTypeTaskComplete:
 		var payload store.TaskCompletePayload
@@ -204,7 +225,7 @@ func validatePublicAction(env store.ActionEnvelope) error {
 			return err
 		}
 		return validateRunnerRegistry(payload.Registry)
-	case store.ActionTypeProjectionRefresh:
+	case store.ActionTypeProjectionRefresh, store.ActionTypePrepareInteractive:
 		return &ActionAPIError{Status: http.StatusBadRequest, Message: "projection refresh is server-only", Code: ErrCodeUnsupported}
 	default:
 		return badActionRequest(fmt.Sprintf("unknown action type %q", env.Type))
@@ -214,8 +235,10 @@ func validatePublicAction(env store.ActionEnvelope) error {
 type taskProgressActionPayload struct {
 	TaskID   store.TaskID `json:"taskId"`
 	Progress *struct {
-		Percent *float64 `json:"percent"`
-		Message string   `json:"message,omitempty"`
+		Percent   *float64 `json:"percent"`
+		Completed *int     `json:"completed,omitempty"`
+		Total     *int     `json:"total,omitempty"`
+		Message   string   `json:"message,omitempty"`
 	} `json:"progress"`
 	Message string `json:"message,omitempty"`
 }
@@ -263,25 +286,78 @@ func validateChatUpdate(payload store.UpdateChatSessionPayload) error {
 	if err := requireActionID("id", payload.ID); err != nil {
 		return err
 	}
+	if payload.ExpectedRevision == nil {
+		return badActionRequest("expectedRevision is required")
+	}
+	if payload.TargetRole != "" && !validSettingsRole(payload.TargetRole) {
+		return badActionRequest("targetRole must be main, embedding, or reranking")
+	}
+	if payload.MaxTokens != nil && *payload.MaxTokens <= 0 {
+		return badActionRequest("maxTokens must be positive")
+	}
 	if payload.ScrollOffset < 0 {
 		return badActionRequest("scrollOffset must be non-negative")
 	}
-	if payload.AssistantIndex < -1 || payload.AssistantIndex >= len(payload.Messages) && payload.AssistantIndex != -1 {
+	if payload.AssistantIndex < -1 {
 		return badActionRequest("assistantIndex is outside messages")
 	}
 	for _, message := range payload.Messages {
 		switch message.Role {
-		case "system", "user", "assistant", "tool":
+		case "system", "user", "assistant", "tool", "error":
 		default:
 			return badActionRequest("messages.role is not supported")
 		}
+		switch message.Status {
+		case "", store.ChatMessageStatusFinal, store.ChatMessageStatusPartial, store.ChatMessageStatusInterrupted, store.ChatMessageStatusError:
+		default:
+			return badActionRequest("messages.status is not supported")
+		}
 	}
 	switch payload.Status {
-	case "", "idle", "processing", "responding", "error":
+	case "", "idle", "processing", "responding", "completed", "error", "interrupted":
 		return nil
 	default:
 		return badActionRequest("status is not supported")
 	}
+}
+
+func validateChatUpdateIndex(raw json.RawMessage, payload store.UpdateChatSessionPayload, current *store.ChatSession) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return badActionRequest("decode action payload")
+	}
+	index, indexKnown := payload.AssistantIndex, false
+	if _, present := fields["assistantIndex"]; present {
+		indexKnown = true
+	} else if current != nil {
+		index, indexKnown = current.AssistantIndex, true
+	}
+	messageCount, messagesKnown := 0, false
+	if _, present := fields["messages"]; present {
+		messageCount, messagesKnown = len(payload.Messages), true
+	} else if current != nil {
+		messageCount, messagesKnown = len(current.Messages), true
+	}
+	if indexKnown && messagesKnown && index != -1 && index >= messageCount {
+		return badActionRequest("assistantIndex is outside messages")
+	}
+	return nil
+}
+
+func validatePublicActionAgainstState(env store.ActionEnvelope, state store.AppState) error {
+	if env.Type != store.ActionTypeUpdateChatSession {
+		return nil
+	}
+	var payload store.UpdateChatSessionPayload
+	if err := json.Unmarshal(env.Payload, &payload); err != nil || payload.ExpectedRevision == nil {
+		return nil
+	}
+	session, ok := state.Chat.Sessions[payload.ID]
+	if !ok || session.Revision != *payload.ExpectedRevision {
+		// Let the command bus return the authoritative revision conflict.
+		return nil
+	}
+	return validateChatUpdateIndex(env.Payload, payload, &session)
 }
 
 func validateWizardState(payload store.WizardStatePayload) error {
@@ -435,6 +511,10 @@ func (s *Server) handleActionDispatch(w http.ResponseWriter, r *http.Request) {
 		WriteActionAPIError(w, err)
 		return
 	}
+	if err := validatePublicActionAgainstState(env, s.commandBus.State()); err != nil {
+		WriteActionAPIError(w, err)
+		return
+	}
 	if env.ID == "" {
 		id, err := generateID()
 		if err != nil {
@@ -454,7 +534,7 @@ func (s *Server) handleActionDispatch(w http.ResponseWriter, r *http.Request) {
 
 	newState, err := s.commandBus.Dispatch(r.Context(), env)
 	if err != nil {
-		WriteActionAPIError(w, fmt.Errorf("dispatch action: %w", &ActionAPIError{Status: http.StatusInternalServerError, Message: err.Error(), Code: ErrCodeInternal}))
+		writeChatMutationError(w, err)
 		return
 	}
 
@@ -532,6 +612,9 @@ func operationActionAPIError(err error) error {
 		return nil
 	}
 	message := err.Error()
+	if errors.Is(err, control.ErrOperationActive) {
+		return actionAPIError(http.StatusConflict, message)
+	}
 	if strings.Contains(message, "is required") || strings.Contains(message, "unknown ") || strings.Contains(message, "decode ") {
 		return actionAPIError(http.StatusBadRequest, message)
 	}
@@ -630,7 +713,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		WriteActionAPIError(w, &ActionAPIError{Status: http.StatusNotFound, Message: fmt.Sprintf("task %s not found", id), Code: ErrCodeNotFound})
 		return
 	}
-	WriteActionJSON(w, task)
+	WriteActionJSON(w, publicTask(task))
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -723,6 +806,9 @@ func (s *Server) handleGetEvents(w http.ResponseWriter, r *http.Request) {
 	if events == nil {
 		events = []store.StoredEvent{}
 	}
+	for index := range events {
+		events[index] = publicStoredEvent(events[index])
+	}
 	WriteActionJSON(w, events)
 }
 
@@ -810,7 +896,7 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 				writeSSE(w, flusher, "gap", map[string]store.StateRevision{"after": last, "revision": sa.Revision})
 				return
 			}
-			if !writeSSE(w, flusher, "", sa) {
+			if !writeSSE(w, flusher, "", publicStoredAction(sa)) {
 				return
 			}
 			last = sa.Revision
@@ -832,7 +918,7 @@ func parseAfterRevision(w http.ResponseWriter, r *http.Request) (store.StateRevi
 }
 
 func storedActionFromEvent(event store.StoredEvent) store.StoredAction {
-	return store.StoredAction{
+	return publicStoredAction(store.StoredAction{
 		Action: store.ActionEnvelope{
 			ID:      event.ActionID,
 			Type:    event.Type,
@@ -841,7 +927,7 @@ func storedActionFromEvent(event store.StoredEvent) store.StoredAction {
 			Payload: event.Payload,
 		},
 		Revision: event.Revision,
-	}
+	})
 }
 
 func writeSSE(w http.ResponseWriter, flusher http.Flusher, event string, payload any) bool {
@@ -893,7 +979,26 @@ func (s *Server) stateWithFreshProjections(ctx context.Context) (store.AppState,
 	if err := s.refreshStateProjections(ctx); err != nil {
 		return store.AppState{}, err
 	}
-	return s.commandBus.State(), nil
+	return publicAppState(s.commandBus.State()), nil
+}
+
+func publicAppState(state store.AppState) store.AppState {
+	state.Runtime.Upstream = ""
+	state.Runtime.Detail = publicDiagnosticText(state.Runtime.Detail)
+	for index := range state.Runners.Runners {
+		state.Runners.Runners[index].Upstream = ""
+		state.Runners.Runners[index].Command = publicRunnerCommand(state.Runners.Runners[index].Command)
+		state.Runners.Runners[index].LastError = publicDiagnosticText(state.Runners.Runners[index].LastError)
+		state.Runners.Runners[index].Detail = publicDiagnosticText(state.Runners.Runners[index].Detail)
+	}
+	for index := range state.RunnerRegistry.Runners {
+		state.RunnerRegistry.Runners[index].Upstream = ""
+		state.RunnerRegistry.Runners[index].Command = publicRunnerCommand(state.RunnerRegistry.Runners[index].Command)
+	}
+	for id, task := range state.Tasks.Items {
+		state.Tasks.Items[id] = publicTask(task)
+	}
+	return state
 }
 
 func (s *Server) refreshStateProjections(ctx context.Context) error {
@@ -945,7 +1050,6 @@ func (s *Server) projectionRefreshPayload() (store.ProjectionRefreshPayload, boo
 			Version:     status.Version,
 			ModelID:     status.ModelID,
 			ModelFile:   status.ModelFile,
-			Upstream:    status.Upstream,
 			Mode:        status.Mode,
 			LogSequence: status.LogSequence,
 			Detail:      status.Detail,
@@ -968,6 +1072,7 @@ func storeRunnerSnapshots(runners []control.RunnerSnapshot) []store.RunnerSnapsh
 			Runtime:         runner.Runtime,
 			Role:            runner.Role,
 			Backend:         runner.Backend,
+			Device:          runner.Device,
 			Executable:      runner.Executable,
 			Version:         runner.Version,
 			ModelPath:       runner.ModelPath,
@@ -978,7 +1083,6 @@ func storeRunnerSnapshots(runners []control.RunnerSnapshot) []store.RunnerSnapsh
 			Verbose:         runner.Verbose,
 			State:           runner.State,
 			PID:             runner.PID,
-			Upstream:        runner.Upstream,
 			Command:         append([]string(nil), runner.Command...),
 			Capabilities:    cloneStringMap(runner.Capabilities),
 			LastError:       runner.LastError,

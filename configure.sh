@@ -260,7 +260,7 @@ run_litert_probe() {
   local model_id="$3"
   local backend="$4"
   local prompt="${5:-$litert_prompt}"
-  local max_tokens="${LITERT_TEST_MAX_NUM_TOKENS:-4096}"
+  local max_tokens="${LITERT_TEST_MAX_NUM_TOKENS:-16384}"
   local run_output run_status
 
   printf 'Runtime command: '

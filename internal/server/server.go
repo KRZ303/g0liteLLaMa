@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,9 +14,13 @@ import (
 	"time"
 
 	"g0litellama/internal/backendreadiness"
+	"g0litellama/internal/benchmark"
 	"g0litellama/internal/catalog"
 	"g0litellama/internal/control"
 	"g0litellama/internal/hardware"
+	"g0litellama/internal/launch"
+	"g0litellama/internal/launchrecovery"
+	"g0litellama/internal/platform"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/store"
@@ -73,6 +78,14 @@ type Options struct {
 	CommandBus         *store.CommandBus
 	Maintenance        control.MaintenanceService
 	WebSocketKeepalive *WebSocketKeepaliveConfig
+	DesktopSession     *DesktopSession
+	ServeUI            bool
+	UIAssets           fs.FS
+	LaunchService      *launch.Service
+	LaunchRecovery     *launchrecovery.Manager
+	Benchmark          *benchmark.Service
+	HostConfiguration  *platform.HostConfigurationService
+	BackendOverrides   control.BackendOverrides
 }
 
 type Server struct {
@@ -104,11 +117,19 @@ type Server struct {
 	webSocketConns     map[net.Conn]struct{}
 	webSocketWG        sync.WaitGroup
 	webSocketsClosed   bool
+	desktopSession     *DesktopSession
+	serveUI            bool
+	uiAssets           fs.FS
+	launchService      *launch.Service
+	launchRecovery     *launchrecovery.Manager
+	benchmark          *benchmark.Service
+	hostConfiguration  *platform.HostConfigurationService
+	backendOverrides   control.BackendOverrides
 }
 
 func New(options Options) *Server {
 	allowedOrigins := options.AllowedOrigins
-	if len(allowedOrigins) == 0 {
+	if len(allowedOrigins) == 0 && options.DesktopSession == nil {
 		allowedOrigins = []string{
 			"http://127.0.0.1:5173",
 			"http://localhost:5173",
@@ -172,6 +193,14 @@ func New(options Options) *Server {
 		lifecycleCtx:      lifecycleCtx,
 		lifecycleCancel:   lifecycleCancel,
 		webSocketConns:    make(map[net.Conn]struct{}),
+		desktopSession:    options.DesktopSession,
+		serveUI:           options.ServeUI || options.UIAssets != nil,
+		uiAssets:          options.UIAssets,
+		launchService:     options.LaunchService,
+		launchRecovery:    options.LaunchRecovery,
+		benchmark:         options.Benchmark,
+		hostConfiguration: options.HostConfiguration,
+		backendOverrides:  options.BackendOverrides,
 	}
 	if s.operations == nil {
 		s.operations = control.NewOperations(control.OperationsOptions{
@@ -181,6 +210,7 @@ func New(options Options) *Server {
 			ModelCatalog:     options.ModelCatalog,
 			RuntimeInstaller: options.RuntimeInstaller,
 			Maintenance:      options.Maintenance,
+			Benchmark:        options.Benchmark,
 		})
 	}
 	s.wireProxyObservation()
@@ -189,6 +219,9 @@ func New(options Options) *Server {
 
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
+		if s.desktopSession != nil {
+			s.desktopSession.Close()
+		}
 		s.lifecycleCancel()
 		if s.operations != nil {
 			s.operations.Close()
@@ -211,10 +244,20 @@ func (s *Server) Close() {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerNativeRoutes(mux)
+	if s.desktopSession != nil {
+		mux.HandleFunc(DesktopSessionPath, s.desktopSession.handleExchange)
+	}
 	mux.HandleFunc("/v1/", s.handleProxy)
 	mux.HandleFunc("/v1", s.handleProxy)
+	if s.serveUI {
+		mux.Handle("/", spaHandler{assets: s.uiAssets})
+	}
 
-	return s.withCORS(mux)
+	var handler http.Handler = mux
+	if s.desktopSession != nil {
+		handler = s.desktopSession.middleware(handler)
+	}
+	return s.withCORS(handler)
 }
 
 func (s *Server) handleHardware(w http.ResponseWriter, r *http.Request) {
@@ -251,7 +294,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		WriteActionAPIError(w, ErrActionMethodNotAllowed)
 		return
 	}
-	if s.commandBus != nil {
+	if s.modelCatalog == nil && s.commandBus != nil {
 		s.handleGetStateModels(w, r)
 		return
 	}
@@ -640,9 +683,7 @@ func (s *Server) statusResponse(ctx context.Context) StatusResponse {
 		if nextStatus.Detail != "" {
 			detail = nextStatus.Detail
 		}
-		if isUnavailableRuntimeState(nextStatus.State) {
-			state = "unavailable"
-		}
+		state = runtimeAvailability(nextStatus.State)
 	}
 
 	if s.proxy != nil {
@@ -659,11 +700,15 @@ func (s *Server) statusResponse(ctx context.Context) StatusResponse {
 			persistenceError = err.Error()
 		}
 	}
+	backends := s.backendStatuses(ctx, runtimeState)
+	for index := range backends {
+		backends[index].Detail = publicDiagnosticText(backends[index].Detail)
+	}
 
 	return StatusResponse{
 		State:            state,
-		Backends:         s.backendStatuses(ctx, runtimeState),
-		Detail:           detail,
+		Backends:         backends,
+		Detail:           publicDiagnosticText(detail),
 		Persistence:      persistence,
 		PersistenceError: persistenceError,
 		Runtime:          runtimeStatus,
@@ -733,6 +778,26 @@ func (s *Server) handleModelDownload(w http.ResponseWriter, r *http.Request) {
 		WriteActionAPIError(w, actionAPIError(http.StatusBadRequest, "model id is required"))
 		return
 	}
+	if err := catalog.ValidateDownloadSource(request.Source); err != nil {
+		WriteActionAPIError(w, actionAPIError(http.StatusBadRequest, err.Error()))
+		return
+	}
+	found := false
+	for _, entry := range s.modelCatalog.Entries() {
+		if entry.ID != request.ID {
+			continue
+		}
+		found = true
+		if entry.State == catalog.StateDownloading {
+			WriteActionAPIError(w, actionAPIError(http.StatusConflict, "model "+request.ID+" is already downloading"))
+			return
+		}
+		break
+	}
+	if !found {
+		WriteActionAPIError(w, actionAPIError(http.StatusBadRequest, "model catalog entry "+request.ID+" not found"))
+		return
+	}
 
 	if s.operations == nil {
 		WriteActionAPIError(w, actionAPIError(http.StatusServiceUnavailable, "operations are not configured"))
@@ -746,49 +811,42 @@ func (s *Server) handleModelDownload(w http.ResponseWriter, r *http.Request) {
 	op, err := s.operations.DownloadModel(r.Context(), control.OperationRequest{ID: id, Source: store.SourceAPI}, request)
 	if err == nil {
 		op.Start()
-		result := <-op.Done
-		op.Finish()
-		entry := result.Model
-		err = result.Err
-		if err == nil {
-			w.Header().Set("content-type", "application/json")
-			if err := json.NewEncoder(w).Encode(struct {
-				Model catalog.Entry `json:"model"`
-			}{
-				Model: entry,
-			}); err != nil {
-				WriteActionAPIError(w, actionAPIError(http.StatusInternalServerError, "encode model download response"))
-			}
-			return
-		}
-	}
-	if err != nil {
-		if errors.Is(err, catalog.ErrInvalidDownloadSource) {
-			WriteActionAPIError(w, actionAPIError(http.StatusBadRequest, err.Error()))
-			return
-		}
-		WriteActionAPIError(w, actionAPIError(http.StatusBadGateway, err.Error()))
+		go finishOperation(op)
+		WriteActionJSONStatus(w, http.StatusAccepted, struct {
+			ActionID store.ActionID      `json:"actionId"`
+			TaskID   store.TaskID        `json:"taskId"`
+			Revision store.StateRevision `json:"revision"`
+		}{ActionID: op.ActionID, TaskID: op.TaskID, Revision: op.Revision})
 		return
 	}
-
+	if errors.Is(err, catalog.ErrInvalidDownloadSource) {
+		WriteActionAPIError(w, actionAPIError(http.StatusBadRequest, err.Error()))
+		return
+	}
+	WriteActionAPIError(w, operationActionAPIError(err))
 }
 
 func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		allowed := s.isAllowedOrigin(origin)
+		if origin != "" && !allowed {
+			http.Error(w, "origin is not allowed", http.StatusForbidden)
+			return
+		}
 		if allowed {
 			w.Header().Set("Access-Control-Allow-Origin", normalizeOrigin(origin))
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Headers", "content-type")
+			if s.desktopSession != nil {
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Allow-Headers", "authorization,content-type")
+			} else {
+				w.Header().Set("Access-Control-Allow-Headers", "content-type")
+			}
 			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS")
 		}
 
 		if r.Method == http.MethodOptions {
-			if origin != "" && !allowed {
-				http.Error(w, "origin is not allowed", http.StatusForbidden)
-				return
-			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

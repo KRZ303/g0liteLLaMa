@@ -116,6 +116,28 @@ func cloneBackendStatuses(statuses []BackendStatus) []BackendStatus {
 	return cloned
 }
 
+// runtimeAvailability maps a runner lifecycle state to the availability value
+// reported by /g0litellama/v1/status. Readiness is an explicit allowlist so an
+// unrecognised or not-yet-ready state reports the core as unavailable instead
+// of silently claiming it is ready.
+//
+// The states are spelled out rather than taken from internal/supervisor because
+// that package's own tests import this one, so importing it here would be a
+// cycle. runtime_state_test.go pins these strings to the supervisor constants.
+func runtimeAvailability(state string) string {
+	switch state {
+	case "running", "external":
+		return "available"
+	case "starting":
+		return "starting"
+	case "":
+		// No runtime is reporting at all; keep the process-level default.
+		return "available"
+	default:
+		return "unavailable"
+	}
+}
+
 func isUnavailableRuntimeState(state string) bool {
-	return state == "unavailable" || state == "exited"
+	return runtimeAvailability(state) == "unavailable"
 }

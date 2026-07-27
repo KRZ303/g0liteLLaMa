@@ -2,10 +2,12 @@ package platform
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const (
@@ -29,6 +31,8 @@ type applicationHomeConfig struct {
 	Home      string `json:"home"`
 	ModelPath string `json:"modelPath,omitempty"`
 }
+
+var applicationHomeConfigMu sync.Mutex
 
 // ResolveApplicationHome chooses one root for all application-owned data.
 func ResolveApplicationHome(explicitRoot string, executablePath string) (ApplicationHome, error) {
@@ -98,17 +102,17 @@ func SaveApplicationHome(value string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("get current directory: %w", err)
 	}
-	resolved, err := resolveHomePath(value, cwd, home)
+	resolved, err := resolveSavedPath(value, cwd, home, "application home")
 	if err != nil {
 		return "", err
 	}
-	if err := validateHomePath(resolved); err != nil {
+	if err := validateSavedStoragePath(resolved, "application home"); err != nil {
 		return "", err
 	}
 	configPath := filepath.Join(home, applicationDirName, "config.json")
-	config, _ := readApplicationHomeConfig(configPath)
-	config.Home = resolved
-	if err := writeApplicationHomeConfig(configPath, config); err != nil {
+	if err := updateApplicationHomeConfig(configPath, func(config *applicationHomeConfig) {
+		config.Home = resolved
+	}); err != nil {
 		return "", err
 	}
 	return resolved, nil
@@ -124,17 +128,31 @@ func SaveModelPath(value string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("get current directory: %w", err)
 	}
-	resolved, err := resolveStoragePath(value, cwd, home, "model folder")
+	resolved, err := resolveSavedPath(value, cwd, home, "model folder")
 	if err != nil {
 		return "", err
 	}
+	if err := validateSavedStoragePath(resolved, "model folder"); err != nil {
+		return "", err
+	}
 	configPath := filepath.Join(home, applicationDirName, "config.json")
-	config, _ := readApplicationHomeConfig(configPath)
-	config.ModelPath = resolved
-	if err := writeApplicationHomeConfig(configPath, config); err != nil {
+	if err := updateApplicationHomeConfig(configPath, func(config *applicationHomeConfig) {
+		config.ModelPath = resolved
+	}); err != nil {
 		return "", err
 	}
 	return resolved, nil
+}
+
+func updateApplicationHomeConfig(path string, update func(*applicationHomeConfig)) error {
+	applicationHomeConfigMu.Lock()
+	defer applicationHomeConfigMu.Unlock()
+	config, err := readApplicationHomeConfig(path)
+	if err != nil {
+		return err
+	}
+	update(&config)
+	return writeApplicationHomeConfig(path, config)
 }
 
 func readApplicationHomeConfig(path string) (applicationHomeConfig, error) {
@@ -167,15 +185,20 @@ func writeApplicationHomeConfig(path string, config applicationHomeConfig) error
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	if _, err = tmp.Write(append(data, '\n')); err == nil {
-		err = tmp.Close()
-	} else {
-		_ = tmp.Close()
+	if err = tmp.Chmod(0o600); err == nil {
+		_, err = tmp.Write(append(data, '\n'))
 	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	err = errors.Join(err, tmp.Close())
 	if err != nil {
-		return err
+		return fmt.Errorf("write application home config: %w", err)
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("replace application home config: %w", err)
+	}
+	return nil
 }
 
 // ResolveApplicationRoot remains as the narrow path-only compatibility helper.
@@ -197,6 +220,17 @@ func resolveStoragePath(value string, cwd string, home string, label string) (st
 		return "", err
 	}
 	return resolved, nil
+}
+
+func resolveSavedPath(value string, cwd string, home string, label string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", fmt.Errorf("%s is empty; choose an absolute directory", label)
+	}
+	if value != "~" && !strings.HasPrefix(value, "~/") && !strings.HasPrefix(value, `~\`) && !filepath.IsAbs(value) {
+		return "", fmt.Errorf("%s must be an absolute path", label)
+	}
+	return resolvePath(value, cwd, home, label)
 }
 
 func resolvePath(value string, cwd string, home string, label string) (string, error) {
@@ -223,6 +257,41 @@ func validateStoragePath(path string, label string) error {
 	}
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("inspect %s %q: %w", label, path, err)
+	}
+	return nil
+}
+
+func validateSavedStoragePath(path string, label string) error {
+	if err := validateStoragePath(path, label); err != nil {
+		return err
+	}
+	if filepath.Dir(path) == path {
+		return fmt.Errorf("%s %q is unsafe; choose a dedicated directory", label, path)
+	}
+	probeRoot := path
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		probeRoot = filepath.Dir(path)
+		info, err = os.Stat(probeRoot)
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%s parent %q does not exist; create it first", label, probeRoot)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("inspect %s parent %q: %w", label, probeRoot, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s parent %q is not a directory", label, probeRoot)
+	}
+	probe, err := os.CreateTemp(probeRoot, ".g0litellama-write-test-*")
+	if err != nil {
+		return fmt.Errorf("%s %q is not writable; choose a writable directory: %w", label, path, err)
+	}
+	probeName := probe.Name()
+	closeErr := probe.Close()
+	removeErr := os.Remove(probeName)
+	if closeErr != nil || removeErr != nil {
+		return fmt.Errorf("validate writable %s %q: %w", label, path, errors.Join(closeErr, removeErr))
 	}
 	return nil
 }

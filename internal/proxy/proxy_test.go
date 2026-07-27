@@ -9,6 +9,33 @@ import (
 	"testing"
 )
 
+func TestNewBoundsOnlyRunnerTargetedResponseHeaderWait(t *testing.T) {
+	t.Parallel()
+
+	p, err := New("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, ok := p.Transport().(*runnerTargetRoundTripper)
+	if !ok {
+		t.Fatalf("transport = %T, want *runnerTargetRoundTripper", p.Transport())
+	}
+	global, ok := transport.global.(*http.Transport)
+	if !ok {
+		t.Fatalf("global transport = %T, want *http.Transport", transport.global)
+	}
+	if global.ResponseHeaderTimeout != 0 {
+		t.Fatalf("global response header timeout = %s, want unbounded", global.ResponseHeaderTimeout)
+	}
+	targeted, ok := transport.targeted.(*http.Transport)
+	if !ok {
+		t.Fatalf("targeted transport = %T, want *http.Transport", transport.targeted)
+	}
+	if targeted.ResponseHeaderTimeout != defaultResponseHeaderTimeout {
+		t.Fatalf("targeted response header timeout = %s, want %s", targeted.ResponseHeaderTimeout, defaultResponseHeaderTimeout)
+	}
+}
+
 func TestProxyForwardsV1Requests(t *testing.T) {
 	t.Parallel()
 

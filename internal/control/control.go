@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"g0litellama/internal/backendprobe"
+	"g0litellama/internal/benchmark"
 	"g0litellama/internal/catalog"
 	"g0litellama/internal/runtimeinstaller"
 	"g0litellama/internal/store"
@@ -21,7 +22,11 @@ const (
 	RuntimeModeDebug   RuntimeMode = "debug"
 )
 
-var ErrRunnerNotFound = errors.New("runner not found")
+var (
+	ErrRunnerNotFound  = errors.New("runner not found")
+	ErrBenchmarkActive = errors.New("a benchmark is already running")
+	ErrOperationActive = errors.New("operation state path is already active")
+)
 
 const (
 	MaintenanceResetConfirmation = "RESET APP STATE"
@@ -184,6 +189,7 @@ type Operations interface {
 	InstallRuntime(context.Context, OperationRequest, string) (Operation, error)
 	DeleteRuntime(context.Context, OperationRequest, string) (Operation, error)
 	ProbeBackends(context.Context, OperationRequest, backendprobe.Request) (Operation, error)
+	StartBenchmark(context.Context, OperationRequest, string, string) (Operation, error)
 	Cancel(context.Context, TaskCancellation) (TaskCancellationResult, error)
 	Active(store.TaskID) bool
 	Close()
@@ -226,6 +232,7 @@ type OperationResult struct {
 	Runner    RunnerSnapshot
 	Model     catalog.Entry
 	Candidate runtimeinstaller.Candidate
+	Benchmark benchmark.Report
 	Err       error
 }
 
@@ -238,6 +245,17 @@ type OperationPanicError struct {
 func (e *OperationPanicError) Error() string {
 	return fmt.Sprintf("operation panic: %v", e.Value)
 }
+
+type OperationActiveError struct {
+	StatePath store.StatePath
+	TaskID    store.TaskID
+}
+
+func (e *OperationActiveError) Error() string {
+	return fmt.Sprintf("operation state path %q is already active as task %q", e.StatePath, e.TaskID)
+}
+
+func (e *OperationActiveError) Unwrap() error { return ErrOperationActive }
 
 type TaskCancellation struct {
 	TaskID  store.TaskID

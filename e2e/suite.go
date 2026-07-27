@@ -126,6 +126,12 @@ func PlanRuntimeBackendCombos(options SuiteOptions) (RuntimeBackendPlan, error) 
 		plan.skipReason = "backend config has no working:true combos: " + configPath
 		return plan, nil
 	}
+	acceleratedRuntime := make(map[string]bool)
+	for _, item := range working {
+		if item.Backend != "cpu" {
+			acceleratedRuntime[item.Runtime] = true
+		}
+	}
 
 	modelRoot := strings.TrimSpace(options.ModelRoot)
 	if modelRoot == "" {
@@ -140,6 +146,9 @@ func PlanRuntimeBackendCombos(options SuiteOptions) (RuntimeBackendPlan, error) 
 	llamaVariants := discoverLlamaRuntimeVariants(repoRoot, options)
 
 	for _, item := range working {
+		if item.Backend == "cpu" && acceleratedRuntime[item.Runtime] {
+			continue
+		}
 		roles := []string{"main"}
 		if item.Runtime == "llamacpp" {
 			roles = []string{"main", "embedding", "reranking"}

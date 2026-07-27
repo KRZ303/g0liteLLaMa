@@ -22,6 +22,18 @@ func TestWizardProfilesAreSeparatedByDeviceAndResetIndependently(t *testing.T) {
 	}
 }
 
+func TestWizardProfilesAreSeparatedByRole(t *testing.T) {
+	state := AppState{}
+	for _, role := range []string{"main", "embedding", "reranking"} {
+		state = RootReduce(state, ActionEnvelope{Type: ActionTypeWizard, Payload: MustPayload(WizardStatePayload{
+			Profile: WizardState{Runtime: "llamacpp", Backend: "cpu", Role: role, OptionOverrides: map[string]string{"role": role}},
+		})})
+	}
+	if got := len(state.Settings.WizardProfiles); got != 3 {
+		t.Fatalf("profiles = %#v, want one per role", state.Settings.WizardProfiles)
+	}
+}
+
 func TestEffectiveSettingsMigratesVersionOneWizardDefaults(t *testing.T) {
 	state := AppState{Settings: SettingsState{
 		Version:        1,

@@ -1,12 +1,20 @@
 import { expect, Key, MouseKey, test } from "@microsoft/tui-test";
 
+// 149 columns instead of 140: running the shipped two-process topology adds the
+// real "[sidecar] connected" segment to the header, which truncated the header
+// notices these specs assert. 149 is the widest viewport that keeps the
+// single-column panel layout these specs were written against.
 test.use({
-  columns: 140,
+  columns: 149,
   rows: 40,
 });
 
+// The fixture binary is built once by `bun run test:tui` before the runner
+// starts, so Ctrl-C reaches the real process instead of a `go run` wrapper.
+// Running it with no flags spawns a separate core child, i.e. the same
+// two-process topology the product ships.
 test.beforeEach(({ terminal }) => {
-  terminal.submit("cd ../.. && go run ./cmd/g0litellama-tui-fixture");
+  terminal.submit("./.bin/g0litellama-tui-fixture");
 });
 
 test.afterEach(({ terminal }) => {
@@ -67,26 +75,33 @@ test("launch wizard advanced options are explicit", async ({ terminal }) => {
   await expect(terminal.getByText("host", { strict: false })).toBeVisible();
 });
 
-test("install page downloads a missing model with fixture services", async ({ terminal }) => {
-  await openInstallByKeyboard(terminal);
+// These two assert the longest header notice in the suite, which needs more
+// width than the file default now that the header also carries the real
+// connection segment.
+test.describe("wide viewport install downloads", () => {
+  test.use({ columns: 200, rows: 40 });
 
-  terminal.write("d");
+  test("install page downloads a missing model with fixture services", async ({ terminal }) => {
+    await openInstallByKeyboard(terminal);
 
-  await expect(terminal.getByText("downloaded model gemma4-gguf", { strict: false })).toBeVisible();
-});
+    terminal.write("d");
 
-test("install page mouse downloads a missing model with fixture services", async ({ terminal }) => {
-  await expect(terminal.getByText("Install", { strict: false })).toBeVisible();
-  clickText(terminal, "Install");
-  await expect(terminal.getByText("Application Home", { strict: false })).toBeVisible();
-  for (let attempt = 0; attempt < 6 && !findText(terminal, "Download"); attempt++) {
-    terminal.keyPress(Key.PageDown);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
+    await expect(terminal.getByText("downloaded model gemma4-gguf", { strict: false })).toBeVisible();
+  });
 
-  clickText(terminal, "Download");
+  test("install page mouse downloads a missing model with fixture services", async ({ terminal }) => {
+    await expect(terminal.getByText("Install", { strict: false })).toBeVisible();
+    clickText(terminal, "Install");
+    await expect(terminal.getByText("Application Home", { strict: false })).toBeVisible();
+    for (let attempt = 0; attempt < 6 && !findText(terminal, "Download"); attempt++) {
+      terminal.keyPress(Key.PageDown);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
 
-  await expect(terminal.getByText("downloaded model gemma4-gguf", { strict: false })).toBeVisible();
+    clickText(terminal, "Download");
+
+    await expect(terminal.getByText("downloaded model gemma4-gguf", { strict: false })).toBeVisible();
+  });
 });
 
 test("setup page runs backend probes from the release UI", async ({ terminal }) => {
@@ -326,11 +341,11 @@ test("wizard command preview edit adds option rows", async ({ terminal }) => {
   expectTextInsideViewport(terminal, "Edit Command Preview");
   expectTextInsideViewport(terminal, "Input");
 
-  terminal.write(" --threads 8");
+  terminal.write(" --parallel 8");
   terminal.keyPress(Key.Enter);
 
-  await expect(terminal.getByText("threads", { strict: false })).toBeVisible();
-  await expect(terminal.getByText("--threads 8", { strict: false })).toBeVisible();
+  await expect(terminal.getByText("parallel", { strict: false })).toBeVisible();
+  await expect(terminal.getByText("-np 8", { strict: false })).toBeVisible();
 });
 
 test("mouse click can switch tabs or activate a visible control", async ({ terminal }) => {
@@ -584,6 +599,44 @@ clickText(terminal, "Chat");
 	await expect(terminal.getByText("liteRT MAIN 2 LR-M-2", { strict: false })).toBeVisible();
 	clickText(terminal, "liteRT MAIN 2 LR-M-2");
   await expect(terminal.getByText("gemma4-litert LR-M-2", { strict: false })).toBeVisible();
+});
+
+// The fixture serves the core's global proxy route and its runner-targeted
+// route from two different upstreams that route on the request path, so this
+// proves the rendered chat actually changes request path when a session picks a
+// runner. A fixture that ignored the path could not tell these apart.
+// Each fixture runner owns its own inference upstream, and every upstream
+// routes on the request path. A completion can therefore only carry
+// ROUTE_<id> if the core forwarded
+// /g0litellama/v1/runners/<id>/chat/completions to that exact runner.
+test("chat distinguishes the per-runner chat paths", async ({ terminal }) => {
+	await openWizardByKeyboard(terminal);
+	terminal.keyPress(Key.Enter);
+	await expectRunnerOverview(terminal, "LR-M-1");
+	await openWizardByKeyboard(terminal);
+	await expect(terminal.getByText("START", { strict: false })).toBeVisible();
+	terminal.keyPress(Key.Enter);
+	await expectRunnerOverview(terminal, "LR-M-2");
+
+	// A new session binds the main runner the chat workspace resolves first.
+	await openChatByKeyboard(terminal);
+	terminal.write("which route");
+	terminal.keyPress(Key.Enter);
+	await expect(terminal.getByText("ROUTE_LR-M-1", { strict: false })).toBeVisible();
+	if (findText(terminal, "ROUTE_LR-M-2")) {
+		throw new Error("LR-M-1 session must not reach the LR-M-2 chat path");
+	}
+
+	rightClickText(terminal, "Chat 1");
+	await expect(terminal.getByText("Change Runner", { strict: false })).toBeVisible();
+	clickText(terminal, "Change Runner");
+	await expect(terminal.getByText("LR-M-2", { strict: false })).toBeVisible();
+	clickText(terminal, "LR-M-2");
+	await expect(terminal.getByText("gemma4-litert LR-M-2", { strict: false })).toBeVisible();
+
+	terminal.write("which route now");
+	terminal.keyPress(Key.Enter);
+	await expect(terminal.getByText("ROUTE_LR-M-2", { strict: false })).toBeVisible();
 });
 
 test("chat bounded settings editor clips long values", async ({ terminal }) => {

@@ -90,6 +90,8 @@ func TestNativeRouteSpecsExposeCapabilityContractRoutes(t *testing.T) {
 		"/g0litellama/v1/status",
 		"/g0litellama/v1/hardware",
 		"/g0litellama/v1/backend-readiness",
+		"/g0litellama/v1/benchmarks",
+		"/g0litellama/v1/benchmarks/{id}",
 		"/g0litellama/v1/ws",
 		"/g0litellama/v1/multimodal",
 		"/g0litellama/v1/models/download",

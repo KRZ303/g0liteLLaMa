@@ -250,6 +250,36 @@ func TestEvaluateRuntimeProbeMatchesLegacyCUDAVersionWithoutMetadata(t *testing.
 	assertSource(t, record.Sources, "runtime-config:llamacpp/cuda14")
 }
 
+func TestManualEnablePreservesFailedProbeAndNeverFabricatesGreen(t *testing.T) {
+	t.Parallel()
+	status := loadStatus(t, `{
+  "version": 1,
+  "revision": 7,
+  "runtimes": {"llamacpp":{"cuda13":{"working":false,"testedAt":"2026-07-23T10:00:00Z","output":"driver missing"}}},
+  "overrides": {"llamacpp":{"cuda":true}}
+}`)
+	report := Evaluate(hardware.Inventory{OS: "linux", GPUs: []hardware.GPU{{Name: "NVIDIA", Vendor: "NVIDIA"}}}, status)
+	record := findRecord(t, report.Backends, "llamacpp", "cuda")
+	if record.DetectedState == "available" || record.ProbeState != "missing" || record.Override != "enabled" || record.EffectiveState != "degraded" {
+		t.Fatalf("separated truth = %#v", record)
+	}
+	if report.Revision != 7 {
+		t.Fatalf("revision=%d", report.Revision)
+	}
+}
+
+func TestEvaluateIncludesEveryStableSupportedBackendFamily(t *testing.T) {
+	t.Parallel()
+	report := Evaluate(hardware.Inventory{OS: "linux", CPU: hardware.CPUInfo{LogicalCores: 8}}, runtimeconfig.Status{})
+	for _, key := range []string{"litert/cpu", "litert/gpu", "litert/npu", "llamacpp/cpu", "llamacpp/gpu", "llamacpp/metal", "llamacpp/cuda", "llamacpp/openvino", "llamacpp/vulkan", "llamacpp/sycl"} {
+		parts := strings.Split(key, "/")
+		record := findRecord(t, report.Backends, parts[0], parts[1])
+		if record.Key != key || record.DetectedState == "" || record.ProbeState == "" || record.Override == "" || record.EffectiveState == "" || record.Devices == nil {
+			t.Fatalf("incomplete %s record: %#v", key, record)
+		}
+	}
+}
+
 func findRecord(t *testing.T, records []Record, runtime string, backend string) Record {
 	t.Helper()
 	for _, record := range records {

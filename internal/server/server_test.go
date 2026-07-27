@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"g0litellama/internal/catalog"
+	"g0litellama/internal/control"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/store"
 	"g0litellama/internal/supervisor"
@@ -147,6 +148,43 @@ func TestStatusReportsExternalRuntimeAsAvailable(t *testing.T) {
 	assertBackendState(t, body.Backends, "cpu", "available")
 	assertBackendState(t, body.Backends, "gpu", "available")
 	assertBackendState(t, body.Backends, "npu", "available")
+}
+
+func TestStatusRedactsRuntimeAndBackendDiagnostics(t *testing.T) {
+	t.Parallel()
+	runtimeDiagnostic := "runtime failed at https://runtime-user:runtime-diagnostic-secret@runtime.invalid/start?token=runtime-query-secret"
+	backendDiagnostic := "probe failed: GET https://probe-user:probe-diagnostic-secret@runner.invalid/v1/models?token=probe-query-secret"
+	runtimeStatus := RuntimeStatus{State: "running", Detail: runtimeDiagnostic}
+	backendStatus := BackendStatus{Backend: "cpu", State: "unavailable", Detail: backendDiagnostic}
+	upstreamProxy, err := proxy.New("http://127.0.0.1:9381")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := New(Options{
+		Proxy:           upstreamProxy,
+		RuntimeReporter: func() RuntimeStatus { return runtimeStatus },
+		BackendReporter: func(context.Context) ([]BackendStatus, error) { return []BackendStatus{backendStatus}, nil },
+	}).Handler()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/g0litellama/v1/status", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	for _, leaked := range []string{"http://", "https://", "runtime-user", "runtime-diagnostic-secret", "runtime-query-secret", "probe-user", "probe-diagnostic-secret", "probe-query-secret"} {
+		if strings.Contains(recorder.Body.String(), leaked) {
+			t.Fatalf("status leaked %q: %s", leaked, recorder.Body.String())
+		}
+	}
+	var response StatusResponse
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Detail != redactedCommandValue || response.Runtime == nil || response.Runtime.Detail != redactedCommandValue || len(response.Backends) != 1 || response.Backends[0].Detail != redactedCommandValue {
+		t.Fatalf("redacted status = %#v", response)
+	}
+	if runtimeStatus.Detail != runtimeDiagnostic || backendStatus.Detail != backendDiagnostic {
+		t.Fatalf("public status mapping mutated internal diagnostics: runtime=%#v backend=%#v", runtimeStatus, backendStatus)
+	}
 }
 
 func TestStatusUsesBackendReporterWhenAvailable(t *testing.T) {
@@ -492,11 +530,22 @@ func TestModelDownloadEndpointDownloadsCatalogEntry(t *testing.T) {
 	t.Setenv("HF_TOKEN", "hf_secret")
 
 	var sawAuth string
+	started := make(chan struct{})
+	release := make(chan struct{})
 	modelHost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawAuth = r.Header.Get("Authorization")
+		close(started)
+		<-release
 		_, _ = io.WriteString(w, "model-data")
 	}))
 	t.Cleanup(modelHost.Close)
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
 
 	modelCatalog := catalog.NewDefault(
 		t.TempDir(),
@@ -506,29 +555,52 @@ func TestModelDownloadEndpointDownloadsCatalogEntry(t *testing.T) {
 	handler := New(Options{
 		ModelCatalog: modelCatalog,
 	}).Handler()
+	requestContext, cancelRequest := context.WithCancel(context.Background())
 	req := httptest.NewRequest(
 		http.MethodPost,
 		"/g0litellama/v1/models/download",
 		strings.NewReader(`{"id":"gemma4-gguf"}`),
-	)
+	).WithContext(requestContext)
 	rec := httptest.NewRecorder()
 
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusAccepted, rec.Body.String())
 	}
-	if sawAuth != "Bearer hf_secret" {
-		t.Fatalf("authorization = %q, want bearer token", sawAuth)
+	var accepted struct {
+		TaskID store.TaskID `json:"taskId"`
 	}
-	var body struct {
-		Model catalog.Entry `json:"model"`
+	if err := json.NewDecoder(rec.Body).Decode(&accepted); err != nil || accepted.TaskID == "" {
+		t.Fatalf("decode accepted task: %#v, %v", accepted, err)
 	}
-	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
-		t.Fatalf("decode model: %v", err)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("download did not reach upstream")
 	}
-	if body.Model.ID != "gemma4-gguf" || body.Model.State != catalog.StatePresent {
-		t.Fatalf("model = %#v, want downloaded gemma4-gguf", body.Model)
+	duplicate := httptest.NewRecorder()
+	handler.ServeHTTP(duplicate, httptest.NewRequest(http.MethodPost, "/g0litellama/v1/models/download", strings.NewReader(`{"id":"gemma4-gguf"}`)))
+	if duplicate.Code != http.StatusConflict {
+		t.Fatalf("duplicate status = %d, want %d: %s", duplicate.Code, http.StatusConflict, duplicate.Body.String())
+	}
+	cancelRequest()
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	var downloaded catalog.Entry
+	for time.Now().Before(deadline) {
+		for _, entry := range modelCatalog.Entries() {
+			if entry.ID == "gemma4-gguf" {
+				downloaded = entry
+			}
+		}
+		if downloaded.State == catalog.StatePresent {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if sawAuth != "Bearer hf_secret" || downloaded.State != catalog.StatePresent {
+		t.Fatalf("authorization = %q, model = %#v", sawAuth, downloaded)
 	}
 }
 
@@ -553,6 +625,29 @@ func TestModelDownloadEndpointRejectsMalformedSourceAsBadRequest(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "share-secret") {
 		t.Fatalf("response leaked source token: %s", rec.Body.String())
 	}
+}
+
+func TestModelDownloadEndpointMapsOperationStatePathConflict(t *testing.T) {
+	modelCatalog := catalog.NewDefault(t.TempDir())
+	handler := New(Options{
+		ModelCatalog: modelCatalog,
+		Operations:   activeModelOperations{statePath: "models.gemma4-gguf.download", taskID: "existing-download"},
+	}).Handler()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/g0litellama/v1/models/download", strings.NewReader(`{"id":"gemma4-gguf"}`)))
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d: %s", recorder.Code, http.StatusConflict, recorder.Body.String())
+	}
+}
+
+type activeModelOperations struct {
+	control.Operations
+	statePath store.StatePath
+	taskID    store.TaskID
+}
+
+func (o activeModelOperations) DownloadModel(context.Context, control.OperationRequest, catalog.DownloadRequest) (control.Operation, error) {
+	return control.Operation{}, &control.OperationActiveError{StatePath: o.statePath, TaskID: o.taskID}
 }
 
 func TestRunnerEndpointsCreateListAndControlRunner(t *testing.T) {
@@ -597,6 +692,9 @@ func TestRunnerEndpointsCreateListAndControlRunner(t *testing.T) {
 			http.StatusCreated,
 			createRec.Body.String(),
 		)
+	}
+	if strings.Contains(createRec.Body.String(), `"upstream"`) || strings.Contains(createRec.Body.String(), "http://127.0.0.1:9492") {
+		t.Fatalf("create response leaked runner upstream: %s", createRec.Body.String())
 	}
 	var createBody struct {
 		Runner RunnerSnapshot `json:"runner"`
@@ -666,6 +764,9 @@ func TestRunnerEndpointsCreateListAndControlRunner(t *testing.T) {
 
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("list status = %d, want %d", listRec.Code, http.StatusOK)
+	}
+	if strings.Contains(listRec.Body.String(), `"upstream"`) || strings.Contains(listRec.Body.String(), "http://127.0.0.1:9492") {
+		t.Fatalf("list response leaked runner upstream: %s", listRec.Body.String())
 	}
 	var listBody RunnerSnapshotResponse
 	if err := json.NewDecoder(listRec.Body).Decode(&listBody); err != nil {
