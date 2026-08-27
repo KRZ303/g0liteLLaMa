@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 2,
+  "packageVersion": "0.15.0",
+  "upstreamCommit": "2117fc4314670e00047bc8469783f02a68c33f0c",
+  "patches": [
+    {
+      "sourcePath": "python/litert_lm/engine.py",
+      "installedModulePath": "litert_lm/engine.py",
+      "beforeSha256": "80b0ad2fe287979890986b2f53713a32bc112c737f88270c39a680a586069895",
+      "afterSha256": "5aa7866ae22f0bec226a12ec3d64d7a58bfc2486a2120826f616b0c2014893dd",
+      "replacements": [
+        {
+          "old": "    if self.activation_data_type is not None:\n      self._lib.litert_lm_engine_settings_set_activation_data_type(\n          settings, self.activation_data_type.value\n      )\n    lora_rank = (\n",
+          "new": "    if self.activation_data_type is not None:\n      self._lib.litert_lm_engine_settings_set_activation_data_type(\n          settings, self.activation_data_type.value\n      )\n    if (\n        isinstance(self.backend, interfaces.GPU)\n        and self.backend.gpu_decode_steps_per_sync is not None\n    ):\n      self._lib.litert_lm_engine_settings_set_gpu_decode_steps_per_sync(\n          settings, self.backend.gpu_decode_steps_per_sync\n      )\n    lora_rank = (\n"
+        }
+      ]
+    },
+    {
+      "sourcePath": "python/litert_lm_cli/config_schema.json",
+      "installedModulePath": "litert_lm_cli/config_schema.json",
+      "beforeSha256": "ff45b3fe1fab6a1993e32197c55e6926583f30ea20ff0b4af1811be3d5af9155",
+      "afterSha256": "93965261128afd7d22583ce16bd786865b6525aee2711c36a0fe75d41bba4f04",
+      "replacements": [
+        {
+          "old": "        \"cache\": {\n          \"type\": \"string\",\n          \"enum\": [\"disk\", \"memory\", \"no\"],\n          \"$comment\": \"Added in version 0.15.0\"\n        },\n        \"max_num_tokens\": {\n",
+          "new": "        \"cache\": {\n          \"type\": \"string\",\n          \"enum\": [\"disk\", \"memory\", \"no\"],\n          \"$comment\": \"Added in version 0.15.0\"\n        },\n        \"cache_dir\": {\n          \"type\": \"string\",\n          \"$comment\": \"Managed compatibility patch for version 0.15.0\"\n        },\n        \"max_num_tokens\": {\n"
+        }
+      ]
+    },
+    {
+      "sourcePath": "python/litert_lm_cli/config.py",
+      "installedModulePath": "litert_lm_cli/config.py",
+      "beforeSha256": "6c2b5ebe21e7871cf6a4b5c7ccacbd2080d8fd617a8a9efb8a0c557d2558c091",
+      "afterSha256": "24fa8cd330e6b7880d0bb9b569e5ec83937047a871de4f1b0913bcb0661fffe9",
+      "replacements": [
+        {
+          "old": "KEY_CACHE = \"cache\"\nKEY_MAX_NUM_TOKENS = \"max_num_tokens\"\n",
+          "new": "KEY_CACHE = \"cache\"\nKEY_CACHE_DIR = \"cache_dir\"\nKEY_MAX_NUM_TOKENS = \"max_num_tokens\"\n"
+        },
+        {
+          "old": "  cache: str | None = None\n  max_num_tokens: int | None = None\n",
+          "new": "  cache: str | None = None\n  cache_dir: str | None = None\n  max_num_tokens: int | None = None\n"
+        },
+        {
+          "old": "    if other.cache is not None:\n      self.cache = other.cache\n    if other.max_num_tokens is not None:\n",
+          "new": "    if other.cache is not None:\n      self.cache = other.cache\n    if other.cache_dir is not None:\n      self.cache_dir = other.cache_dir\n    if other.max_num_tokens is not None:\n"
+        },
+        {
+          "old": "      cache=data.get(KEY_CACHE),\n      max_num_tokens=data.get(KEY_MAX_NUM_TOKENS),\n",
+          "new": "      cache=data.get(KEY_CACHE),\n      cache_dir=data.get(KEY_CACHE_DIR),\n      max_num_tokens=data.get(KEY_MAX_NUM_TOKENS),\n"
+        }
+      ]
+    },
+    {
+      "sourcePath": "python/litert_lm_cli/commands/serve_util.py",
+      "installedModulePath": "litert_lm_cli/commands/serve_util.py",
+      "beforeSha256": "c6c680db3506721fbf8b4564effb33d751cd0ac008a2c4071e9ff07449867d38",
+      "afterSha256": "1534f03cc8d04f6efe5562250a0ff45f74a13867ad056f05d637d4c6e793a87f",
+      "replacements": [
+        {
+          "old": "    max_num_tokens: The maximum number of tokens configured for the current\n      engine, or None.\n    vision_backend: The hardware backend used for vision encoding, or None.\n",
+          "new": "    max_num_tokens: The maximum number of tokens configured for the current\n      engine, or None.\n    cache_dir: The compiled artifact cache directory for the current engine, or\n      None.\n    vision_backend: The hardware backend used for vision encoding, or None.\n"
+        },
+        {
+          "old": "    self.max_num_tokens: int | None = None\n    self.vision_backend: litert_lm.Backend | None = None\n",
+          "new": "    self.max_num_tokens: int | None = None\n    self.cache_dir: str | None = None\n    self.vision_backend: litert_lm.Backend | None = None\n"
+        },
+        {
+          "old": "  cache = model.resolve_config_option(None, m, \"cache\")\n  cache_dir_val = common.cache_dir_value_from_cache_mode(cache)\n",
+          "new": "  cache = model.resolve_config_option(None, m, \"cache\")\n  cache_dir = model.resolve_config_option(None, m, \"cache_dir\")\n  cache_dir_val = (\n      cache_dir\n      if cache == \"disk\" and cache_dir is not None\n      else common.cache_dir_value_from_cache_mode(cache)\n  )\n"
+        },
+        {
+          "old": "        and server.max_num_tokens == resolved_max_num_tokens\n        and server.vision_backend == vision_backend\n",
+          "new": "        and server.max_num_tokens == resolved_max_num_tokens\n        and server.cache_dir == cache_dir_val\n        and server.vision_backend == vision_backend\n"
+        },
+        {
+          "old": "    server.max_num_tokens = None\n    server.vision_backend = None\n",
+          "new": "    server.max_num_tokens = None\n    server.cache_dir = None\n    server.vision_backend = None\n"
+        },
+        {
+          "old": "  server.max_num_tokens = resolved_max_num_tokens\n  server.vision_backend = vision_backend\n",
+          "new": "  server.max_num_tokens = resolved_max_num_tokens\n  server.cache_dir = cache_dir_val\n  server.vision_backend = vision_backend\n"
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { Check, ChevronLeft, ChevronRight, Clipboard, RefreshCw, Rocket, RotateCcw, Save, SlidersHorizontal } from 'lucide-svelte';
+  import { Check, Clipboard, RefreshCw, Rocket, RotateCcw, Save, SlidersHorizontal } from 'lucide-svelte';
 
   import { ApiError, type ApiClient } from '../../lib/api';
   import type { Task, WorkspaceSnapshot } from '../../lib/workspace';
@@ -11,11 +11,13 @@
     isStaleLaunchPlan,
     sameLaunchProfileKey,
     selectionForLaunchProfile,
+    validateGPUDecodeSteps,
     type LaunchDiscovery,
     type LaunchModel,
     type LaunchMutation,
     type LaunchOption,
     type LaunchPlan,
+    type LaunchPreset,
     type LaunchRole,
     type LaunchSelection,
     type RecoveryCandidate,
@@ -25,6 +27,7 @@
 
   let {
     api,
+    preset = {},
     snapshot,
     taskBusy,
     onCancelTask,
@@ -34,6 +37,7 @@
     onAnnounce,
   }: {
     api?: ApiClient;
+    preset?: LaunchPreset;
     snapshot?: WorkspaceSnapshot;
     taskBusy: Readonly<Record<string, boolean>>;
     onCancelTask: (id: string) => void;
@@ -43,7 +47,6 @@
     onAnnounce: (message: string) => void;
   } = $props();
 
-  let stage = $state(0);
   let discovery = $state<LaunchDiscovery>();
   let selection = $state<LaunchSelection>();
   let plan = $state<LaunchPlan>();
@@ -51,6 +54,7 @@
   let recovery = $state<RecoveryCandidate>();
   let loading = $state(true);
   let planning = $state(false);
+  let planRevision = 0;
   let launching = $state(false);
   let profileBusy = $state(false);
   let error = $state('');
@@ -59,14 +63,15 @@
   let openedRunnerID = $state('');
   let skippedRecoveryPort = $state<number>();
   let recoveryDialog = $state<HTMLDialogElement>();
+  let gpuDecodeDraft = $state<string>();
+  let gpuDecodeError = $state('');
+  let optionFilter = $state('');
 
   const launchAPI = () => api === undefined ? undefined : createLaunchAPI(api);
-  const models = () => discovery?.models.filter((model) => model.role === selection?.role) ?? [];
-  const selectedModel = () => discovery?.models.find((model) => model.id === selection?.modelId);
-  const runtimeMatchesModel = (runtimeID: string) => {
-    const model = selectedModel();
-    return model === undefined || model.runtime === runtimeID;
-  };
+  const models = () => discovery?.models.filter((model) =>
+    model.role === selection?.role &&
+    model.state === 'present' &&
+    (selection?.runtime === '' || model.runtime === selection?.runtime)) ?? [];
   const runtime = () => discovery?.runtimes.find((candidate) => candidate.id === selection?.runtime);
   const variants = () => selection?.runtime === 'llamacpp'
     ? discovery?.variants.filter((candidate) => candidate.backend === selection?.backend) ?? []
@@ -76,16 +81,25 @@
   const options = () => selection === undefined || discovery === undefined
     ? []
     : applicableLaunchOptions(discovery.options, selection);
+  const filteredOptions = () => {
+    const all = options();
+    if (optionFilter.trim() === '') return all;
+    const q = optionFilter.trim().toLowerCase();
+    return all.filter((opt) =>
+      (opt.long || '').toLowerCase().includes(q) ||
+      (opt.short || '').toLowerCase().includes(q) ||
+      (opt.id || '').toLowerCase().includes(q) ||
+      (opt.description || '').toLowerCase().includes(q));
+  };
   const launchTask = (): Task | undefined => snapshot?.tasks.find((task) => task.id === launchMutation?.taskId);
   const roleLabel = (role: LaunchRole) => role === 'main' ? 'Main' : role === 'embedding' ? 'Embedding' : 'Reranking';
   const modelLabel = (model: LaunchModel) => model.filename || model.id;
-  const stageReady = () => {
-    if (selection === undefined) return false;
-    if (stage === 0) return selection.modelId !== '';
-    if (stage === 1) return selection.modelId !== '' && selection.runtime !== '' && selection.backend !== '' &&
-      (selection.runtime !== 'llamacpp' || selection.variant !== '');
-    return plan !== undefined && plan.blockers.length === 0 && recovery === undefined;
-  };
+
+  const step1Complete = () => selection !== undefined && selection.modelId !== '';
+  const step2Complete = () => step1Complete() && selection !== undefined && selection.runtime !== '' && selection.backend !== '' &&
+    (selection.runtime !== 'llamacpp' || selection.variant !== '') &&
+    (selection.portAuto || (selection.port >= 1 && selection.port <= 65535));
+  const readyToLaunch = () => step2Complete() && gpuDecodeError === '' && plan !== undefined && plan.blockers.length === 0 && recovery === undefined;
 
   $effect(() => {
     const task = launchTask();
@@ -106,6 +120,12 @@
     }
   });
 
+  $effect(() => {
+    if (step2Complete() && plan === undefined && !planning && !launching && error === '') {
+      void createPlan();
+    }
+  });
+
   onMount(() => void refreshDiscovery());
 
   export async function refreshDiscovery(): Promise<void> {
@@ -119,8 +139,24 @@
     error = '';
     try {
       discovery = await client.discover();
-      selection = copySelection(discovery.defaultSelection);
-      if (discovery.errors.length > 0) error = discovery.errors.join(' ');
+      const next = copySelection(discovery.defaultSelection);
+      if (preset.role !== undefined) next.role = preset.role;
+      if (preset.runtime !== undefined) next.runtime = preset.runtime;
+      if (preset.modelId !== undefined) {
+        const model = discovery.models.find((candidate) => candidate.id === preset.modelId);
+        if (model !== undefined) {
+          next.modelId = model.id;
+          next.runtime = model.runtime;
+          next.role = model.role;
+        }
+      } else if (preset.runtime !== undefined || preset.role !== undefined) {
+        next.modelId = '';
+      }
+      next.backend = '';
+      next.variant = '';
+      next.device = '';
+      selection = next;
+      resetOptionDrafts();
     } catch (failure) {
       error = message(failure, 'Launch discovery failed.');
     } finally {
@@ -129,6 +165,7 @@
   }
 
   function invalidatePlan(): void {
+    planRevision += 1;
     plan = undefined;
     recovery = undefined;
     launchMutation = undefined;
@@ -137,8 +174,14 @@
     error = '';
   }
 
+  function resetOptionDrafts(): void {
+    gpuDecodeDraft = undefined;
+    gpuDecodeError = '';
+  }
+
   function chooseRole(role: LaunchRole): void {
     if (selection === undefined || discovery === undefined) return;
+    resetOptionDrafts();
     selection.role = role;
     if (!models().some((model) => model.id === selection?.modelId)) selection.modelId = '';
     selection = selectionForLaunchProfile(discovery.profiles, selection);
@@ -146,19 +189,9 @@
     invalidatePlan();
   }
 
-  function chooseRuntime(runtimeID: string): void {
-    if (selection === undefined || discovery === undefined) return;
-    if (!runtimeMatchesModel(runtimeID)) selection.modelId = '';
-    selection.runtime = runtimeID;
-    selection.backend = '';
-    selection.variant = '';
-    selection.device = '';
-    selection = selectionForLaunchProfile(discovery.profiles, selection);
-    invalidatePlan();
-  }
-
   function chooseBackend(backend: string): void {
     if (selection === undefined || discovery === undefined) return;
+    resetOptionDrafts();
     selection.backend = backend;
     selection.variant = '';
     selection.device = '';
@@ -168,6 +201,7 @@
 
   function chooseVariant(name: string): void {
     if (selection === undefined || discovery === undefined) return;
+    resetOptionDrafts();
     selection.variant = name;
     const selectedVariant = discovery.variants.find((candidate) => candidate.name === name);
     const device = selectedVariant?.devices.find((candidate) => candidate.verified);
@@ -179,6 +213,7 @@
 
   function chooseModel(id: string): void {
     if (selection === undefined || discovery === undefined) return;
+    resetOptionDrafts();
     const model = discovery.models.find((candidate) => candidate.id === id);
     if (model !== undefined && model.runtime !== selection.runtime) {
       selection.runtime = model.runtime;
@@ -193,6 +228,7 @@
 
   function chooseDevice(target: string): void {
     if (selection === undefined || discovery === undefined) return;
+    resetOptionDrafts();
     selection.device = target;
     selection = selectionForLaunchProfile(discovery.profiles, selection);
     invalidatePlan();
@@ -222,11 +258,17 @@
   function setOption(option: LaunchOption, value: string | boolean): void {
     if (selection === undefined) return;
     const overrides = { ...selection.optionOverrides };
-    if (value === '' || value === false) delete overrides[option.id];
-    else overrides[option.id] = value === true ? 'true' : value;
+	if (value === '') delete overrides[option.id];
+	else overrides[option.id] = typeof value === 'boolean' ? String(value) : value;
     selection.optionOverrides = overrides;
     selection.removedDefaults = selection.removedDefaults.filter((id) => id !== option.id);
     invalidatePlan();
+  }
+
+  function setGPUDecodeSteps(option: LaunchOption, value: string): void {
+    gpuDecodeDraft = value;
+    gpuDecodeError = validateGPUDecodeSteps(value);
+    if (gpuDecodeError === '') setOption(option, value.trim());
   }
 
   function setDefaultRemoved(option: LaunchOption, removed: boolean): void {
@@ -242,38 +284,34 @@
     invalidatePlan();
   }
 
-  async function next(): Promise<void> {
-    if (stage === 0) {
-      stage = 1;
-      return;
-    }
-    if (stage === 1) await createPlan();
-  }
-
   async function createPlan(): Promise<void> {
     const client = launchAPI();
     if (client === undefined || selection === undefined || discovery === undefined) return;
     planning = true;
+    const revision = planRevision;
     error = '';
     recovery = undefined;
     const skippedPort = skippedRecoveryPort;
     skippedRecoveryPort = undefined;
     try {
-      plan = await client.plan(copySelection(selection));
+      const nextPlan = await client.plan(copySelection(selection));
+      if (revision !== planRevision) return;
+      plan = nextPlan;
       const skippedToSafeFallback = skippedPort === plan.blockedPort && plan.id !== '' &&
         plan.blockers.length === 0 && plan.spec.port !== undefined && plan.spec.port !== plan.blockedPort;
       recovery = skippedToSafeFallback ? undefined : plan.recovery;
       if (recovery === undefined && plan.blockedPort !== undefined && !skippedToSafeFallback) {
-        recovery = (await client.recoveryCandidates()).find((candidate) => candidate.port === plan?.blockedPort);
+        const candidates = await client.recoveryCandidates();
+        if (revision !== planRevision) return;
+        recovery = candidates.find((candidate) => candidate.port === plan?.blockedPort);
       }
-      stage = 2;
       onActivity('Launch plan prepared from current server evidence.', plan.blockers.length ? 'warning' : 'neutral');
       onAnnounce(plan.blockers.length ? 'Launch plan has blockers.' : 'Launch plan is ready for review.');
     } catch (failure) {
+      if (revision !== planRevision) return;
       const candidate = recoveryFromError(failure);
       if (candidate !== undefined) {
         recovery = candidate;
-        stage = 2;
         onAnnounce('Port recovery requires confirmation.');
       } else {
         error = message(failure, 'Launch planning failed.');
@@ -286,6 +324,7 @@
   async function saveProfile(reset: boolean): Promise<void> {
     const client = launchAPI();
     if (client === undefined || selection === undefined || discovery === undefined) return;
+    if (gpuDecodeError !== '') return;
     profileBusy = true;
     profileMessage = '';
     error = '';
@@ -360,7 +399,6 @@
       const mutation = await client.launch(plan.id);
       if (mutation.runnerId !== plannedRunnerID) {
         plan = undefined;
-        stage = 1;
         error = 'The launch response did not match the planned runner. Review the current choices and plan again.';
         onActivity('Launch response runner mismatch; replan required.', 'warning');
         onAnnounce('The launch response changed runner identity. Replan before retrying.');
@@ -373,9 +411,11 @@
     } catch (failure) {
       if (isStaleLaunchPlan(failure)) {
         plan = undefined;
-        stage = 1;
-        error = 'The launch plan expired or changed. Review the current choices and plan again.';
+        const staleMessage = 'The launch plan expired or changed. Review the refreshed plan before retrying.';
+        error = staleMessage;
         onActivity('Stale launch plan rejected; replan required.', 'warning');
+        await createPlan();
+        error = staleMessage;
       } else {
         error = message(failure, 'Runner launch failed.');
       }
@@ -422,8 +462,10 @@
 <section class="launch-workspace" aria-label="Launch Runner workspace">
   <ol class="launch-progress" aria-label="Launch progress">
     {#each ['Role & model', 'Runtime & device', 'Review & launch'] as label, index}
-      <li class:active={stage === index} class:complete={stage > index} aria-current={stage === index ? 'step' : undefined}>
-        <span>{stage > index ? '✓' : index + 1}</span><strong>{label}</strong>
+      {@const isComplete = index === 0 ? step1Complete() : index === 1 ? step2Complete() : readyToLaunch()}
+      {@const isActive = index === 0 ? true : index === 1 ? step1Complete() : step2Complete()}
+      <li class:active={isActive} class:complete={isComplete} aria-current={isActive ? 'step' : undefined}>
+        <span>{isComplete ? '✓' : index + 1}</span><strong>{label}</strong>
       </li>
     {/each}
   </ol>
@@ -438,33 +480,25 @@
       <ul class="launch-notices" aria-label="Discovery errors">{#each discovery.errors as item}<li>{item}</li>{/each}</ul>
     {/if}
 
-    {#if stage === 0}
-      <section class="launch-stage" aria-labelledby="launch-role-title">
-        <header><p class="eyebrow">Step 1</p><h2 id="launch-role-title">Choose a role and local model</h2><p>The service filters compatibility and owns every launch rule.</p></header>
-        <fieldset class="launch-role-grid">
-          <legend>Runner role</legend>
-          {#each ['main', 'embedding', 'reranking'] as role}
-            <label class:selected={selection.role === role}>
-              <input type="radio" name="launch-role" value={role} checked={selection.role === role} onchange={() => chooseRole(role as LaunchRole)} />
-              <strong>{roleLabel(role as LaunchRole)}</strong>
-              <small>{role === 'main' ? 'Generation and chat' : role === 'embedding' ? 'Vector retrieval' : 'Result ranking'}</small>
-            </label>
-          {/each}
-        </fieldset>
-        <label class="launch-field"><span>Local model</span><select aria-label="Local model" value={selection.modelId} onchange={(event) => chooseModel(event.currentTarget.value)}>
-          <option value="">Select a downloaded model</option>
-          {#each models() as model}<option value={model.id} disabled={model.state !== 'present'}>{modelLabel(model)} · {model.state}</option>{/each}
-        </select><small>{models().length === 0 ? `No downloaded ${selection.role} models are available.` : 'Only service-discovered compatible local models are listed.'}</small></label>
-      </section>
-    {:else if stage === 1}
+    <section class="launch-stage" aria-labelledby="launch-role-title">
+      <header><p class="eyebrow">Step 1</p><h2 id="launch-role-title">Choose a role and local model</h2><p>The service filters compatibility and owns every launch rule.</p></header>
+      <div class="launch-primary-fields">
+        <label class="launch-field"><span>Role</span><select aria-label="Role" value={selection.role} onchange={(event) => chooseRole(event.currentTarget.value as LaunchRole)}>
+          {#each ['main', 'embedding', 'reranking'] as role}<option value={role}>{roleLabel(role as LaunchRole)}</option>{/each}
+        </select></label>
+        <label class="launch-field"><span>Runtime</span><output aria-label="Runtime">{runtime()?.label || selection.runtime || 'Not selected'}</output></label>
+      </div>
+      <label class="launch-field"><span>Local model</span><select aria-label="Local model" value={selection.modelId} onchange={(event) => chooseModel(event.currentTarget.value)}>
+        <option value="">Select a downloaded model</option>
+        {#each models() as model}<option value={model.id} disabled={model.state !== 'present'}>{modelLabel(model)} · {model.state}</option>{/each}
+      </select><small>{models().length === 0 ? `No downloaded ${selection.role} models are available.` : 'Only service-discovered compatible local models are listed.'}</small></label>
+    </section>
+
+    {#if step1Complete()}
       <section class="launch-stage" aria-labelledby="launch-runtime-title">
         <header><p class="eyebrow">Step 2</p><h2 id="launch-runtime-title">Choose runtime and device</h2><p>Readiness and device verification come directly from discovery.</p></header>
         {#if selection.modelId === ''}<div class="launch-error" role="alert"><p>The chosen runtime needs a compatible model. Go back and choose one from server discovery.</p></div>{/if}
         <div class="launch-form-grid">
-          <label class="launch-field"><span>Runtime</span><select aria-label="Runtime" value={selection.runtime} onchange={(event) => chooseRuntime(event.currentTarget.value)}>
-            <option value="">Select a runtime</option>
-            {#each discovery.runtimes as item}<option value={item.id} disabled={!item.ready || !item.supportedRoles.includes(selection.role) || !runtimeMatchesModel(item.id)}>{item.label} · {item.ready ? 'ready' : item.error || 'unavailable'}</option>{/each}
-          </select>{#if runtime()?.error}<small class="field-error">{runtime()?.error}</small>{/if}</label>
           <label class="launch-field"><span>Backend</span><select aria-label="Backend" value={selection.backend} onchange={(event) => chooseBackend(event.currentTarget.value)}>
             <option value="">Select a backend</option>{#each runtime()?.backends ?? [] as backend}<option value={backend}>{backend}</option>{/each}
           </select></label>
@@ -484,39 +518,62 @@
           <div class="launch-field"><span>Port</span><label class="launch-checkbox"><input type="checkbox" checked={selection.portAuto} onchange={(event) => setPortAuto(event.currentTarget.checked)} />Choose an available port automatically</label><input aria-label="Manual port" type="number" min="1" max="65535" value={selection.port || ''} disabled={selection.portAuto} oninput={(event) => setPort(event.currentTarget.value)} /></div>
         </div>
 
+        {#if selection.backend === ''}
+          <button class="launch-advanced-trigger" type="button" disabled><SlidersHorizontal size={17} />Advanced options</button>
+        {:else}
         <details class="launch-advanced">
-          <summary><SlidersHorizontal size={17} />Advanced CLI options <span>{options().length}</span></summary>
-          <p>Controls come from the server catalog. Fixed host, port, model, executable, and safety arguments are not free text.</p>
+          <summary><SlidersHorizontal size={17} />Advanced options <span>{options().length}</span></summary>
+          <div class="advanced-filter-row">
+            <p>Controls come from the server catalog. Fixed host, port, model, executable, and safety arguments are not free text.</p>
+						{#if options().length > 3}
+							<input class="option-search-input" bind:value={optionFilter} placeholder="Filter flags…" aria-label="Filter advanced options" />
+						{/if}
+						<span class="sr-only option-result-count" role="status" aria-live="polite">{filteredOptions().length} of {options().length} options shown.</span>
+					</div>
           <div class="launch-option-grid">
-            {#each options() as option (option.id)}
+            {#each filteredOptions() as option (option.id)}
               <article>
                 <header><strong>{option.long || option.short || option.id}</strong><small>{option.defaultText ? `Default: ${option.defaultText}` : 'No default'}</small></header>
                 <p>{option.description}</p>
                 {#if option.kind === 'bool'}
-                  <label class="launch-checkbox"><input type="checkbox" checked={selection.optionOverrides[option.id] === 'true'} onchange={(event) => setOption(option, event.currentTarget.checked)} />Enable</label>
-                {:else if option.kind === 'enum'}
-                  <label><span class="sr-only">{option.id}</span><select aria-label={option.id} value={selection.optionOverrides[option.id] ?? ''} onchange={(event) => setOption(option, event.currentTarget.value)}><option value="">Use default</option>{#each option.enums as value}<option value={value}>{value}</option>{/each}</select></label>
-                {:else}
-                  <label><span class="sr-only">{option.id}</span><input aria-label={option.id} type={option.kind === 'int' ? 'number' : 'text'} value={selection.optionOverrides[option.id] ?? ''} placeholder={option.defaultText || 'Use default'} oninput={(event) => setOption(option, event.currentTarget.value)} /></label>
+				  <label><span class="sr-only">{option.id}</span><select aria-label={option.id} value={selection.optionOverrides[option.id] ?? ''} onchange={(event) => setOption(option, event.currentTarget.value)}><option value="">Use default</option><option value="true">On</option><option value="false">Off</option></select></label>
+                  {:else if option.kind === 'enum'}
+                    <label><span class="sr-only">{option.id}</span><select aria-label={option.id} value={selection.optionOverrides[option.id] ?? ''} onchange={(event) => setOption(option, event.currentTarget.value)}><option value="">Use default</option>{#each option.enums as value}<option value={value}>{value}</option>{/each}</select></label>
+                  {:else if option.id === 'gpu-decode-steps-per-sync'}
+                    <label><span class="sr-only">{option.id}</span><input aria-label={option.id} aria-invalid={gpuDecodeError === '' ? undefined : 'true'} aria-describedby={gpuDecodeError === '' ? undefined : 'gpu-decode-steps-per-sync-error'} type="number" min="1" max="9223372036854775807" step="1" value={gpuDecodeDraft ?? selection.optionOverrides[option.id] ?? ''} placeholder={option.defaultText || 'Use default'} oninput={(event) => setGPUDecodeSteps(option, event.currentTarget.value)} /></label>
+                    {#if gpuDecodeError}<p id="gpu-decode-steps-per-sync-error" class="field-error" aria-live="polite">{gpuDecodeError}</p>{/if}
+                  {:else}
+                    <label><span class="sr-only">{option.id}</span><input aria-label={option.id} type={option.kind === 'int' ? 'number' : 'text'} value={selection.optionOverrides[option.id] ?? ''} placeholder={option.defaultText || 'Use default'} oninput={(event) => setOption(option, event.currentTarget.value)} /></label>
                 {/if}
-                {#if option.defaultText}<label class="launch-checkbox"><input type="checkbox" checked={selection.removedDefaults.includes(option.id)} onchange={(event) => setDefaultRemoved(option, event.currentTarget.checked)} />Remove catalog default</label>{/if}
+				{#if option.defaultText && selection.runtime === 'llamacpp'}<label class="launch-checkbox"><input type="checkbox" checked={selection.removedDefaults.includes(option.id)} onchange={(event) => setDefaultRemoved(option, event.currentTarget.checked)} />Remove catalog default</label>{/if}
               </article>
+            {:else}
+              <p class="workspace-muted">No advanced options match "{optionFilter}".</p>
             {/each}
           </div>
         </details>
+        {/if}
         <div class="launch-profile-actions"><button type="button" disabled={profileBusy} onclick={() => void saveProfile(false)}><Save size={16} />Save profile</button><button type="button" disabled={profileBusy} onclick={() => void saveProfile(true)}><RotateCcw size={16} />Reset selected profile</button><span aria-live="polite">{profileMessage}</span></div>
       </section>
-    {:else}
+    {/if}
+
+    {#if step2Complete()}
       <section class="launch-stage launch-review" aria-labelledby="launch-review-title">
         <header><p class="eyebrow">Step 3</p><h2 id="launch-review-title">Review the server plan</h2><p>The opaque plan is the only launch input; the previewed argv is the executed argv.</p></header>
-        {#if plan}
+        {#if planning}
+          <div class="workspace-empty" aria-live="polite"><p>Preparing launch plan from current server evidence…</p></div>
+        {:else if plan}
           <dl class="launch-summary"><div><dt>Runner</dt><dd>{plan.spec.id}</dd></div><div><dt>Role</dt><dd>{plan.spec.role}</dd></div><div><dt>Runtime</dt><dd>{plan.spec.runtime} / {plan.spec.backend}</dd></div><div><dt>Model</dt><dd>{plan.spec.modelId ?? selection.modelId}</dd></div><div><dt>Device</dt><dd>{plan.spec.device || 'runtime default'}</dd></div><div><dt>Port</dt><dd>{plan.spec.port ?? 'server assigned'}</dd></div><div><dt>Expires</dt><dd>{plan.expiresAt ? new Date(plan.expiresAt).toLocaleTimeString() : 'not reported'}</dd></div></dl>
           <section class="command-preview" aria-label="Exact command preview"><header><strong>Exact command</strong><button type="button" onclick={() => void copyCommand()}><Clipboard size={16} />Copy command</button></header><code>{plan.displayCommand}</code><p aria-live="polite">{copyMessage}</p></section>
           {#if plan.warnings.length}<ul class="launch-warnings" aria-label="Plan warnings">{#each plan.warnings as warning}<li>{warning}</li>{/each}</ul>{/if}
           {#if plan.blockers.length}<ul class="launch-blockers" aria-label="Plan blockers">{#each plan.blockers as blocker}<li>{blocker}</li>{/each}</ul>{/if}
           {#if plan.estimates && Object.keys(plan.estimates).length}<details class="launch-estimates"><summary>Measured estimates</summary><dl class="launch-summary">{#each Object.entries(plan.estimates) as [name, value]}<div><dt>{name}</dt><dd>{value}</dd></div>{/each}</dl></details>{/if}
-        {:else if recovery === undefined}
-          <div class="workspace-empty"><p>No current plan. Return to runtime choices and plan again.</p></div>
+
+          <div class="launch-execution-action">
+            <button class="launch-primary" type="button" disabled={!readyToLaunch() || launching || launchMutation !== undefined} onclick={() => void launch()}><Rocket size={17} />{launching ? 'Launching…' : 'Launch Runner'}</button>
+          </div>
+        {:else if recovery === undefined && !error}
+          <div class="workspace-empty"><p>No current plan. Select valid runtime and model options to plan.</p></div>
         {/if}
 
         {#if launchMutation}
@@ -526,16 +583,11 @@
             <p>{task?.error || task?.progress?.message || task?.summary || 'Waiting for server task progress.'}</p>
             {#if task?.progress?.percent !== undefined}<progress max="100" value={task.progress.percent}>{task.progress.percent}%</progress>{/if}
             {#if task === undefined || task.status === 'pending' || task.status === 'running'}<button type="button" disabled={taskBusy[launchMutation.taskId]} onclick={cancelLaunchTask}>{taskBusy[launchMutation.taskId] ? 'Cancelling…' : 'Cancel launch'}</button>{/if}
-            {#if task?.status === 'failed' || task?.status === 'cancelled'}<button type="button" onclick={() => { launchMutation = undefined; stage = 1; }}>Review and plan again</button>{/if}
+            {#if task?.status === 'failed' || task?.status === 'cancelled'}<button type="button" onclick={() => { launchMutation = undefined; invalidatePlan(); }}>Review and plan again</button>{/if}
           </section>
         {/if}
       </section>
     {/if}
-
-    <footer class="launch-actions">
-      <button type="button" disabled={stage === 0 || planning || launching} onclick={() => (stage -= 1)}><ChevronLeft size={17} />Back</button>
-      {#if stage < 2}<button class="launch-primary" type="button" disabled={!stageReady() || planning} onclick={() => void next()}>{planning ? 'Planning…' : stage === 0 ? 'Continue' : 'Review plan'}<ChevronRight size={17} /></button>{:else}<button class="launch-primary" type="button" disabled={!stageReady() || launching || launchMutation !== undefined} onclick={() => void launch()}><Rocket size={17} />{launching ? 'Launching…' : 'Launch Runner'}</button>{/if}
-    </footer>
   {/if}
 </section>
 

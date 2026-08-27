@@ -5,6 +5,7 @@ type Json = Record<string, unknown>;
 const packageJson = await readJson('../package.json');
 const tauri = await readJson('../desktop/src-tauri/tauri.conf.json');
 const capability = await readJson('../desktop/src-tauri/capabilities/main.json');
+const appPermissions = await readText('../desktop/src-tauri/permissions/desktop.toml');
 const cargo = await readText('../desktop/src-tauri/Cargo.toml');
 const nativeBridge = await readText('../web/src/lib/native.ts');
 const appAdapter = await readText('../desktop/src-tauri/src/app.rs');
@@ -71,6 +72,10 @@ const security = object(app.security, 'Tauri security');
 const csp = String(security.csp ?? '');
 deny(!csp.includes("default-src 'self'"), 'strict default CSP missing');
 deny(csp.includes("'unsafe-eval'") || csp.includes('https:') || csp.includes('http:*'), 'CSP is too broad');
+deny(/script-src[^;]*'unsafe-inline'/.test(csp), 'production script CSP allows inline scripts');
+const devCsp = String(security.devCsp ?? '');
+deny(!/script-src[^;]*'unsafe-inline'/.test(devCsp), 'debug script CSP must permit the MCP helper');
+deny(devCsp.includes("'unsafe-eval'") || devCsp.includes('https:') || devCsp.includes('http:*'), 'debug CSP is too broad');
 const bundle = object(tauri.bundle, 'Tauri bundle');
 equal(JSON.stringify(bundle.externalBin), JSON.stringify(['binaries/g0litellama']), 'externalBin');
 const expectedIcons = ['icons/32x32.png', 'icons/128x128.png', 'icons/128x128@2x.png', 'icons/icon.icns', 'icons/icon.ico'];
@@ -87,15 +92,21 @@ equal(JSON.stringify(capability.windows), JSON.stringify(['main']), 'capability 
 const remote = object(capability.remote, 'remote capability');
 equal(JSON.stringify(remote.urls), JSON.stringify(['http://127.0.0.1:*/*']), 'remote URL scope');
 const permissions = array(capability.permissions, 'capability permissions').map(String);
-equal(JSON.stringify(permissions), JSON.stringify(['core:default']), 'renderer permissions');
+equal(
+  JSON.stringify(permissions),
+  JSON.stringify(['core:default', 'desktop-bridge', 'mcp-bridge:default']),
+  'renderer permissions',
+);
 
 const approvedCommands = ['select_directory', 'retry_desktop_service', 'quit_application'];
+for (const command of approvedCommands) deny(!appPermissions.includes(`"${command}"`), `command permission missing: ${command}`);
 for (const command of approvedCommands) deny(!nativeBridge.includes(`'${command}'`), `bridge command missing: ${command}`);
 for (const forbidden of ['shell', 'filesystem', 'readFile', 'writeFile', 'process', 'fetch(', 'http://', 'https://']) {
   deny(nativeBridge.includes(forbidden), `native bridge exposes forbidden surface: ${forbidden}`);
 }
 deny(!productionAdapter.includes('.sidecar("g0litellama")'), 'adapter must launch only the packaged sidecar');
 deny(!productionAdapter.includes('"--desktop-service"'), 'desktop-service argument missing');
+deny(!productionAdapter.includes('"--desktop-dev-origin"'), 'debug desktop origin argument missing');
 for (const command of approvedCommands) deny(!productionAdapter.includes(`fn ${command}`), `Rust command missing: ${command}`);
 deny(!productionAdapter.includes('assert_trusted_window'), 'runtime window/origin guard missing');
 deny(productionAdapter.includes('async_runtime::block_on'), 'Quit must not block inside the async runtime');

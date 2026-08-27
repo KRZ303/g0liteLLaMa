@@ -25,6 +25,7 @@
   let {
     api,
     snapshot,
+    focusRuntime = '',
     taskBusy,
     onBrowse,
     onCancelTask,
@@ -34,6 +35,7 @@
   }: {
     api?: ApiClient;
     snapshot?: WorkspaceSnapshot;
+    focusRuntime?: string;
     taskBusy: Readonly<Record<string, boolean>>;
     onBrowse?: () => Promise<string | null>;
     onCancelTask: (id: string) => void;
@@ -60,6 +62,7 @@
   let nextcloudURL = $state('');
   let selectedModels = $state<string[]>([]);
   let deleteRuntimeKey = $state('');
+  let appliedRuntimeFocus = $state('');
   let deleteModelID = $state('');
   let runtimeDeleteDialog = $state<HTMLDialogElement>();
   let modelDeleteDialog = $state<HTMLDialogElement>();
@@ -81,6 +84,17 @@
   ];
 
   onMount(() => void load());
+
+  $effect(() => {
+    if (resources !== undefined && focusRuntime !== '' && focusRuntime !== appliedRuntimeFocus) {
+      appliedRuntimeFocus = focusRuntime;
+      void tick().then(() => {
+        const target = document.querySelector<HTMLElement>(`[data-runtime-kind="${CSS.escape(focusRuntime)}"]`);
+        target?.scrollIntoView({ block: 'center' });
+        target?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+      });
+    }
+  });
   $effect(() => {
     const signature = tasks().map((task) => `${task.id}:${task.status}:${task.progress?.percent ?? ''}`).join('|');
     if (resources !== undefined && signature !== lastTaskSignature) {
@@ -284,7 +298,8 @@
   }
 
   function message(error: unknown, fallback: string): string {
-    return error instanceof Error && error.message.trim() !== '' ? error.message : fallback;
+    const detail = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+    return detail.trim() !== '' ? detail : fallback;
   }
 </script>
 
@@ -297,9 +312,24 @@
     <section class="resource-refresh-error" role="alert"><strong>Resource refresh failed.</strong><span>{loadError} Existing data remains visible.</span><button type="button" onclick={() => void load(false)}>Retry refresh</button></section>
   {/if}
   <section class="resource-summary" aria-label="Resource readiness">
-    <article><span>Storage</span><strong>{resources.host.applicationHome.restartRequired || resources.host.modelFolder.restartRequired ? 'Restart pending' : 'Current'}</strong><small>{resources.host.applicationHome.overrideActive || resources.host.modelFolder.overrideActive ? 'Active override' : 'Saved defaults effective'}</small></article>
-    <article><span>Runtimes</span><strong>{resources.runtimes.filter((item) => item.installed).length}/{resources.runtimes.length} installed</strong><small>{selectedRuntimeCount()} selected</small></article>
-    <article><span>Models</span><strong>{readyModelCount()}/{resources.models.length} ready</strong><small>{resources.models.filter((item) => item.required && item.state !== 'present').length} required missing</small></article>
+    <article>
+      <span>Storage</span>
+      <strong>{resources.host.applicationHome.restartRequired || resources.host.modelFolder.restartRequired ? 'Restart pending' : 'Current'}</strong>
+      <small>{resources.host.applicationHome.overrideActive || resources.host.modelFolder.overrideActive ? 'Active override' : 'Saved defaults effective'}</small>
+      <div class="kpi-meter" aria-hidden="true"><i style="width: 100%"></i></div>
+    </article>
+    <article>
+      <span>Runtimes</span>
+      <strong>{resources.runtimes.filter((item) => item.installed).length}/{resources.runtimes.length} installed</strong>
+      <small>{selectedRuntimeCount()} selected</small>
+      <div class="kpi-meter" aria-hidden="true"><i style={`width: ${resources.runtimes.length ? (resources.runtimes.filter((item) => item.installed).length / resources.runtimes.length) * 100 : 0}%`}></i></div>
+    </article>
+    <article>
+      <span>Models</span>
+      <strong>{readyModelCount()}/{resources.models.length} ready</strong>
+      <small>{resources.models.filter((item) => item.required && item.state !== 'present').length} required missing</small>
+      <div class="kpi-meter" aria-hidden="true"><i style={`width: ${resources.models.length ? (readyModelCount() / resources.models.length) * 100 : 0}%`}></i></div>
+    </article>
   </section>
 
   <section class="resource-section storage-section" aria-labelledby="storage-title">
@@ -311,7 +341,7 @@
         <form onsubmit={(event) => { event.preventDefault(); void savePath(item.field); }}>
           <label><span>{item.label} path</span><input value={item.field === 'applicationHome' ? applicationPath : modelPath} oninput={(event) => item.field === 'applicationHome' ? applicationPath = event.currentTarget.value : modelPath = event.currentTarget.value} spellcheck="false" /></label>
           {#if onBrowse !== undefined}<button type="button" onclick={() => void browse(item.field)}>Browse…</button>{/if}
-          <button type="submit" disabled={pathBusy !== undefined}>{pathBusy === item.field ? 'Saving…' : 'Save next start'}</button>
+          <button class="btn-primary" type="submit" disabled={pathBusy !== undefined}>{pathBusy === item.field ? 'Saving…' : 'Save next start'}</button>
         </form>
         {#if errors[item.field]}<p class="operation-error" role="alert">{errors[item.field]} Choose an absolute writable directory, then retry.</p>{/if}
       </article>
@@ -324,12 +354,12 @@
     <div class="resource-grid">
       {#each resources.runtimes as candidate (candidate.key)}
         {@const task = runtimeTask(candidate)}
-        <article class="resource-card">
-          <header><div><h3>{candidate.label}</h3><small>{candidate.platform} · {candidate.kind}/{candidate.backend} · {candidate.version}</small></div><span class:selected={candidate.selected}>{candidate.selected ? 'Selected' : candidate.installed ? 'Installed' : 'Available'}</span></header>
-          <p><code>{candidate.targetFolder}</code></p><p>Update: {candidate.updateState}{candidate.missingPrerequisites?.length ? ` · needs ${candidate.missingPrerequisites.join(', ')}` : ''}</p>
+        <article class:runtime-focus={candidate.kind === focusRuntime} class="resource-card" data-runtime-kind={candidate.kind}>
+          <header><div><h3>{candidate.label}</h3><small>{candidate.platform} · {candidate.kind}/{candidate.backend} · {candidate.version}</small></div><span class:selected={candidate.selected}>{candidate.selected ? 'Selected' : candidate.installed ? 'Installed' : candidate.unavailableReason ? 'Unavailable' : 'Available'}</span></header>
+          <p><code>{candidate.targetFolder}</code></p><p>Update: {candidate.updateState}{candidate.unavailableReason ? ` · ${candidate.unavailableReason}` : candidate.missingPrerequisites?.length ? ` · needs ${candidate.missingPrerequisites.join(', ')}` : ''}</p>
           {#if task}<div class="resource-task"><strong>{task.status}</strong><span>{resourceTaskDetail(task)}</span>{#if task.progress?.percent !== undefined}<progress max="100" value={task.progress.percent}>{task.progress.percent}%</progress>{/if}</div>{/if}
           <div class="resource-actions">
-            {#if active(task)}<button type="button" disabled={taskBusy[task!.id]} onclick={() => onCancelTask(task!.id)}>{taskBusy[task!.id] ? 'Cancelling…' : 'Cancel'}</button>{:else}<button type="button" disabled={runtimeBusy[candidate.key] || (candidate.missingPrerequisites?.length ?? 0) > 0} onclick={() => void runRuntime(candidate)}>{runtimeBusy[candidate.key] ? 'Working…' : candidate.installed ? 'Update' : 'Install'}</button>{/if}
+            {#if active(task)}<button type="button" disabled={taskBusy[task!.id]} onclick={() => onCancelTask(task!.id)}>{taskBusy[task!.id] ? 'Cancelling…' : 'Cancel'}</button>{:else if !candidate.unavailableReason}<button type="button" disabled={runtimeBusy[candidate.key] || (candidate.missingPrerequisites?.length ?? 0) > 0} onclick={() => void runRuntime(candidate)}>{runtimeBusy[candidate.key] ? 'Working…' : candidate.installed ? 'Update' : 'Install'}</button>{/if}
             {#if candidate.installed && !candidate.selected}<button type="button" disabled={runtimeBusy[candidate.key] || active(task)} onclick={() => void chooseRuntime(candidate)}>Select</button>{/if}
             {#if candidate.installed}<button class="danger" type="button" disabled={runtimeBusy[candidate.key] || active(task)} onclick={(event) => void openRuntimeDelete(candidate.key, event.currentTarget)}>Delete…</button>{/if}
           </div>
@@ -369,5 +399,5 @@
 {/if}
 
 <style>
-  .resource-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:.75rem}.resource-summary article,.resource-section,.resource-card,.path-card{border:1px solid var(--line);background:var(--surface);border-radius:var(--radius);box-shadow:var(--shadow)}.resource-summary article{padding:.8rem;display:grid;gap:.2rem}.resource-summary span,.resource-summary small,.resource-section header>span,.resource-card small{color:var(--muted)}.resource-summary strong{font-size:1.05rem}.resource-refresh-error{display:flex;align-items:center;gap:.6rem;padding:.7rem;border:1px solid var(--danger);background:var(--surface-raised);color:var(--danger)}.resource-refresh-error span{flex:1}.resource-section{margin-top:1rem;padding:1rem}.resource-section>header,.resource-card>header,.path-card>div{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}.resource-section h2,.resource-card h3,.path-card h3{margin:.1rem 0}.path-card{margin-top:.75rem;padding:.85rem}.path-card dl,.derived-paths,.model-card dl{display:grid;gap:.4rem}.path-card dl div,.derived-paths div,.model-card dl div{display:grid;grid-template-columns:9rem minmax(0,1fr);gap:.75rem}.path-card dd,.derived-paths dd,.model-card dd{margin:0;min-width:0}.path-card code,.derived-paths code,.resource-card code,.resource-confirm code{overflow-wrap:anywhere}.path-card form{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:.6rem;align-items:end}.path-card label,.model-source label,.model-tools label{display:grid;gap:.25rem}.status{padding:.18rem .45rem;border:1px solid var(--line);border-radius:999px;font-size:.72rem}.status.warning{color:var(--warning)}.derived-paths{grid-template-columns:1fr 1fr;margin-top:1rem}.derived-paths div{grid-template-columns:7rem 1fr}.derived-paths small{display:block;color:var(--muted)}.resource-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;margin-top:.8rem}.resource-card{padding:.85rem;background:var(--surface-raised)}.resource-card header>span{padding:.18rem .45rem;border:1px solid var(--line);border-radius:999px;font-size:.72rem}.resource-card header>span.selected{color:var(--success)}.resource-actions,.selection-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.75rem}.resource-actions .danger,.resource-confirm .danger{color:var(--danger)}.resource-task{display:grid;grid-template-columns:auto 1fr;gap:.35rem .75rem;padding:.55rem;border:1px solid var(--line)}.resource-task progress{grid-column:1/-1;width:100%}.model-source{display:grid;grid-template-columns:minmax(15rem,1fr) auto;gap:.6rem;align-items:end;padding:.75rem;border:1px solid var(--line);margin-top:.75rem}.model-source p{grid-column:1/-1;margin:0;color:var(--muted);font-size:.8rem}.model-tools{display:grid;grid-template-columns:minmax(12rem,1fr) repeat(3,9rem);gap:.6rem;margin-top:.75rem}.model-card header label{display:flex;gap:.5rem;align-items:flex-start}.model-card header label span{display:grid}.model-card dl{grid-template-columns:1fr 1fr}.model-card dl div{grid-template-columns:auto 1fr}.resource-confirm{max-width:min(34rem,calc(100vw - 2rem));border:1px solid var(--line);background:var(--surface-raised);color:var(--text);padding:1rem;box-shadow:var(--shadow);z-index:20}.resource-confirm::backdrop{background:#0008}.resource-error{padding:1rem;border:1px solid var(--danger)}@media(max-width:900px){.resource-summary,.resource-grid{grid-template-columns:1fr}.resource-refresh-error{align-items:flex-start;flex-direction:column}.resource-section{padding:.75rem}.path-card form,.model-source,.model-tools,.derived-paths{grid-template-columns:1fr}.path-card dl div,.derived-paths div{grid-template-columns:1fr}.model-card dl{grid-template-columns:1fr}.resource-section>header{flex-direction:column}.resource-section header>span{text-align:left}.model-source p{grid-column:1}}
+  .resource-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:.65rem}.resource-summary article,.resource-section,.path-card{background:color-mix(in srgb,var(--surface) 92%,transparent);border-radius:var(--radius-surface);box-shadow:var(--edge)}.resource-card{background:var(--raised);border-radius:9px;box-shadow:var(--edge)}.resource-summary article{padding:.7rem .85rem;display:grid;gap:.15rem;animation:rise 360ms cubic-bezier(.16,1,.3,1) both}.resource-summary article:nth-child(2){animation-delay:45ms}.resource-summary article:nth-child(3){animation-delay:90ms}.resource-summary span,.resource-summary small,.resource-section header>span,.resource-card small{color:var(--muted)}.resource-summary span{font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}.resource-summary strong{font-size:1.05rem;font-weight:600}.kpi-meter{height:3px;background:var(--border);margin-top:.35rem;overflow:hidden;border-radius:1rem}.kpi-meter i{display:block;height:100%;background:var(--accent);transition:width 320ms cubic-bezier(.2,.8,.2,1)}.resource-refresh-error{display:flex;align-items:center;gap:.6rem;padding:.7rem;border-radius:9px;background:color-mix(in srgb,var(--danger) 9%,transparent);box-shadow:inset 2px 0 0 var(--danger);color:var(--danger)}.resource-refresh-error span{flex:1}.resource-section{margin-top:.8rem;padding:.9rem}.resource-section>header,.resource-card>header,.path-card>div{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}.resource-section>header{padding-bottom:.55rem;border-bottom:1px solid var(--hairline);margin-bottom:.7rem}.resource-section h2,.resource-card h3,.path-card h3{margin:.05rem 0;font-size:15px}.resource-card h3{font-size:13px}.path-card{margin-top:.7rem;padding:.8rem}.path-card dl,.derived-paths,.model-card dl{display:grid;gap:.3rem}.path-card dl div,.derived-paths div,.model-card dl div{display:grid;grid-template-columns:9rem minmax(0,1fr);gap:.75rem}.path-card dd,.derived-paths dd,.model-card dd{margin:0;min-width:0}.path-card dt,.derived-paths dt,.model-card dt{color:var(--muted)}.path-card code,.derived-paths code,.resource-card code,.resource-confirm code{overflow-wrap:anywhere;font-size:11px}.path-card form{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:.55rem;align-items:end}.path-card label,.model-source label,.model-tools label{display:grid;gap:.25rem;color:var(--muted);font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}.path-card input,.model-source input,.model-tools input,.model-tools select{min-height:34px;padding:0 .6rem;border:1px solid transparent;border-radius:var(--radius-control);color:var(--primary-text);background:var(--raised);box-shadow:var(--edge);font-size:12px;letter-spacing:0;text-transform:none}.status{padding:.15rem .5rem;border-radius:999px;background:var(--raised);color:var(--muted);font-size:10px;font-weight:600;letter-spacing:.05em;text-transform:uppercase}.status.warning{color:var(--warning)}.derived-paths{grid-template-columns:1fr 1fr;margin-top:.85rem}.derived-paths div{grid-template-columns:7rem 1fr}.derived-paths small{display:block;color:var(--muted)}.resource-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;margin-top:.7rem}.resource-card{padding:.8rem}.resource-card header>span{padding:.15rem .5rem;border-radius:999px;background:color-mix(in srgb,var(--canvas) 55%,transparent);font-size:10px;font-weight:600;letter-spacing:.05em;text-transform:uppercase}.resource-card header>span.selected{color:var(--success)}.resource-actions,.selection-actions{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.7rem}.resource-actions button,.selection-actions button,.path-card button,.model-source button{min-height:30px;padding:0 11px;border-radius:var(--radius-control);font-size:12px;font-weight:500}.resource-actions .danger,.resource-confirm .danger{color:var(--danger)}.resource-task{display:grid;grid-template-columns:auto 1fr;gap:.3rem .75rem;padding:.55rem;border-radius:8px;background:var(--raised);box-shadow:var(--edge)}.resource-task progress{grid-column:1/-1;width:100%}.model-source{display:grid;grid-template-columns:minmax(15rem,1fr) auto;gap:.55rem;align-items:end;padding:.7rem;border-radius:9px;background:var(--raised);box-shadow:var(--edge);margin-top:.7rem}.model-source p{grid-column:1/-1;margin:0;color:var(--muted);font-size:11px}.model-tools{display:grid;grid-template-columns:minmax(12rem,1fr) repeat(3,9rem);gap:.55rem;margin-top:.7rem}.model-card header label{display:flex;gap:.5rem;align-items:flex-start}.model-card header label span{display:grid}.model-card dl{grid-template-columns:1fr 1fr}.model-card dl div{grid-template-columns:auto 1fr}.resource-confirm{max-width:min(34rem,calc(100vw - 2rem));border:0;border-radius:14px;background:var(--raised);color:var(--text);padding:1rem;box-shadow:var(--shadow),var(--edge);z-index:20;animation:dialog-in 220ms cubic-bezier(.16,1,.3,1)}.resource-confirm::backdrop{background:var(--overlay);backdrop-filter:blur(4px);animation:fade-in 200ms ease}.resource-error{padding:.9rem;border-radius:9px;background:color-mix(in srgb,var(--danger) 9%,transparent);box-shadow:inset 2px 0 0 var(--danger)}@media(max-width:900px){.resource-summary,.resource-grid{grid-template-columns:1fr}.resource-refresh-error{align-items:flex-start;flex-direction:column}.resource-section{padding:.75rem}.path-card form,.model-source,.model-tools,.derived-paths{grid-template-columns:1fr}.path-card dl div,.derived-paths div{grid-template-columns:1fr}.model-card dl{grid-template-columns:1fr}.resource-section>header{flex-direction:column}.resource-section header>span{text-align:left}.model-source p{grid-column:1}}
 </style>

@@ -24,9 +24,12 @@ export interface ChatSession {
   runnerId: string;
   temperature?: number;
   topP?: number;
+  topK?: number;
+  seed?: number;
   maxTokens?: number;
   stream: boolean;
   thinking: boolean;
+	reasoningEffort: string;
   thinkingText: string;
   showThinking: boolean;
   busy: boolean;
@@ -98,6 +101,7 @@ export function parseChatSession(value: unknown, fallbackID = ''): ChatSession |
   const session = record(value);
   const id = string(session?.id) || fallbackID;
   if (session === undefined || id === '') return undefined;
+	const effort = reasoningEffort(session.reasoningEffort);
   return {
     id,
     label: string(session.label) || 'Untitled chat',
@@ -110,9 +114,12 @@ export function parseChatSession(value: unknown, fallbackID = ''): ChatSession |
     runnerId: string(session.runnerId),
     temperature: finiteNumber(session.temperature),
     topP: finiteNumber(session.topP),
+    topK: positiveInteger(session.topK),
+    seed: integer(session.seed),
     maxTokens: positiveInteger(session.maxTokens),
     stream: session.stream !== false,
-    thinking: session.thinking === true,
+	thinking: effort === '' ? session.thinking === true : effort !== 'none',
+	reasoningEffort: effort,
     thinkingText: string(session.thinkingText),
     showThinking: session.showThinking === true,
     busy: session.busy === true,
@@ -168,17 +175,22 @@ export function buildChatCompletionRequest(session: ChatSession, runner: Runner)
       (message.status === undefined || message.status === 'final'))
     .map((message) => ({ role: message.role, content: message.content }));
   if (session.systemPrompt.trim() !== '') messages.unshift({ role: 'system', content: session.systemPrompt.trim() });
+  const liteRT = runner.runtime.toLowerCase() === 'litert';
   return {
     model: runner.modelId || runner.id,
     messages,
     stream: session.stream,
-    thinking: session.thinking,
+	...(liteRT ? { reasoning_effort: session.reasoningEffort || (session.thinking ? 'high' : 'none') } : { thinking: session.thinking }),
     ...(runner.runtime.toLowerCase() === 'llamacpp'
       ? { chat_template_kwargs: { enable_thinking: session.thinking } }
       : {}),
     ...(session.temperature === undefined ? {} : { temperature: session.temperature }),
     ...(session.topP === undefined ? {} : { top_p: session.topP }),
-    ...(session.maxTokens === undefined ? {} : { max_tokens: session.maxTokens }),
+    ...(session.topK === undefined ? {} : { top_k: session.topK }),
+    ...(session.seed === undefined ? {} : { seed: session.seed }),
+    ...(session.maxTokens === undefined ? {} : liteRT
+      ? { max_completion_tokens: session.maxTokens }
+      : { max_tokens: session.maxTokens }),
   };
 }
 
@@ -350,4 +362,9 @@ function integer(value: unknown): number | undefined {
 
 function positiveInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function reasoningEffort(value: unknown): string {
+	const effort = string(value).toLowerCase();
+	return ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(effort) ? effort : '';
 }

@@ -143,11 +143,13 @@ type PlanInput struct {
 	Models            []catalog.Entry
 	Variants          []RuntimeVariant
 	BackendStatus     runtimeconfig.Status
+	BackendReadiness  backendreadiness.Report
 	RuntimeCandidates []runtimeinstaller.Candidate
 	LiteRTExecutable  string
 	ExistingRunners   []control.RunnerSnapshot
 	BusyPorts         map[int]bool
 	PortBusy          func(string, int) bool
+	RunnerRuntimeDir  string
 }
 
 type Config struct {
@@ -165,4 +167,5 @@ type Config struct {
 	PortBusy          func(string, int) bool
 	Now               func() time.Time
 	PlanTTL           time.Duration
+	RunnerRuntimeDir  string
 }

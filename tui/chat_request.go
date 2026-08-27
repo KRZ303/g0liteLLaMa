@@ -7,14 +7,18 @@ import (
 )
 
 type chatCompletionRequest struct {
-	Model              string              `json:"model"`
-	Messages           []chatAPIItem       `json:"messages"`
-	Stream             bool                `json:"stream"`
-	Thinking           bool                `json:"thinking"`
-	ChatTemplateKwargs *chatTemplateKwargs `json:"chat_template_kwargs,omitempty"`
-	Temperature        *float64            `json:"temperature,omitempty"`
-	TopP               *float64            `json:"top_p,omitempty"`
-	MaxTokens          *int                `json:"max_tokens,omitempty"`
+	Model               string              `json:"model"`
+	Messages            []chatAPIItem       `json:"messages"`
+	Stream              bool                `json:"stream"`
+	Thinking            *bool               `json:"thinking,omitempty"`
+	ReasoningEffort     string              `json:"reasoning_effort,omitempty"`
+	ChatTemplateKwargs  *chatTemplateKwargs `json:"chat_template_kwargs,omitempty"`
+	Temperature         *float64            `json:"temperature,omitempty"`
+	TopP                *float64            `json:"top_p,omitempty"`
+	TopK                *int                `json:"top_k,omitempty"`
+	Seed                *int                `json:"seed,omitempty"`
+	MaxTokens           *int                `json:"max_tokens,omitempty"`
+	MaxCompletionTokens *int                `json:"max_completion_tokens,omitempty"`
 }
 
 type chatTemplateKwargs struct {
@@ -22,9 +26,12 @@ type chatTemplateKwargs struct {
 }
 
 type chatGenerationSettings struct {
-	Temperature *float64
-	TopP        *float64
-	MaxTokens   *int
+	Temperature     *float64
+	TopP            *float64
+	TopK            *int
+	Seed            *int
+	MaxTokens       *int
+	ReasoningEffort string
 }
 
 type chatAPIItem struct {
@@ -46,29 +53,51 @@ func buildChatCompletionRequest(
 	prompt string,
 	stream bool,
 	thinking bool,
-	templateThinkingControl bool,
+	runtime string,
 	settings chatGenerationSettings,
 ) chatCompletionRequest {
 	payload := chatCompletionRequest{
 		Model:       modelID,
 		Messages:    chatCompletionMessages(systemPrompt, history, prompt),
 		Stream:      stream,
-		Thinking:    thinking,
 		Temperature: settings.Temperature,
 		TopP:        settings.TopP,
-		MaxTokens:   settings.MaxTokens,
+		TopK:        settings.TopK,
+		Seed:        settings.Seed,
 	}
-	if templateThinkingControl {
+	if strings.EqualFold(runtime, "litert") {
+		payload.ReasoningEffort = chatReasoningEffort(settings.ReasoningEffort, thinking)
+		payload.MaxCompletionTokens = settings.MaxTokens
+		return payload
+	}
+	payload.Thinking = &thinking
+	payload.MaxTokens = settings.MaxTokens
+	if strings.EqualFold(runtime, "llamacpp") {
 		payload.ChatTemplateKwargs = &chatTemplateKwargs{EnableThinking: thinking}
 	}
 	return payload
 }
 
+func chatReasoningEffort(value string, thinking bool) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "none", "minimal", "low", "medium", "high", "xhigh":
+		return strings.ToLower(strings.TrimSpace(value))
+	default:
+		if thinking {
+			return "high"
+		}
+		return "none"
+	}
+}
+
 func (m Model) chatGenerationSettings() chatGenerationSettings {
 	return chatGenerationSettings{
-		Temperature: optionalFloatSetting(m.chatWorkspace.state.temperature),
-		TopP:        optionalFloatSetting(m.chatWorkspace.state.topP),
-		MaxTokens:   optionalIntSetting(m.chatWorkspace.state.maxTokens),
+		Temperature:     optionalFloatSetting(m.chatWorkspace.state.temperature),
+		TopP:            optionalFloatSetting(m.chatWorkspace.state.topP),
+		TopK:            optionalIntSetting(m.chatWorkspace.state.topK),
+		Seed:            optionalNonNegativeIntSetting(m.chatWorkspace.state.seed),
+		MaxTokens:       optionalIntSetting(m.chatWorkspace.state.maxTokens),
+		ReasoningEffort: m.chatWorkspace.state.reasoningEffort,
 	}
 }
 
@@ -94,6 +123,27 @@ func optionalIntSetting(value string) *int {
 		return nil
 	}
 	return &parsed
+}
+
+func optionalNonNegativeIntSetting(value string) *int {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.EqualFold(value, "default") {
+		return nil
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 0 {
+		return nil
+	}
+	return &parsed
+}
+
+func chatReasoningEffortValue(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "none", "minimal", "low", "medium", "high", "xhigh":
+		return strings.ToLower(strings.TrimSpace(value))
+	default:
+		return ""
+	}
 }
 
 func chatCompletionMessages(systemPrompt string, history []chatMessage, prompt string) []chatAPIItem {

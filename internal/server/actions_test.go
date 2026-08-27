@@ -189,6 +189,9 @@ func TestActionDispatchRejectsInvalidPublicActionsBeforeMutation(t *testing.T) {
 		{name: "task progress bound", body: `{"type":"task:progress","payload":{"taskId":"task-1","progress":{"percent":101}}}`, code: ErrCodeBadRequest},
 		{name: "task progress completed bound", body: `{"type":"task:progress","payload":{"taskId":"task-1","progress":{"percent":50,"completed":7,"total":6}}}`, code: ErrCodeBadRequest},
 		{name: "chat update index", body: `{"type":"chat:update-session","payload":{"id":"session-1","expectedRevision":1,"messages":[],"assistantIndex":0}}`, code: ErrCodeBadRequest},
+		{name: "chat top k bound", body: `{"type":"chat:update-session","payload":{"id":"session-1","expectedRevision":1,"topK":0}}`, code: ErrCodeBadRequest},
+		{name: "chat seed bound", body: `{"type":"chat:update-session","payload":{"id":"session-1","expectedRevision":1,"seed":-1}}`, code: ErrCodeBadRequest},
+		{name: "chat reasoning effort enum", body: `{"type":"chat:update-session","payload":{"id":"session-1","expectedRevision":1,"reasoningEffort":"extreme"}}`, code: ErrCodeBadRequest},
 		{name: "invalid registry restart policy", body: `{"type":"runners:registry-set","payload":{"registry":{"version":1,"runners":[{"id":"runner-1","runtime":"litert","role":"main","backend":"cpu","restartPolicy":"always"}]}}}`, code: ErrCodeBadRequest},
 		{name: "registry port zero", body: `{"type":"runners:registry-set","payload":{"registry":{"version":1,"runners":[{"id":"runner-1","runtime":"litert","role":"main","backend":"cpu","port":0}]}}}`, code: ErrCodeBadRequest},
 		{name: "registry negative port", body: `{"type":"runners:registry-set","payload":{"registry":{"version":1,"runners":[{"id":"runner-1","runtime":"litert","role":"main","backend":"cpu","port":-1}]}}}`, code: ErrCodeBadRequest},
@@ -251,6 +254,26 @@ func TestActionDispatchRejectsNarrowAssistantIndexAgainstCanonicalMessages(t *te
 	state := bus.State()
 	if state.Revision != 0 || state.Chat.Sessions["session-1"].Revision != 3 || len(state.Chat.Sessions["session-1"].Messages) != 1 {
 		t.Fatalf("invalid narrow update mutated state: %#v", state.Chat)
+	}
+}
+
+func TestActionChatReasoningEffortEnablesThinking(t *testing.T) {
+	t.Parallel()
+	bus := store.NewCommandBus(store.AppState{Chat: store.ChatState{Version: store.ChatStateVersion, ActiveSessionID: "session-1", Sessions: map[string]store.ChatSession{
+		"session-1": {ID: "session-1", Revision: 1, TargetRole: "main", ReasoningEffort: "none", AssistantIndex: -1},
+	}}})
+	handler := newActionTestServerWithBus(t, bus)
+	req := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/actions", strings.NewReader(`{"type":"chat:update-session","payload":{"id":"session-1","expectedRevision":1,"thinking":false,"reasoningEffort":"xhigh"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	session := bus.State().Chat.Sessions["session-1"]
+	if session.ReasoningEffort != "xhigh" || !session.Thinking {
+		t.Fatalf("session = %#v", session)
 	}
 }
 

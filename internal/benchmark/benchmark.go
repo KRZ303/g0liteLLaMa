@@ -75,6 +75,7 @@ type query struct {
 
 type Runner struct {
 	ID       string
+	Runtime  string
 	Role     string
 	ModelID  string
 	Upstream string
@@ -305,12 +306,20 @@ func (s *Service) requestMainRerank(ctx context.Context, runner Runner, query st
 		} `json:"choices"`
 	}
 	request := map[string]any{
-		"model": modelID(runner), "temperature": 0, "max_tokens": 16384, "max_completion_tokens": 16384,
-		"stream": false, "thinking": false, "chat_template_kwargs": map[string]any{"enable_thinking": false},
+		"model": modelID(runner), "temperature": 0, "stream": false,
 		"messages": []map[string]string{
 			{"role": "system", "content": "You rank documents for retrieval. Follow the requested JSON output exactly and do not add commentary."},
 			{"role": "user", "content": prompt},
 		},
+	}
+	if strings.EqualFold(runner.Runtime, "litert") {
+		request["reasoning_effort"] = "none"
+		request["max_completion_tokens"] = 16384
+	} else {
+		request["max_tokens"] = 16384
+		request["max_completion_tokens"] = 16384
+		request["thinking"] = false
+		request["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
 	}
 	if err := s.post(ctx, target, request, &response); err != nil {
 		return nil, err

@@ -80,3 +80,14 @@ if ! command -v go >/dev/null 2>&1; then
 fi
 
 "$repo_root/scripts/build-release.sh" "$repo_root/dist"
+
+goos="$(host_goos)"
+goarch="$(host_goarch)"
+extension=""
+if [[ "$goos" == "windows" ]]; then
+  extension=".exe"
+fi
+binary="$repo_root/dist/g0litellama-$goos-$goarch/g0litellama-tui$extension"
+
+printf 'Run: %s\n' "$binary"
+printf 'Then use Install to add a compatible runtime and main model.\n'

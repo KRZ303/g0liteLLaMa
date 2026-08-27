@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"g0litellama/internal/backendprobe"
 	"g0litellama/internal/catalog"
@@ -16,6 +17,8 @@ import (
 	"g0litellama/internal/runtimeinstaller"
 	"g0litellama/internal/store"
 )
+
+const startupRuntimeInspectionTimeout = 3 * time.Second
 
 type applicationArtifacts struct {
 	root              string
@@ -96,22 +99,30 @@ func applicationRelativePath(root string, path string) string {
 }
 
 func selectedLiteRTExecutable(installer *runtimeinstaller.Installer) string {
-	candidates, err := installer.List(context.Background())
+	return selectedLiteRTExecutableWithin(installer, startupRuntimeInspectionTimeout)
+}
+
+func selectedLiteRTExecutableWithin(installer *runtimeinstaller.Installer, timeout time.Duration) string {
+	executable, _ := selectedLiteRTExecutableResult(installer, timeout)
+	return executable
+}
+
+func selectedLiteRTExecutableResult(installer *runtimeinstaller.Installer, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	runtime, err := installer.SelectedLiteRT(ctx)
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return runtimeinstaller.SelectedLiteRTExecutable(candidates)
+	return runtime.Executable, nil
 }
 
 func liteRTDefaultsResolver(installer *runtimeinstaller.Installer, followSelection bool, fallbackExecutable string, modelPath string) func() (string, string) {
 	return func() (string, string) {
-		executable := fallbackExecutable
 		if followSelection {
-			if selected := selectedLiteRTExecutable(installer); selected != "" {
-				executable = selected
-			}
+			return selectedLiteRTExecutable(installer), modelPath
 		}
-		return executable, modelPath
+		return fallbackExecutable, modelPath
 	}
 }
 

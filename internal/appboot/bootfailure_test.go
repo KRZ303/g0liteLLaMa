@@ -40,6 +40,8 @@ func captureBootLogs(t *testing.T) *lockedBuffer {
 func isolatedBootRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
 	t.Setenv("G0LITELLAMA_DB_PATH", filepath.Join(root, "g0litellama.db"))
 	return root
 }
@@ -119,6 +121,7 @@ func TestBootStepFailuresAreFatalBeforeAnyReadinessRecord(t *testing.T) {
 				ReadinessWriter:    readiness,
 			}
 			testCase.mutate(&cfg)
+			cfg.RuntimeExe = filepath.Join(root, "external-litert-lm")
 
 			ctx, cancel := context.WithTimeout(context.Background(), bootStepBudget)
 			defer cancel()
@@ -378,6 +381,7 @@ func runCancellableBoot(t *testing.T, root string) string {
 			Upstream:           "http://127.0.0.1:" + strconv.Itoa(reserveEphemeralPort(t)),
 			EmitReadiness:      true,
 			ReadinessWriter:    readiness,
+			RuntimeExe:         filepath.Join(root, "external-litert-lm"),
 		})
 	}()
 

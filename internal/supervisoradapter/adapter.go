@@ -362,6 +362,7 @@ func toSupervisorRunnerSpec(spec control.RunnerSpec) supervisor.RunnerSpec {
 		HuggingFaceToken: spec.HuggingFaceToken,
 		Verbose:          spec.Verbose,
 		RestartPolicy:    supervisor.RestartPolicy(spec.RestartPolicy),
+		LiteRT:           toSupervisorLiteRTSettings(spec.LiteRT),
 	}
 }
 
@@ -400,6 +401,7 @@ func toStoreRunnerRegistry(registry supervisor.RunnerRegistry) store.RunnerRegis
 			Command:       append([]string(nil), runner.Command...),
 			Verbose:       runner.Verbose,
 			RestartPolicy: string(runner.RestartPolicy),
+			LiteRT:        toStoreLiteRTSettings(runner.LiteRT),
 		})
 	}
 	for role, id := range registry.Routes {
@@ -431,6 +433,7 @@ func toSupervisorRunnerRegistry(registry store.RunnerRegistry) supervisor.Runner
 			Command:       append([]string(nil), runner.Command...),
 			Verbose:       runner.Verbose,
 			RestartPolicy: supervisor.RestartPolicy(runner.RestartPolicy),
+			LiteRT:        toSupervisorStoreLiteRTSettings(runner.LiteRT),
 		})
 	}
 	for role, id := range registry.Routes {
@@ -457,6 +460,7 @@ func toSupervisorRunnerPatch(patch control.RunnerPatch) supervisor.RunnerPatch {
 		HuggingFaceToken: patch.HuggingFaceToken,
 		Verbose:          patch.Verbose,
 		RestartPolicy:    supervisor.RestartPolicy(patch.RestartPolicy),
+		LiteRT:           toSupervisorLiteRTSettings(patch.LiteRT),
 	}
 }
 
@@ -519,6 +523,65 @@ func toControlRunnerSnapshot(snapshot supervisor.RunnerSnapshot) control.RunnerS
 		HealthFailures:  snapshot.HealthFailures,
 		RestartPolicy:   string(snapshot.RestartPolicy),
 		RestartAttempts: snapshot.RestartAttempts,
+		LiteRT:          toControlLiteRTSettings(snapshot.LiteRT),
+	}
+}
+
+func toSupervisorLiteRTSettings(settings *control.LiteRTSettings) *supervisor.LiteRTSettings {
+	if settings == nil {
+		return nil
+	}
+	return &supervisor.LiteRTSettings{
+		Backend: settings.Backend, MaxNumTokens: settings.MaxNumTokens, Cache: settings.Cache,
+		CachePath: settings.CachePath, CPUThreadCount: settings.CPUThreadCount,
+		GPUDecodeStepsPerSync: settings.GPUDecodeStepsPerSync,
+		SpeculativeDecoding:   settings.SpeculativeDecoding, ActivationDataType: settings.ActivationDataType,
+		VisionBackend: settings.VisionBackend, AudioBackend: settings.AudioBackend, Thinking: settings.Thinking,
+		ThinkingBudget: settings.ThinkingBudget, UpstreamDefaults: append([]string(nil), settings.UpstreamDefaults...),
+		ConfigPath: settings.ConfigPath,
+	}
+}
+
+func toControlLiteRTSettings(settings *supervisor.LiteRTSettings) *control.LiteRTSettings {
+	if settings == nil {
+		return nil
+	}
+	return &control.LiteRTSettings{
+		Backend: settings.Backend, MaxNumTokens: settings.MaxNumTokens, Cache: settings.Cache,
+		CachePath: settings.CachePath, CPUThreadCount: settings.CPUThreadCount,
+		GPUDecodeStepsPerSync: settings.GPUDecodeStepsPerSync,
+		SpeculativeDecoding:   settings.SpeculativeDecoding, ActivationDataType: settings.ActivationDataType,
+		VisionBackend: settings.VisionBackend, AudioBackend: settings.AudioBackend, Thinking: settings.Thinking,
+		ThinkingBudget: settings.ThinkingBudget, UpstreamDefaults: append([]string(nil), settings.UpstreamDefaults...),
+		ConfigPath: settings.ConfigPath,
+	}
+}
+
+func toStoreLiteRTSettings(settings *supervisor.LiteRTSettings) *store.LiteRTSettings {
+	if settings == nil {
+		return nil
+	}
+	return &store.LiteRTSettings{
+		Backend: settings.Backend, MaxNumTokens: settings.MaxNumTokens, Cache: settings.Cache,
+		CachePath: settings.CachePath, CPUThreadCount: settings.CPUThreadCount,
+		GPUDecodeStepsPerSync: settings.GPUDecodeStepsPerSync,
+		SpeculativeDecoding:   settings.SpeculativeDecoding, ActivationDataType: settings.ActivationDataType,
+		VisionBackend: settings.VisionBackend, AudioBackend: settings.AudioBackend, Thinking: settings.Thinking,
+		ThinkingBudget: settings.ThinkingBudget, UpstreamDefaults: append([]string(nil), settings.UpstreamDefaults...),
+	}
+}
+
+func toSupervisorStoreLiteRTSettings(settings *store.LiteRTSettings) *supervisor.LiteRTSettings {
+	if settings == nil {
+		return nil
+	}
+	return &supervisor.LiteRTSettings{
+		Backend: settings.Backend, MaxNumTokens: settings.MaxNumTokens, Cache: settings.Cache,
+		CachePath: settings.CachePath, CPUThreadCount: settings.CPUThreadCount,
+		GPUDecodeStepsPerSync: settings.GPUDecodeStepsPerSync,
+		SpeculativeDecoding:   settings.SpeculativeDecoding, ActivationDataType: settings.ActivationDataType,
+		VisionBackend: settings.VisionBackend, AudioBackend: settings.AudioBackend, Thinking: settings.Thinking,
+		ThinkingBudget: settings.ThinkingBudget, UpstreamDefaults: append([]string(nil), settings.UpstreamDefaults...),
 	}
 }
 

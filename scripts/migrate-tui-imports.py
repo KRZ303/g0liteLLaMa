@@ -179,7 +179,6 @@ REPL = [
     # ─── runtimeinstaller ───
     ("runtimeinstaller.Candidate", "tuitypes.RuntimeInstallCandidate"),
     ("runtimeinstaller.KindLlamaCPP", "tuitypes.KindLlamaCPP"),
-    ("runtimeinstaller.SelectedLiteRTExecutable", "tuitypes.RuntimeSelectedLiteRTExecutable"),
     # ─── backendreadiness ───
     ("backendreadiness.Report", "tuitypes.BackendReadinessReport"),
     ("backendreadiness.Record", "tuitypes.BackendReadinessRecord"),

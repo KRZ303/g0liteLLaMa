@@ -32,7 +32,7 @@ func main() {
 	allowUnsafeBind := flag.Bool("allow-unsafe-bind", false, "allow non-loopback listen address; unsafe, do not expose this localhost-only command API to a LAN")
 	upstream := flag.String("upstream", platform.DefaultUpstreamURL, "litert-lm server URL")
 	launchRuntime := flag.Bool("launch-runtime", true, "start and manage a litert-lm serve child process")
-	runtimeExe := flag.String("runtime-exe", "", "path to litert-lm executable; defaults to PATH or bundled executable")
+	runtimeExe := flag.String("runtime-exe", "", "path to litert-lm executable; empty follows the validated managed selection")
 	runtimeHost := flag.String("runtime-host", litert.DefaultRuntimeHost, "litert-lm serve host")
 	runtimePort := flag.Int("runtime-port", litert.DefaultRuntimePort, "litert-lm serve port")
 	modelFile := flag.String("model-file", "", "local .litertlm file to import before serving; defaults under the configured model folder")

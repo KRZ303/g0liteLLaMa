@@ -2,12 +2,16 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +20,7 @@ import (
 	"g0litellama/internal/catalog"
 	"g0litellama/internal/control"
 	"g0litellama/internal/proxy"
+	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/store"
 	"g0litellama/internal/supervisor"
 )
@@ -48,6 +53,25 @@ func TestStatusReturnsBackendEvidence(t *testing.T) {
 	assertBackendState(t, body.Backends, "gpu", "unknown")
 	assertBackendState(t, body.Backends, "npu", "unknown")
 	assertBackendState(t, body.Backends, "cuda", "not-a-litert-backend")
+}
+
+func TestOpenAIProxyRejectsConfiguredListenerSelfRouteBeforeDial(t *testing.T) {
+	upstreamProxy, err := proxy.New("http://127.0.0.1:9379")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &sentinelRoundTripper{}
+	upstreamProxy.SetTransport(transport)
+	handler := New(Options{Proxy: upstreamProxy, ListenerAddr: "127.0.0.1:9379"}).Handler()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+	request.Host = "attacker.invalid"
+	recorder := httptest.NewRecorder()
+
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusLoopDetected || transport.calls != 0 {
+		t.Fatalf("self-route response = %d, transport calls = %d", recorder.Code, transport.calls)
+	}
 }
 
 func TestStatusReportsSQLitePersistence(t *testing.T) {
@@ -145,9 +169,9 @@ func TestStatusReportsExternalRuntimeAsAvailable(t *testing.T) {
 	if body.Runtime == nil || body.Runtime.State != "external" {
 		t.Fatalf("runtime = %#v", body.Runtime)
 	}
-	assertBackendState(t, body.Backends, "cpu", "available")
-	assertBackendState(t, body.Backends, "gpu", "available")
-	assertBackendState(t, body.Backends, "npu", "available")
+	assertBackendState(t, body.Backends, "cpu", "unknown")
+	assertBackendState(t, body.Backends, "gpu", "unknown")
+	assertBackendState(t, body.Backends, "npu", "unknown")
 }
 
 func TestStatusRedactsRuntimeAndBackendDiagnostics(t *testing.T) {
@@ -400,13 +424,13 @@ func TestStatusFallsBackWhenBackendReporterFails(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	assertBackendState(t, body.Backends, "cpu", "available")
-	assertBackendState(t, body.Backends, "gpu", "available")
-	assertBackendState(t, body.Backends, "npu", "available")
+	assertBackendState(t, body.Backends, "cpu", "unknown")
+	assertBackendState(t, body.Backends, "gpu", "unknown")
+	assertBackendState(t, body.Backends, "npu", "unknown")
 	assertBackendState(t, body.Backends, "cuda", "not-a-litert-backend")
 }
 
-func TestStatusReportsMultimodalCapabilityWhenRunnerConfigured(t *testing.T) {
+func TestStatusDoesNotTreatLegacyCallbackAsMultimodalAvailabilityProof(t *testing.T) {
 	t.Parallel()
 
 	handler := newMultimodalTestHandler(t, func(
@@ -424,9 +448,9 @@ func TestStatusReportsMultimodalCapabilityWhenRunnerConfigured(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	if body.Capabilities.Multimodal.State != "available" {
+	if body.Capabilities.Multimodal.State != "unavailable" {
 		t.Fatalf(
-			"multimodal state = %q, want available",
+			"multimodal state = %q, want unavailable",
 			body.Capabilities.Multimodal.State,
 		)
 	}
@@ -471,6 +495,164 @@ func TestStatusReportsMultimodalUnavailableWhenRuntimeUnavailable(t *testing.T) 
 	}
 }
 
+func TestStatusMultimodalCapabilityRequiresEligibleRunnerAndLiveBackend(t *testing.T) {
+	root := t.TempDir()
+	candidate := "litert-test"
+	generation := filepath.ToSlash(filepath.Join(".generations", candidate, "generation-test"))
+	target := filepath.Join(root, "litert-runtimes", filepath.FromSlash(generation))
+	runtimePath := filepath.Join(target, "bin", "litert-lm")
+	modelPath := filepath.Join(root, "gemma.litertlm")
+	receiptPath := filepath.Join(target, ".complete.json")
+	enginePath := filepath.Join(target, "tool", "litert-lm", "lib", "python3.13", "site-packages", "litert_lm", "engine.py")
+	compatibilityPath := filepath.Join(target, ".g0litellama-litert-v015-compat.json")
+	runtimeBytes, modelBytes := []byte("runtime"), []byte("model")
+	for path, contents := range map[string][]byte{
+		runtimePath: runtimeBytes, modelPath: modelBytes, receiptPath: []byte("receipt"),
+		enginePath: []byte("patched engine"), compatibilityPath: []byte("compatibility"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, contents, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selection := `{"schemaVersion":1,"candidate":"` + candidate + `","generation":"` + generation + `"}`
+	if err := os.WriteFile(filepath.Join(root, "litert-runtimes", ".selected"), []byte(selection), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtimeSum, modelSum := sha256.Sum256(runtimeBytes), sha256.Sum256(modelBytes)
+	fileIdentity := func(path string) runtimeconfig.FileIdentity {
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runtimeconfig.FileIdentity{Path: path, SHA256: fmt.Sprintf("%x", sha256.Sum256(contents))}
+	}
+	proof := runtimeconfig.BackendResult{
+		Working:           true,
+		Model:             modelPath,
+		ModelID:           "gemma",
+		ModelSHA256:       fmt.Sprintf("%x", modelSum),
+		RuntimeExecutable: runtimePath,
+		RuntimeSHA256:     fmt.Sprintf("%x", runtimeSum),
+		Protocol:          "litert-run-v1",
+		Tested:            time.Now().UTC().Format(time.RFC3339),
+		Output:            "ok",
+		Modalities:        []string{"text", "image", "audio"},
+		ManagedRuntime: &runtimeconfig.ManagedRuntimeIdentity{
+			Candidate: candidate, Generation: generation,
+			GenerationReceipt: fileIdentity(receiptPath), PatchedEngine: fileIdentity(enginePath), CompatibilityReceipt: fileIdentity(compatibilityPath),
+			RuntimeVersion: "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0",
+		},
+	}
+	textOnlyProof := proof
+	textOnlyProof.Modalities = []string{"text"}
+	ready := control.RunnerSnapshot{
+		ID:         "named-litert",
+		Runtime:    "litert",
+		Role:       "main",
+		Backend:    "gpu",
+		Executable: proof.RuntimeExecutable,
+		ModelPath:  proof.Model,
+		ModelID:    proof.ModelID,
+		Launch:     true,
+		State:      "running",
+		Health:     "healthy",
+		Host:       "127.0.0.1",
+		Port:       9000,
+		Upstream:   "http://127.0.0.1:9000",
+		LiteRT:     &control.LiteRTSettings{Backend: "gpu", VisionBackend: "gpu", AudioBackend: "gpu"},
+	}
+	tests := []struct {
+		name         string
+		runner       *control.RunnerSnapshot
+		backend      string
+		proof        *runtimeconfig.BackendResult
+		diagnostic   bool
+		forgedStatus bool
+		runtimeState string
+		wantState    string
+		wantBackends []string
+	}{
+		{name: "non-default exact managed evidence", runner: &ready, backend: "gpu", proof: &proof, runtimeState: "unavailable", wantState: "available", wantBackends: []string{"gpu"}},
+		{name: "text-only exact evidence", runner: &ready, backend: "gpu", proof: &textOnlyProof, wantState: "unknown"},
+		{name: "model mismatch", runner: func() *control.RunnerSnapshot {
+			runner := ready
+			runner.ModelPath = "/models/other.litertlm"
+			return &runner
+		}(), backend: "gpu", proof: &proof, wantState: "unavailable"},
+		{name: "model ID mismatch", runner: func() *control.RunnerSnapshot { runner := ready; runner.ModelID = "other"; return &runner }(), backend: "gpu", proof: &proof, wantState: "unavailable"},
+		{name: "executable mismatch", runner: func() *control.RunnerSnapshot {
+			runner := ready
+			runner.Executable = "/opt/other-litert-lm"
+			return &runner
+		}(), backend: "gpu", proof: &proof, wantState: "unavailable"},
+		{name: "diagnostic-only forged status", runner: &ready, backend: "gpu", proof: &proof, diagnostic: true, forgedStatus: true, wantState: "unavailable"},
+		{name: "stopped runner", runner: func() *control.RunnerSnapshot { runner := ready; runner.State = "stopped"; return &runner }(), backend: "gpu", proof: &proof, wantState: "unavailable"},
+		{name: "failed runner", runner: func() *control.RunnerSnapshot { runner := ready; runner.Health = "failed"; return &runner }(), backend: "gpu", proof: &proof, wantState: "unavailable"},
+		{name: "external runner", runner: func() *control.RunnerSnapshot { runner := ready; runner.Launch = false; return &runner }(), backend: "gpu", proof: &proof, wantState: "unavailable"},
+		{name: "incompatible runner", runner: func() *control.RunnerSnapshot { runner := ready; runner.Role = "embedding"; return &runner }(), backend: "gpu", proof: &proof, wantState: "unavailable"},
+		{name: "malformed recursive target", runner: func() *control.RunnerSnapshot { runner := ready; runner.Upstream = "://invalid"; return &runner }(), backend: "gpu", proof: &proof, wantState: "unavailable"},
+		{name: "forged recursive target", runner: func() *control.RunnerSnapshot {
+			runner := ready
+			runner.Upstream = "http://127.0.0.1:9379"
+			return &runner
+		}(), backend: "gpu", proof: &proof, wantState: "unavailable"},
+		{name: "legacy ID exact evidence", runner: func() *control.RunnerSnapshot { runner := ready; runner.ID = "litert-main"; return &runner }(), backend: "gpu", proof: &proof, wantState: "available", wantBackends: []string{"gpu"}},
+		{name: "NPU without exact evidence", runner: func() *control.RunnerSnapshot {
+			runner := ready
+			runner.Backend = "npu"
+			runner.LiteRT = &control.LiteRTSettings{Backend: "npu", VisionBackend: "npu", AudioBackend: "npu"}
+			return &runner
+		}(), backend: "gpu", proof: &proof, wantState: "unavailable"},
+		{name: "NPU with exact evidence", runner: func() *control.RunnerSnapshot {
+			runner := ready
+			runner.Backend = "npu"
+			runner.LiteRT = &control.LiteRTSettings{Backend: "npu", VisionBackend: "npu", AudioBackend: "npu"}
+			return &runner
+		}(), backend: "npu", proof: &proof, wantState: "available", wantBackends: []string{"npu"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := runtimeconfig.DefaultPath(t.TempDir())
+			if test.proof != nil {
+				var err error
+				if test.diagnostic {
+					err = runtimeconfig.SetBackendResult(path, "litert", test.backend, *test.proof)
+				} else {
+					err = runtimeconfig.SetAuthoritativeBackendResult(path, "litert", test.backend, *test.proof)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			options := Options{BackendConfigPath: path, BackendReporter: func(context.Context) ([]BackendStatus, error) {
+				if test.forgedStatus {
+					return []BackendStatus{{Backend: test.backend, State: "available"}}, nil
+				}
+				status, err := runtimeconfig.Load(path)
+				return ReportBackends(status), err
+			}}
+			if test.runtimeState != "" {
+				options.RuntimeReporter = func() RuntimeStatus { return RuntimeStatus{State: test.runtimeState} }
+			}
+			if test.runner != nil {
+				options.RunnerController = staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{*test.runner}}}
+			}
+			recorder := httptest.NewRecorder()
+			New(options).Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/g0litellama/v1/status", nil))
+			var response StatusResponse
+			if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response.Capabilities.Multimodal.State != test.wantState || !reflect.DeepEqual(response.Capabilities.Multimodal.ImageBackends, test.wantBackends) || !reflect.DeepEqual(response.Capabilities.Multimodal.AudioBackends, test.wantBackends) {
+				t.Fatalf("multimodal = %#v, want state %q and backends %#v", response.Capabilities.Multimodal, test.wantState, test.wantBackends)
+			}
+		})
+	}
+}
+
 func TestModelsEndpointListsCatalog(t *testing.T) {
 	t.Parallel()
 
@@ -492,8 +674,8 @@ func TestModelsEndpointListsCatalog(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
 		t.Fatalf("decode models: %v", err)
 	}
-	if len(body.Models) != 7 {
-		t.Fatalf("models = %d, want 7", len(body.Models))
+	if len(body.Models) != 8 {
+		t.Fatalf("models = %d, want 8", len(body.Models))
 	}
 	if body.Models[0].ID == "" || body.Models[0].TargetPath == "" {
 		t.Fatalf("first model is incomplete: %#v", body.Models[0])
@@ -624,6 +806,45 @@ func TestModelDownloadEndpointRejectsMalformedSourceAsBadRequest(t *testing.T) {
 	assertStructuredActionError(t, rec, "invalid model download source: malformed nextcloud public share URL", ErrCodeBadRequest)
 	if strings.Contains(rec.Body.String(), "share-secret") {
 		t.Fatalf("response leaked source token: %s", rec.Body.String())
+	}
+}
+
+func TestModelDownloadEndpointRejectsPermanentlyUnavailableModelBeforeTask(t *testing.T) {
+	var networkRequests atomic.Int64
+	modelHost := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		networkRequests.Add(1)
+	}))
+	defer modelHost.Close()
+	modelCatalog := catalog.NewDefault(t.TempDir(), catalog.WithBaseURL(modelHost.URL))
+	var unavailable catalog.Entry
+	for _, entry := range modelCatalog.Entries() {
+		if entry.ID == "embeddinggemma-litert-native" {
+			unavailable = entry
+			break
+		}
+	}
+	if unavailable.State != "unavailable" || unavailable.UnavailableReason != catalog.LiteRTEmbeddingModelUnavailable || unavailable.LastError != "" {
+		t.Fatalf("unavailable catalog entry = %#v", unavailable)
+	}
+
+	bus := store.NewCommandBus(store.AppState{})
+	api := New(Options{ModelCatalog: modelCatalog, CommandBus: bus})
+	defer api.Close()
+	recorder := httptest.NewRecorder()
+	api.Handler().ServeHTTP(recorder, httptest.NewRequest(
+		http.MethodPost,
+		"/g0litellama/v1/models/download",
+		strings.NewReader(`{"id":"embeddinggemma-litert-native"}`),
+	))
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d: %s", recorder.Code, http.StatusConflict, recorder.Body.String())
+	}
+	assertStructuredActionError(t, recorder, catalog.LiteRTEmbeddingModelUnavailable, ErrCodeConflict)
+	if tasks := bus.State().Tasks.Items; len(tasks) != 0 {
+		t.Fatalf("unavailable download created tasks: %#v", tasks)
+	}
+	if requests := networkRequests.Load(); requests != 0 {
+		t.Fatalf("unavailable download made %d network requests", requests)
 	}
 }
 

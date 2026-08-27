@@ -2,9 +2,15 @@ package server
 
 import (
 	"context"
+	"net"
+	"strconv"
+	"strings"
 	"time"
 
+	"g0litellama/internal/control"
 	"g0litellama/internal/platform"
+	"g0litellama/internal/proxy"
+	"g0litellama/internal/runtimeconfig"
 )
 
 const backendStatusCacheTTL = 5 * time.Second
@@ -21,27 +27,102 @@ type CapabilityStatus struct {
 	AudioBackends []string `json:"audioBackends,omitempty"`
 }
 
-func (s *Server) capabilities(runtimeState string) Capabilities {
+func (s *Server) capabilities(_ string, _ []BackendStatus) Capabilities {
 	state := "unavailable"
-	detail := "Multimodal runner is not configured."
-	if s.multimodalRunner != nil {
+	detail := "No eligible multimodal runner has live backend evidence."
+	imageEligible, audioEligible := map[string]bool{}, map[string]bool{}
+	matchingEvidence := false
+	evidence, err := runtimeconfig.Load(s.backendConfigPath)
+	if err == nil && s.runnerController != nil {
+		snapshot := s.runnerController.Snapshot()
+		for _, candidate := range snapshot.Runners {
+			runner, err := control.ResolveRunnerInference(snapshot, candidate.ID, control.RunnerInferenceChat)
+			if err != nil || !strings.EqualFold(runner.Runtime, "litert") {
+				continue
+			}
+			if !managedRunnerTarget(runner) {
+				continue
+			}
+			imageBackend, audioBackend := runner.Backend, runner.Backend
+			if runner.LiteRT != nil {
+				if runner.LiteRT.VisionBackend != "" {
+					imageBackend = runner.LiteRT.VisionBackend
+				}
+				if runner.LiteRT.AudioBackend != "" {
+					audioBackend = runner.LiteRT.AudioBackend
+				}
+			}
+			imageBackend = strings.ToLower(strings.TrimSpace(imageBackend))
+			audioBackend = strings.ToLower(strings.TrimSpace(audioBackend))
+			if result, ok := runnerBackendEvidence(runner, imageBackend, evidence); ok {
+				matchingEvidence = true
+				imageEligible[imageBackend] = imageEligible[imageBackend] || supportsModality(result, "image")
+			}
+			if result, ok := runnerBackendEvidence(runner, audioBackend, evidence); ok {
+				matchingEvidence = true
+				audioEligible[audioBackend] = audioEligible[audioBackend] || supportsModality(result, "audio")
+			}
+		}
+	}
+	imageBackends := eligibleBackendNames(imageEligible)
+	audioBackends := eligibleBackendNames(audioEligible)
+	if len(imageBackends) > 0 || len(audioBackends) > 0 {
 		state = "available"
-		detail = "Use LiteRT-LM CLI attachments for native image and audio prompts."
+		detail = "A multimodal runner has modality-specific live backend evidence."
+	} else if matchingEvidence {
+		state = "unknown"
+		detail = "The runner has live text inference evidence but no attachment inference evidence."
 	}
-	if isUnavailableRuntimeState(runtimeState) {
-		state = "unavailable"
-		detail = "LiteRT-LM runtime is not available."
-	}
-
 	return Capabilities{
 		Multimodal: CapabilityStatus{
 			State:         state,
 			Endpoint:      "/g0litellama/v1/multimodal",
 			Detail:        detail,
-			ImageBackends: []string{"cpu", "gpu"},
-			AudioBackends: []string{"cpu", "gpu"},
+			ImageBackends: imageBackends,
+			AudioBackends: audioBackends,
 		},
 	}
+}
+
+func managedRunnerTarget(runner control.RunnerSnapshot) bool {
+	target, err := proxy.ValidateTarget(runner.Upstream)
+	if err != nil || target.Scheme != "http" || target.User != nil || target.Path != "" || target.RawQuery != "" || target.Fragment != "" {
+		return false
+	}
+	want := net.JoinHostPort(strings.TrimSpace(runner.Host), strconv.Itoa(runner.Port))
+	return runner.Port > 0 && strings.EqualFold(target.Host, want)
+}
+
+func runnerBackendEvidence(runner control.RunnerSnapshot, backend string, status runtimeconfig.Status) (runtimeconfig.BackendResult, bool) {
+	result, ok := status.AuthoritativeResult("litert", backend)
+	ok = ok && exactRunnerIdentity(runner.ModelPath, result.Model) &&
+		exactRunnerIdentity(runner.ModelID, result.ModelID) &&
+		exactRunnerIdentity(runner.Executable, result.RuntimeExecutable)
+	return result, ok
+}
+
+func supportsModality(result runtimeconfig.BackendResult, want string) bool {
+	for _, modality := range result.Modalities {
+		if modality == want {
+			return true
+		}
+	}
+	return false
+}
+
+func exactRunnerIdentity(runnerValue, evidenceValue string) bool {
+	runnerValue = strings.TrimSpace(runnerValue)
+	return runnerValue != "" && runnerValue == strings.TrimSpace(evidenceValue)
+}
+
+func eligibleBackendNames(eligible map[string]bool) []string {
+	var names []string
+	for _, backend := range []string{"cpu", "gpu", "npu"} {
+		if eligible[backend] {
+			names = append(names, backend)
+		}
+	}
+	return names
 }
 
 func (s *Server) backendStatuses(ctx context.Context, runtimeState string) []BackendStatus {

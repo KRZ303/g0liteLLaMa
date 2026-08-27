@@ -164,7 +164,7 @@ func (s *Server) handleWebSocketAPIRequest(
 	}
 
 	switch {
-	case strings.HasPrefix(requestPath.Path, "/g0litellama/v1/"):
+	case strings.HasPrefix(requestPath.Path, "/g0litellama/v1/") || requestPath.Path == "/v1/rerank":
 		response := s.nativeWebSocketAPIResponse(ctx, method, requestPath, message.Headers, body)
 		// Multimodal cancellation historically reports a WebSocket api.error
 		// instead of the HTTP error body produced by the native handler.
@@ -316,6 +316,12 @@ func (s *Server) proxyWebSocketAPIRequest(
 	target, err := s.proxy.TargetForPathURL(requestPath.Path)
 	if err != nil {
 		_ = writer.sendAPITextResponse(message.ID, http.StatusBadGateway, "invalid upstream target\n")
+		return
+	}
+	selfRouteRequest := &http.Request{URL: requestPath}
+	selfRouteRequest = selfRouteRequest.WithContext(ctx)
+	if runnerInferenceTargetIsSelf(selfRouteRequest, s.listenerAddr, target.String()) {
+		_ = writer.sendAPITextResponse(message.ID, http.StatusLoopDetected, errRunnerSelfRoute.Error()+"\n")
 		return
 	}
 	upstreamURL, err := websocketAPIUpstreamURL(target.String(), requestPath)

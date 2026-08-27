@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-binary="$root/dist/debug/g0litellama"
+binary="$root/dist/debug/g0litellama-tui"
 if [[ ! -x "$binary" ]]; then
   printf 'Debug binary not found. Run %s/build-debug.sh first.\n' "$root" >&2
   exit 1

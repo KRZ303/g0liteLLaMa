@@ -73,6 +73,25 @@ type RuntimeStatus struct {
 	Detail      string
 }
 
+// LiteRTSettings is one immutable LiteRT-LM 0.15 model configuration.
+// UpstreamDefaults names unset fields whose values remain owned by LiteRT-LM.
+type LiteRTSettings struct {
+	Backend               string   `json:"backend"`
+	MaxNumTokens          int      `json:"maxNumTokens"`
+	Cache                 string   `json:"cache"`
+	CachePath             string   `json:"cachePath"`
+	CPUThreadCount        int      `json:"cpuThreadCount"`
+	GPUDecodeStepsPerSync int      `json:"gpuDecodeStepsPerSync"`
+	SpeculativeDecoding   bool     `json:"speculativeDecoding"`
+	ActivationDataType    string   `json:"activationDataType"`
+	VisionBackend         string   `json:"visionBackend"`
+	AudioBackend          string   `json:"audioBackend"`
+	Thinking              bool     `json:"thinking"`
+	ThinkingBudget        int      `json:"thinkingBudget"`
+	UpstreamDefaults      []string `json:"upstreamDefaults"`
+	ConfigPath            string   `json:"configPath,omitempty"`
+}
+
 type RunnerSpec struct {
 	ID               string
 	Runtime          string
@@ -91,6 +110,7 @@ type RunnerSpec struct {
 	HuggingFaceToken string
 	Verbose          bool
 	RestartPolicy    string
+	LiteRT           *LiteRTSettings
 }
 
 type RunnerPatch struct {
@@ -110,6 +130,7 @@ type RunnerPatch struct {
 	HuggingFaceToken *string
 	Verbose          *bool
 	RestartPolicy    string
+	LiteRT           *LiteRTSettings
 }
 
 type RunnerSnapshot struct {
@@ -139,6 +160,7 @@ type RunnerSnapshot struct {
 	HealthFailures  int
 	RestartPolicy   string
 	RestartAttempts int
+	LiteRT          *LiteRTSettings
 }
 
 type RunnerSnapshotResponse struct {

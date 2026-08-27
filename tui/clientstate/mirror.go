@@ -132,29 +132,32 @@ type Settings struct {
 
 // ChatSession mirrors a server chat session.
 type ChatSession struct {
-	ID             string        `json:"id"`
-	Revision       uint64        `json:"revision"`
-	Label          string        `json:"label,omitempty"`
-	Source         string        `json:"source"`
-	RunnerID       string        `json:"runnerId,omitempty"`
-	Messages       []ChatMessage `json:"messages,omitempty"`
-	Draft          string        `json:"draft,omitempty"`
-	SystemPrompt   string        `json:"systemPrompt,omitempty"`
-	TargetRole     string        `json:"targetRole"`
-	Temperature    *float64      `json:"temperature,omitempty"`
-	TopP           *float64      `json:"topP,omitempty"`
-	MaxTokens      *int          `json:"maxTokens,omitempty"`
-	Stream         bool          `json:"stream"`
-	Thinking       bool          `json:"thinking,omitempty"`
-	ThinkingText   string        `json:"thinkingText,omitempty"`
-	ShowThinking   bool          `json:"showThinking,omitempty"`
-	ScrollOffset   int           `json:"scrollOffset,omitempty"`
-	ScrollPinned   bool          `json:"scrollPinned,omitempty"`
-	Busy           bool          `json:"busy,omitempty"`
-	Status         string        `json:"status,omitempty"`
-	AssistantIndex int           `json:"assistantIndex,omitempty"`
-	CreatedAt      string        `json:"createdAt"`
-	UpdatedAt      string        `json:"updatedAt"`
+	ID              string        `json:"id"`
+	Revision        uint64        `json:"revision"`
+	Label           string        `json:"label,omitempty"`
+	Source          string        `json:"source"`
+	RunnerID        string        `json:"runnerId,omitempty"`
+	Messages        []ChatMessage `json:"messages,omitempty"`
+	Draft           string        `json:"draft,omitempty"`
+	SystemPrompt    string        `json:"systemPrompt,omitempty"`
+	TargetRole      string        `json:"targetRole"`
+	Temperature     *float64      `json:"temperature,omitempty"`
+	TopP            *float64      `json:"topP,omitempty"`
+	TopK            *int          `json:"topK,omitempty"`
+	Seed            *int          `json:"seed,omitempty"`
+	MaxTokens       *int          `json:"maxTokens,omitempty"`
+	Stream          bool          `json:"stream"`
+	Thinking        bool          `json:"thinking,omitempty"`
+	ReasoningEffort string        `json:"reasoningEffort,omitempty"`
+	ThinkingText    string        `json:"thinkingText,omitempty"`
+	ShowThinking    bool          `json:"showThinking,omitempty"`
+	ScrollOffset    int           `json:"scrollOffset,omitempty"`
+	ScrollPinned    bool          `json:"scrollPinned,omitempty"`
+	Busy            bool          `json:"busy,omitempty"`
+	Status          string        `json:"status,omitempty"`
+	AssistantIndex  int           `json:"assistantIndex,omitempty"`
+	CreatedAt       string        `json:"createdAt"`
+	UpdatedAt       string        `json:"updatedAt"`
 }
 
 // ChatMessage is a single message within a chat session.
@@ -921,6 +924,7 @@ func decodeChatSessions(raw map[string]any) map[string]ChatSession {
 		if thinking, ok := m["thinking"].(bool); ok {
 			cs.Thinking = thinking
 		}
+		cs.ReasoningEffort, _ = m["reasoningEffort"].(string)
 		cs.ThinkingText, _ = m["thinkingText"].(string)
 		if showThinking, ok := m["showThinking"].(bool); ok {
 			cs.ShowThinking = showThinking
@@ -932,6 +936,14 @@ func decodeChatSessions(raw map[string]any) map[string]ChatSession {
 		}
 		if topP, ok := m["topP"].(float64); ok {
 			cs.TopP = &topP
+		}
+		if topK, ok := m["topK"].(float64); ok {
+			value := int(topK)
+			cs.TopK = &value
+		}
+		if seed, ok := m["seed"].(float64); ok {
+			value := int(seed)
+			cs.Seed = &value
 		}
 		if maxToks, ok := m["maxTokens"].(float64); ok {
 			mt := int(maxToks)
@@ -1022,6 +1034,23 @@ func (m *Mirror) applyChatSessionPatchLocked(cs *ChatSession, payload map[string
 	}
 	if v, ok := payload["thinking"].(bool); ok {
 		cs.Thinking = v
+	}
+	if v, ok := payload["reasoningEffort"].(string); ok {
+		cs.ReasoningEffort = v
+	}
+	if value, present := payload["topK"]; present {
+		cs.TopK = nil
+		if number, ok := value.(float64); ok {
+			integer := int(number)
+			cs.TopK = &integer
+		}
+	}
+	if value, present := payload["seed"]; present {
+		cs.Seed = nil
+		if number, ok := value.(float64); ok {
+			integer := int(number)
+			cs.Seed = &integer
+		}
 	}
 	if msgs, ok := payload["messages"].([]any); ok {
 		cs.Messages = make([]ChatMessage, 0, len(msgs))

@@ -31,70 +31,73 @@ type runtimeControlConfigRequest struct {
 }
 
 type runnerSpecRequest struct {
-	ID               string   `json:"id,omitempty"`
-	Runtime          string   `json:"runtime,omitempty"`
-	Role             string   `json:"role,omitempty"`
-	Backend          string   `json:"backend,omitempty"`
-	Device           string   `json:"device,omitempty"`
-	Executable       string   `json:"executable,omitempty"`
-	ModelPath        string   `json:"modelPath,omitempty"`
-	ModelID          string   `json:"modelId,omitempty"`
-	Host             string   `json:"host,omitempty"`
-	Port             int      `json:"port,omitempty"`
-	Launch           bool     `json:"launch"`
-	Upstream         string   `json:"upstream,omitempty"`
-	Command          []string `json:"command,omitempty"`
-	CommandLine      string   `json:"commandLine,omitempty"`
-	HuggingFaceToken string   `json:"huggingfaceToken,omitempty"`
-	Verbose          bool     `json:"verbose,omitempty"`
-	RestartPolicy    string   `json:"restartPolicy,omitempty"`
+	ID               string                  `json:"id,omitempty"`
+	Runtime          string                  `json:"runtime,omitempty"`
+	Role             string                  `json:"role,omitempty"`
+	Backend          string                  `json:"backend,omitempty"`
+	Device           string                  `json:"device,omitempty"`
+	Executable       string                  `json:"executable,omitempty"`
+	ModelPath        string                  `json:"modelPath,omitempty"`
+	ModelID          string                  `json:"modelId,omitempty"`
+	Host             string                  `json:"host,omitempty"`
+	Port             int                     `json:"port,omitempty"`
+	Launch           bool                    `json:"launch"`
+	Upstream         string                  `json:"upstream,omitempty"`
+	Command          []string                `json:"command,omitempty"`
+	CommandLine      string                  `json:"commandLine,omitempty"`
+	HuggingFaceToken string                  `json:"huggingfaceToken,omitempty"`
+	Verbose          bool                    `json:"verbose,omitempty"`
+	RestartPolicy    string                  `json:"restartPolicy,omitempty"`
+	LiteRT           *control.LiteRTSettings `json:"litert,omitempty"`
 }
 
 type runnerPatchRequest struct {
-	Runtime          string   `json:"runtime,omitempty"`
-	Role             string   `json:"role,omitempty"`
-	Backend          string   `json:"backend,omitempty"`
-	Device           *string  `json:"device,omitempty"`
-	Executable       string   `json:"executable,omitempty"`
-	ModelPath        string   `json:"modelPath,omitempty"`
-	ModelID          string   `json:"modelId,omitempty"`
-	Host             string   `json:"host,omitempty"`
-	Port             *int     `json:"port,omitempty"`
-	Launch           *bool    `json:"launch,omitempty"`
-	Upstream         string   `json:"upstream,omitempty"`
-	Command          []string `json:"command,omitempty"`
-	CommandLine      *string  `json:"commandLine,omitempty"`
-	HuggingFaceToken *string  `json:"huggingfaceToken,omitempty"`
-	Verbose          *bool    `json:"verbose,omitempty"`
-	RestartPolicy    string   `json:"restartPolicy,omitempty"`
+	Runtime          string                  `json:"runtime,omitempty"`
+	Role             string                  `json:"role,omitempty"`
+	Backend          string                  `json:"backend,omitempty"`
+	Device           *string                 `json:"device,omitempty"`
+	Executable       string                  `json:"executable,omitempty"`
+	ModelPath        string                  `json:"modelPath,omitempty"`
+	ModelID          string                  `json:"modelId,omitempty"`
+	Host             string                  `json:"host,omitempty"`
+	Port             *int                    `json:"port,omitempty"`
+	Launch           *bool                   `json:"launch,omitempty"`
+	Upstream         string                  `json:"upstream,omitempty"`
+	Command          []string                `json:"command,omitempty"`
+	CommandLine      *string                 `json:"commandLine,omitempty"`
+	HuggingFaceToken *string                 `json:"huggingfaceToken,omitempty"`
+	Verbose          *bool                   `json:"verbose,omitempty"`
+	RestartPolicy    string                  `json:"restartPolicy,omitempty"`
+	LiteRT           *control.LiteRTSettings `json:"litert,omitempty"`
 }
 
 type runnerSnapshotResponse struct {
-	ID              string            `json:"id"`
-	Runtime         string            `json:"runtime"`
-	Role            string            `json:"role"`
-	Backend         string            `json:"backend"`
-	Device          string            `json:"device,omitempty"`
-	Executable      string            `json:"executable,omitempty"`
-	Version         string            `json:"version,omitempty"`
-	ModelPath       string            `json:"modelPath,omitempty"`
-	ModelID         string            `json:"modelId,omitempty"`
-	Host            string            `json:"host,omitempty"`
-	Port            int               `json:"port,omitempty"`
-	Launch          bool              `json:"launch"`
-	Verbose         bool              `json:"verbose"`
-	State           string            `json:"state"`
-	PID             int               `json:"pid,omitempty"`
-	Command         []string          `json:"command,omitempty"`
-	Capabilities    map[string]string `json:"capabilities,omitempty"`
-	LastError       string            `json:"lastError,omitempty"`
-	LogSequence     uint64            `json:"logSequence,omitempty"`
-	Detail          string            `json:"detail,omitempty"`
-	Health          string            `json:"health"`
-	LastHealthCheck time.Time         `json:"lastHealthCheck,omitempty"`
-	HealthFailures  int               `json:"healthFailures,omitempty"`
-	RestartPolicy   string            `json:"restartPolicy"`
-	RestartAttempts int               `json:"restartAttempts,omitempty"`
+	ID              string                  `json:"id"`
+	Runtime         string                  `json:"runtime"`
+	Role            string                  `json:"role"`
+	Backend         string                  `json:"backend"`
+	Device          string                  `json:"device,omitempty"`
+	Executable      string                  `json:"executable,omitempty"`
+	Version         string                  `json:"version,omitempty"`
+	ModelPath       string                  `json:"modelPath,omitempty"`
+	ModelID         string                  `json:"modelId,omitempty"`
+	Host            string                  `json:"host,omitempty"`
+	Port            int                     `json:"port,omitempty"`
+	Launch          bool                    `json:"launch"`
+	Verbose         bool                    `json:"verbose"`
+	State           string                  `json:"state"`
+	PID             int                     `json:"pid,omitempty"`
+	Command         []string                `json:"command,omitempty"`
+	Capabilities    map[string]string       `json:"capabilities,omitempty"`
+	LastError       string                  `json:"lastError,omitempty"`
+	LogSequence     uint64                  `json:"logSequence,omitempty"`
+	Detail          string                  `json:"detail,omitempty"`
+	Health          string                  `json:"health"`
+	LastHealthCheck time.Time               `json:"lastHealthCheck,omitempty"`
+	HealthFailures  int                     `json:"healthFailures,omitempty"`
+	RestartPolicy   string                  `json:"restartPolicy"`
+	RestartAttempts int                     `json:"restartAttempts,omitempty"`
+	LiteRT          *control.LiteRTSettings `json:"litert,omitempty"`
 }
 
 type runnerSnapshotListResponse struct {
@@ -149,6 +152,7 @@ func (request runnerSpecRequest) toControl() control.RunnerSpec {
 		HuggingFaceToken: request.HuggingFaceToken,
 		Verbose:          request.Verbose,
 		RestartPolicy:    request.RestartPolicy,
+		LiteRT:           cloneControlLiteRTSettings(request.LiteRT),
 	}
 }
 
@@ -170,6 +174,7 @@ func (request runnerPatchRequest) toControl() control.RunnerPatch {
 		HuggingFaceToken: request.HuggingFaceToken,
 		Verbose:          request.Verbose,
 		RestartPolicy:    request.RestartPolicy,
+		LiteRT:           cloneControlLiteRTSettings(request.LiteRT),
 	}
 }
 
@@ -200,7 +205,20 @@ func runnerSnapshotResponseFromControl(snapshot control.RunnerSnapshot) runnerSn
 		HealthFailures:  snapshot.HealthFailures,
 		RestartPolicy:   snapshot.RestartPolicy,
 		RestartAttempts: snapshot.RestartAttempts,
+		LiteRT:          cloneControlLiteRTSettings(snapshot.LiteRT),
 	}
+}
+
+func cloneControlLiteRTSettings(settings *control.LiteRTSettings) *control.LiteRTSettings {
+	if settings == nil {
+		return nil
+	}
+	clone := *settings
+	clone.UpstreamDefaults = append([]string(nil), settings.UpstreamDefaults...)
+	if clone.UpstreamDefaults == nil {
+		clone.UpstreamDefaults = []string{}
+	}
+	return &clone
 }
 
 func runnerSnapshotListResponseFromControl(snapshot control.RunnerSnapshotResponse) runnerSnapshotListResponse {

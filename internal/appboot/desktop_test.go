@@ -338,6 +338,8 @@ func TestDesktopServiceRestoresStateAndClosesOnQuitEOFOrParentCancel(t *testing.
 	for _, stop := range []string{"quit", "eof", "parent cancel"} {
 		t.Run(stop, func(t *testing.T) {
 			root := t.TempDir()
+			t.Setenv("HOME", root)
+			t.Setenv("USERPROFILE", root)
 			dbPath := filepath.Join(root, "g0litellama.db")
 			t.Setenv("G0LITELLAMA_DB_PATH", dbPath)
 			t.Setenv("LLAMA_RUNTIME_ROOT", "")
@@ -403,6 +405,7 @@ func TestDesktopServiceRestoresStateAndClosesOnQuitEOFOrParentCancel(t *testing.
 			if states["managed"] != "created" || states["external"] != "external" {
 				t.Fatalf("restored runner states = %#v", states)
 			}
+			http.DefaultClient.CloseIdleConnections()
 
 			switch stop {
 			case "quit":

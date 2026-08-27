@@ -515,7 +515,7 @@ func TestCommandBusDispatchSnapshotErrorDoesNotMutateNestedState(t *testing.T) {
 func TestCommandBusStateReturnsIsolatedState(t *testing.T) {
 	bus := NewCommandBus(AppState{
 		Runners: RunnersState{
-			Runners: []RunnerSnapshot{{ID: "runner-1", Command: []string{"old"}, Capabilities: map[string]string{"chat": "true"}}},
+			Runners: []RunnerSnapshot{{ID: "runner-1", Command: []string{"old"}, Capabilities: map[string]string{"chat": "true"}, LiteRT: &LiteRTSettings{Backend: "cpu", UpstreamDefaults: []string{"cache"}}}},
 			Routes:  map[string]string{"main": "runner-1"},
 		},
 		Chat: ChatState{
@@ -533,6 +533,7 @@ func TestCommandBusStateReturnsIsolatedState(t *testing.T) {
 	state.Runners.Runners[0].ID = "changed"
 	state.Runners.Runners[0].Command[0] = "changed"
 	state.Runners.Runners[0].Capabilities["chat"] = "false"
+	state.Runners.Runners[0].LiteRT.UpstreamDefaults[0] = "changed"
 	state.Runners.Routes["main"] = "changed"
 	session := state.Chat.Sessions["chat-1"]
 	session.Messages[0].Content = "changed"
@@ -545,6 +546,9 @@ func TestCommandBusStateReturnsIsolatedState(t *testing.T) {
 	got := bus.State()
 	if got.Runners.Runners[0].ID != "runner-1" || got.Runners.Runners[0].Command[0] != "old" || got.Runners.Runners[0].Capabilities["chat"] != "true" {
 		t.Fatalf("runner state mutated: %#v", got.Runners.Runners[0])
+	}
+	if got.Runners.Runners[0].LiteRT.UpstreamDefaults[0] != "cache" {
+		t.Fatalf("runner LiteRT settings mutated: %#v", got.Runners.Runners[0].LiteRT)
 	}
 	if got.Runners.Routes["main"] != "runner-1" {
 		t.Fatalf("route mutated: %#v", got.Runners.Routes)

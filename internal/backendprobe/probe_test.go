@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +15,7 @@ import (
 	"g0litellama/internal/runtimeinstaller"
 )
 
-func TestRunWritesSuccessfulProbeResult(t *testing.T) {
+func TestCustomProbeCannotCreateAuthoritativeEvidence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime-config", "backends.json")
 	prober := New(Config{
 		BackendConfigPath: path,
@@ -38,10 +40,234 @@ func TestRunWritesSuccessfulProbeResult(t *testing.T) {
 	}
 	result, ok := status.Result("litert", "cpu")
 	if !ok || !result.Working {
-		t.Fatalf("result = %#v ok=%v, want working result", result, ok)
+		t.Fatalf("diagnostic result = %#v ok=%v, want successful diagnostic", result, ok)
 	}
 	if !strings.Contains(result.Command, "litert-lm") || result.Output != "ok" || result.Model == "" || result.Tested == "" {
 		t.Fatalf("result missing probe detail: %#v", result)
+	}
+	if got := status.WorkingBackends(); len(got) != 0 {
+		t.Fatalf("custom probe created authoritative evidence: %#v", got)
+	}
+}
+
+func TestManagedProbeCreatesAuthoritativeEvidenceForExactTuple(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "runtime-config", "backends.json")
+	managed := managedRuntimeFixture(t, root, "gemma4-e2b")
+	executable, model := managed.Executable, managed.Model
+	registry := filepath.Join(root, "registry")
+	registeredModel := filepath.Join(registry, "gemma4-e2b", "model.litertlm")
+	var commands [][]string
+	prober := New(Config{
+		BackendConfigPath: path,
+		ManagedLiteRT: func(context.Context) (ManagedRuntime, error) {
+			return managed, nil
+		},
+		RunCommand: func(_ context.Context, exe string, args []string) (string, error) {
+			commands = append(commands, append([]string{exe}, args...))
+			if len(args) > 0 && args[0] == "list" {
+				listing := "Listing models in: " + registry + "\nID SIZE\n"
+				if _, err := os.Stat(registeredModel); err == nil {
+					listing += "gemma4-e2b 1 GB\n"
+				}
+				return listing, nil
+			}
+			if len(args) > 0 && args[0] == "import" {
+				if err := os.MkdirAll(filepath.Dir(registeredModel), 0o755); err != nil {
+					return "", err
+				}
+				contents, err := os.ReadFile(args[1])
+				if err != nil {
+					return "", err
+				}
+				return "imported", os.WriteFile(registeredModel, contents, 0o644)
+			}
+			return "G0LITELLAMA_PROBE_OK\n", nil
+		},
+	})
+
+	if err := prober.Run(context.Background(), Request{Managed: []ManagedProbe{{Runtime: "litert", Backend: "gpu"}}}); err != nil {
+		t.Fatalf("run managed probe: %v", err)
+	}
+	status, err := runtimeconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExecutable, _ := filepath.EvalSymlinks(executable)
+	wantModel, _ := filepath.EvalSymlinks(model)
+	evidence, ok := status.AuthoritativeResult("litert", "gpu")
+	if !ok || evidence.RuntimeExecutable != wantExecutable || evidence.Model != wantModel || evidence.ModelID != "gemma4-e2b" {
+		t.Fatalf("authoritative evidence = %#v ok=%v", evidence, ok)
+	}
+	if evidence.RuntimeSHA256 == "" || evidence.ModelSHA256 == "" || evidence.Signature == "" {
+		t.Fatalf("evidence lacks sealed provenance: %#v", evidence)
+	}
+	if got := status.WorkingBackends(); len(got) != 1 || got[0].Runtime != "litert" || got[0].Backend != "gpu" {
+		t.Fatalf("working backends = %#v, want exact managed tuple", got)
+	}
+	if len(commands) != 4 || commands[0][1] != "list" || commands[1][1] != "import" || commands[2][1] != "list" || commands[3][1] != "run" ||
+		commands[1][3] != "gemma4-e2b" || commands[3][2] != "gemma4-e2b" ||
+		!slices.Contains(commands[3], "--backend=gpu") ||
+		!slices.Contains(commands[3], "--max-num-tokens=1024") ||
+		!slices.Contains(commands[3], "--prompt=Reply with exactly G0LITELLAMA_PROBE_OK") {
+		t.Fatalf("managed commands = %#v", commands)
+	}
+}
+
+func TestManagedProbeRejectsExitZeroInferenceFailure(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "runtime-config", "backends.json")
+	managed := managedRuntimeFixture(t, root, "gemma4-e2b")
+	registry := filepath.Join(root, "registry")
+	registeredModel := filepath.Join(registry, "gemma4-e2b", "model.litertlm")
+	prober := New(Config{
+		BackendConfigPath: path,
+		ManagedLiteRT: func(context.Context) (ManagedRuntime, error) {
+			return managed, nil
+		},
+		RunCommand: func(_ context.Context, _ string, args []string) (string, error) {
+			switch args[0] {
+			case "list":
+				listing := "Listing models in: " + registry + "\nID SIZE\n"
+				if _, err := os.Stat(registeredModel); err == nil {
+					listing += "gemma4-e2b 1 GB\n"
+				}
+				return listing, nil
+			case "import":
+				if err := os.MkdirAll(filepath.Dir(registeredModel), 0o755); err != nil {
+					return "", err
+				}
+				contents, err := os.ReadFile(args[1])
+				if err != nil {
+					return "", err
+				}
+				return "imported", os.WriteFile(registeredModel, contents, 0o644)
+			case "run":
+				return "An error occurred\nTraceback (most recent call last):", nil
+			default:
+				return "", nil
+			}
+		},
+	})
+
+	if err := prober.Run(context.Background(), Request{Managed: []ManagedProbe{{Runtime: "litert", Backend: "npu"}}}); err == nil {
+		t.Fatal("exit-zero inference failure created authoritative evidence")
+	}
+	status, err := runtimeconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := status.AuthoritativeResult("litert", "npu"); ok {
+		t.Fatal("exit-zero inference failure remained authoritative")
+	}
+}
+
+func TestFailedManagedProbeClearsPriorEvidence(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "runtime-config", "backends.json")
+	managed := managedRuntimeFixture(t, root, "model")
+	executable, model := managed.Executable, managed.Model
+	runtimeDigest, _ := fileSHA256(executable)
+	modelDigest, _ := fileSHA256(model)
+	if err := runtimeconfig.SetAuthoritativeBackendResult(path, "litert", "cpu", runtimeconfig.BackendResult{
+		Working: true, Command: "seed", Model: model, ModelID: "model", ModelSHA256: modelDigest,
+		RuntimeExecutable: executable, RuntimeSHA256: runtimeDigest, Protocol: "litert-run-v1",
+		Tested: time.Now().UTC().Format(time.RFC3339), Output: "ok",
+		Modalities: []string{"text"},
+		ManagedRuntime: &runtimeconfig.ManagedRuntimeIdentity{
+			Candidate: managed.Identity.Candidate, Generation: managed.Identity.Generation,
+			GenerationReceipt:    runtimeconfig.FileIdentity(managed.Identity.GenerationReceipt),
+			PatchedEngine:        runtimeconfig.FileIdentity(managed.Identity.PatchedEngine),
+			CompatibilityReceipt: runtimeconfig.FileIdentity(managed.Identity.CompatibilityReceipt),
+			RuntimeVersion:       managed.Identity.RuntimeVersion, APIVersion: managed.Identity.APIVersion,
+			BuilderVersion: managed.Identity.BuilderVersion,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prober := New(Config{
+		BackendConfigPath: path,
+		ManagedLiteRT: func(context.Context) (ManagedRuntime, error) {
+			return managed, nil
+		},
+		RunCommand: func(_ context.Context, _ string, args []string) (string, error) {
+			if args[0] == "list" {
+				return "model 1 GB\n", nil
+			}
+			if args[0] == "run" {
+				return "failed", errors.New("inference failed")
+			}
+			return "ok", nil
+		},
+	})
+	if err := prober.Run(context.Background(), Request{Managed: []ManagedProbe{{Runtime: "litert", Backend: "cpu"}}}); err == nil {
+		t.Fatal("failed managed probe succeeded")
+	}
+	status, err := runtimeconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := status.AuthoritativeResult("litert", "cpu"); ok {
+		t.Fatal("failed managed probe preserved stale authoritative evidence")
+	}
+}
+
+func TestManagedProbeRejectsMismatchedRuntimeOrBackend(t *testing.T) {
+	root := t.TempDir()
+	executable := filepath.Join(root, "litert-lm")
+	model := filepath.Join(root, "model.litertlm")
+	for path, contents := range map[string]string{executable: "runtime", model: "model"} {
+		if err := os.WriteFile(path, []byte(contents), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, probe := range []ManagedProbe{
+		{Runtime: "llamacpp", Backend: "cpu"},
+		{Runtime: "litert", Backend: "rocm"},
+	} {
+		prober := New(Config{
+			BackendConfigPath: filepath.Join(root, probe.Runtime+"-"+probe.Backend+".json"),
+			ManagedLiteRT: func(context.Context) (ManagedRuntime, error) {
+				return ManagedRuntime{Executable: executable, Model: model, ModelID: "model"}, nil
+			},
+			RunCommand: func(context.Context, string, []string) (string, error) {
+				t.Fatal("mismatched managed probe executed")
+				return "", nil
+			},
+		})
+		if err := prober.Run(context.Background(), Request{Managed: []ManagedProbe{probe}}); err == nil {
+			t.Fatalf("managed probe %#v succeeded", probe)
+		}
+	}
+}
+
+func TestVersionProbeRemainsDiagnosticWithoutCreatingEvidence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime-config", "backends.json")
+	prober := New(Config{
+		BackendConfigPath: path,
+		RunCommand: func(context.Context, string, []string) (string, error) {
+			return "litert-lm 0.15.0", nil
+		},
+	})
+
+	err := prober.Run(context.Background(), Request{Probes: []Probe{{
+		Runtime: "litert",
+		Backend: "gpu",
+		Command: []string{"/bin/litert-lm", "--version"},
+		Model:   "models/litert/main/gemma.litertlm",
+	}}})
+	if err != nil {
+		t.Fatalf("run diagnostic version probe: %v", err)
+	}
+	status, loadErr := runtimeconfig.Load(path)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if result, ok := status.Result("litert", "gpu"); !ok || result.Output != "litert-lm 0.15.0" {
+		t.Fatalf("version diagnostic = %#v ok=%v", result, ok)
+	}
+	if _, ok := status.AuthoritativeResult("litert", "gpu"); ok {
+		t.Fatal("version-only probe created authoritative evidence")
 	}
 }
 
@@ -59,13 +285,16 @@ func TestRunFailureCanBeMarkedNotWorkingAndRetriedWithoutCorruptingSuccess(t *te
 		},
 	})
 
-	if err := prober.Mark(context.Background(), Result{Runtime: "llamacpp", Backend: "cpu", Working: true, Command: "old", Output: "old ok"}); err != nil {
+	if err := prober.Mark(context.Background(), Result{
+		Runtime: "llamacpp", Backend: "cpu", Working: true,
+		Command: "run_llama_probe llama-server old.gguf cpu", Model: "old.gguf", Output: "old ok",
+	}); err != nil {
 		t.Fatalf("seed success: %v", err)
 	}
 	err := prober.Run(context.Background(), Request{MarkFailed: true, Probes: []Probe{{
 		Runtime: "llamacpp",
 		Backend: "metal",
-		Command: []string{"/bin/llama-server", "-m", "model.gguf"},
+		Command: []string{"/bin/run_llama_probe", "llama-server", "model.gguf", "metal"},
 		Model:   "model.gguf",
 	}}})
 	if err != nil {
@@ -87,7 +316,7 @@ func TestRunFailureCanBeMarkedNotWorkingAndRetriedWithoutCorruptingSuccess(t *te
 	err = prober.Run(context.Background(), Request{Probes: []Probe{{
 		Runtime: "llamacpp",
 		Backend: "metal",
-		Command: []string{"/bin/llama-server", "-m", "fixed.gguf"},
+		Command: []string{"/bin/run_llama_probe", "llama-server", "fixed.gguf", "metal"},
 		Model:   "fixed.gguf",
 	}}})
 	if err != nil {
@@ -132,14 +361,15 @@ func TestRunAddsDefaultCommandDeadline(t *testing.T) {
 		BackendConfigPath: filepath.Join(t.TempDir(), "backends.json"),
 		RunCommand: func(ctx context.Context, _ string, _ []string) (string, error) {
 			deadline, _ = ctx.Deadline()
-			return "ok", nil
+			return "generated token", nil
 		},
 	})
 
 	if err := prober.Run(context.Background(), Request{Probes: []Probe{{
 		Runtime: "litert",
 		Backend: "cpu",
-		Command: []string{"litert-lm", "--version"},
+		Command: []string{"litert-lm", "run", "gemma4", "--backend=cpu", "--prompt=Say ok."},
+		Model:   "gemma4.litertlm",
 	}}}); err != nil {
 		t.Fatalf("run probe: %v", err)
 	}
@@ -148,11 +378,11 @@ func TestRunAddsDefaultCommandDeadline(t *testing.T) {
 	}
 }
 
-func TestDefaultProbesUseSelectedRuntimeExecutablesAndNoScripts(t *testing.T) {
+func TestDefaultProbesRequireExplicitModelBearingCommands(t *testing.T) {
 	root := t.TempDir()
-	litertExe := filepath.Join(root, "litert-runtimes", "litert-macos-arm64", "bin", executableName("litert-lm"))
+	litertExe := filepath.Join(root, "litert-runtimes", "litert-macos-arm64", "bin", testExecutableName("litert-lm"))
 	llamaRoot := filepath.Join(root, "llama-runtimes", "llama-macos-arm64")
-	llamaExe := filepath.Join(llamaRoot, "llama-b9999", executableName("llama-server"))
+	llamaExe := filepath.Join(llamaRoot, "llama-b9999", testExecutableName("llama-server"))
 	for _, exe := range []string{litertExe, llamaExe} {
 		if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
 			t.Fatal(err)
@@ -179,15 +409,12 @@ func TestDefaultProbesUseSelectedRuntimeExecutablesAndNoScripts(t *testing.T) {
 		},
 	})
 
-	if err := prober.Run(context.Background(), Request{}); err != nil {
-		t.Fatalf("run default probes: %v", err)
+	err := prober.Run(context.Background(), Request{})
+	if err == nil || !strings.Contains(err.Error(), "explicit model-bearing live inference probe") {
+		t.Fatalf("error = %v, want explicit inference probe requirement", err)
 	}
-	want := strings.Join([]string{executableName("litert-lm") + " --version", executableName("llama-server") + " --version"}, ",")
-	if strings.Join(commands, ",") != want {
-		t.Fatalf("commands = %#v, want selected runtime version probes", commands)
-	}
-	if len(executables) != 2 || executables[1] != llamaExe {
-		t.Fatalf("probe executables = %#v, want recursive llama executable %q", executables, llamaExe)
+	if len(commands) != 0 || len(executables) != 0 {
+		t.Fatalf("commands = %#v, executables = %#v, want none", commands, executables)
 	}
 	for _, command := range commands {
 		if strings.Contains(command, "install") || strings.Contains(command, "configure") {
@@ -215,7 +442,56 @@ func TestRejectsSetupScriptsAsProbeCommands(t *testing.T) {
 	}
 }
 
+func managedRuntimeFixture(t *testing.T, root, modelID string) ManagedRuntime {
+	t.Helper()
+	candidate := "litert-test"
+	generation := filepath.ToSlash(filepath.Join(".generations", candidate, "generation-test"))
+	target := filepath.Join(root, "litert-runtimes", filepath.FromSlash(generation))
+	executable := filepath.Join(target, "bin", "litert-lm")
+	model := filepath.Join(root, "model.litertlm")
+	receipt := filepath.Join(target, ".complete.json")
+	engine := filepath.Join(target, "tool", "litert-lm", "lib", "python3.13", "site-packages", "litert_lm", "engine.py")
+	compatibility := filepath.Join(target, ".g0litellama-litert-v015-compat.json")
+	for path, contents := range map[string]string{
+		executable: "managed runtime", model: "exact model", receipt: "generation receipt",
+		engine: "patched engine", compatibility: "compatibility receipt",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selection := `{"schemaVersion":1,"candidate":"` + candidate + `","generation":"` + generation + `"}`
+	if err := os.WriteFile(filepath.Join(root, "litert-runtimes", ".selected"), []byte(selection), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity := func(path string) runtimeinstaller.ManagedFileIdentity {
+		digest, err := fileSHA256(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runtimeinstaller.ManagedFileIdentity{Path: path, SHA256: digest}
+	}
+	return ManagedRuntime{
+		Executable: executable, Model: model, ModelID: modelID,
+		Identity: runtimeinstaller.ManagedLiteRTIdentity{
+			Candidate: candidate, Generation: generation,
+			GenerationReceipt: identity(receipt), PatchedEngine: identity(engine), CompatibilityReceipt: identity(compatibility),
+			RuntimeVersion: "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0",
+		},
+	}
+}
+
 type runtimeListerFunc func(context.Context) ([]runtimeinstaller.Candidate, error)
+
+func testExecutableName(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
 
 func (f runtimeListerFunc) List(ctx context.Context) ([]runtimeinstaller.Candidate, error) {
 	return f(ctx)

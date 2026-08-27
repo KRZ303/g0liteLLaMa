@@ -24,6 +24,8 @@ var (
 	cachedHardware hardware.Inventory
 )
 
+const deviceProbeTimeout = 30 * time.Second
+
 type RuntimeVariantCache struct {
 	mu       sync.Mutex
 	root     string
@@ -115,11 +117,25 @@ func DiscoverWith(input DiscoveryInput) Discovery {
 
 	litertExecutable := strings.TrimSpace(input.LiteRTExecutable)
 	litertInstalled := litertExecutable != ""
+	embeddingBridgeInstalled := false
 	for _, candidate := range input.RuntimeCandidates {
 		if candidate.Kind == runtimeinstaller.KindLiteRT && candidate.Installed {
 			litertInstalled = true
+		}
+		if candidate.Kind == runtimeinstaller.KindLiteRTEmbedding && candidate.Installed {
+			embeddingBridgeInstalled = true
+		}
+	}
+	embeddingModelPresent := false
+	for _, model := range input.Models {
+		if model.Runtime == RuntimeLiteRT && model.Role == RoleEmbedding && model.State == catalog.StatePresent {
+			embeddingModelPresent = true
 			break
 		}
+	}
+	litertRoles := []string{RoleMain}
+	if embeddingBridgeInstalled && embeddingModelPresent {
+		litertRoles = append(litertRoles, RoleEmbedding)
 	}
 	llamaInstalled := len(variants) > 0
 	runtimes := []Runtime{
@@ -129,7 +145,7 @@ func DiscoverWith(input DiscoveryInput) Discovery {
 			Executable:     litertExecutable,
 			Installed:      litertInstalled,
 			Ready:          litertInstalled && hasRuntimeModel(models, RuntimeLiteRT),
-			SupportedRoles: []string{RoleMain},
+			SupportedRoles: litertRoles,
 			Backends:       VisibleBackends(RuntimeLiteRT, LiteRTBackends, input.BackendStatus),
 		},
 		{
@@ -148,6 +164,19 @@ func DiscoverWith(input DiscoveryInput) Discovery {
 	if !hasRuntimeModel(models, RuntimeLiteRT) {
 		runtimes[0].Ready = false
 		problems = append(problems, "No downloaded LiteRT-LM model is available.")
+	}
+	for _, model := range input.Models {
+		if model.Runtime == RuntimeLiteRT && model.Role == RoleEmbedding && model.UnavailableReason != "" {
+			problems = append(problems, model.UnavailableReason)
+		}
+	}
+	if !embeddingBridgeInstalled {
+		for _, model := range input.Models {
+			if model.Runtime == RuntimeLiteRT && model.Role == RoleEmbedding {
+				problems = append(problems, runtimeinstaller.LiteRTEmbeddingArtifactUnavailable)
+				break
+			}
+		}
 	}
 	if !llamaInstalled {
 		runtimes[1].Error = "Install a llama.cpp runtime variant."
@@ -501,7 +530,7 @@ func FindRepoRoot() string {
 }
 
 func runDeviceList(executable string, environment map[string]string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), deviceProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, "--list-devices")
 	if len(environment) > 0 {

@@ -26,7 +26,8 @@ func TestResolveRunnerInferenceAcceptanceMatrix(t *testing.T) {
 		{name: "role mismatch", runner: ready("embed", "embedding"), id: "embed", kind: RunnerInferenceChat, wantErr: ErrRunnerIncompatible},
 		{name: "stopped", runner: func() RunnerSnapshot { r := ready("main", "main"); r.State = "stopped"; return r }(), id: "main", kind: RunnerInferenceChat, wantErr: ErrRunnerStopped},
 		{name: "external", runner: func() RunnerSnapshot { r := ready("main", "main"); r.Launch = false; return r }(), id: "main", kind: RunnerInferenceChat, wantErr: ErrRunnerExternal},
-		{name: "unhealthy", runner: func() RunnerSnapshot { r := ready("main", "main"); r.Health = "degraded"; return r }(), id: "main", kind: RunnerInferenceChat, wantErr: ErrRunnerUnready},
+		{name: "transient health failure", runner: func() RunnerSnapshot { r := ready("main", "main"); r.Health = "degraded"; return r }(), id: "main", kind: RunnerInferenceChat},
+		{name: "failed health", runner: func() RunnerSnapshot { r := ready("main", "main"); r.Health = "failed"; return r }(), id: "main", kind: RunnerInferenceChat, wantErr: ErrRunnerUnready},
 		{name: "missing upstream", runner: func() RunnerSnapshot { r := ready("main", "main"); r.Upstream = ""; return r }(), id: "main", kind: RunnerInferenceChat, wantErr: ErrRunnerUnready},
 		{name: "missing", runner: ready("other", "main"), id: "missing", kind: RunnerInferenceChat, wantErr: ErrRunnerNotFound},
 	}

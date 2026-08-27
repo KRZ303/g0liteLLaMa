@@ -134,9 +134,10 @@ func TestRESTChatPatchAndTUIRevisionConflictPreserveCanonicalSession(t *testing.
 	t.Parallel()
 	temperature := 0.5
 	topP := 0.9
+	topK, seed := 32, 5
 	maxTokens := 128
 	bus := store.NewCommandBus(store.AppState{Chat: store.ChatState{Version: store.ChatStateVersion, ActiveSessionID: "s", Sessions: map[string]store.ChatSession{
-		"s": {ID: "s", Revision: 1, Label: "chat", RunnerID: "runner", TargetRole: "main", Stream: true, Thinking: true, ShowThinking: true, Temperature: &temperature, TopP: &topP, MaxTokens: &maxTokens, SystemPrompt: "keep", Draft: "keep", Messages: []store.ChatMessage{{Role: "user", Content: "hello", Status: store.ChatMessageStatusFinal}}, AssistantIndex: -1},
+		"s": {ID: "s", Revision: 1, Label: "chat", RunnerID: "runner", TargetRole: "main", Stream: true, Thinking: true, ReasoningEffort: "medium", ShowThinking: true, Temperature: &temperature, TopP: &topP, TopK: &topK, Seed: &seed, MaxTokens: &maxTokens, SystemPrompt: "keep", Draft: "keep", Messages: []store.ChatMessage{{Role: "user", Content: "hello", Status: store.ChatMessageStatusFinal}}, AssistantIndex: -1},
 	}}})
 	handler := New(Options{CommandBus: bus}).Handler()
 
@@ -148,7 +149,7 @@ func TestRESTChatPatchAndTUIRevisionConflictPreserveCanonicalSession(t *testing.
 		t.Fatalf("patch status = %d: %s", recorder.Code, recorder.Body.String())
 	}
 	patched := decodeRESTMutation(t, recorder).Session
-	if patched.Revision != 2 || patched.Draft != "browser" || patched.SystemPrompt != "keep" || len(patched.Messages) != 1 {
+	if patched.Revision != 2 || patched.Draft != "browser" || patched.SystemPrompt != "keep" || patched.ReasoningEffort != "medium" || len(patched.Messages) != 1 {
 		t.Fatalf("narrow patch erased canonical fields: %#v", patched)
 	}
 
@@ -174,15 +175,72 @@ func TestRESTChatPatchAndTUIRevisionConflictPreserveCanonicalSession(t *testing.
 	}
 
 	recorder = httptest.NewRecorder()
-	request = httptest.NewRequest(http.MethodPatch, "/g0litellama/v1/chat/sessions/s", strings.NewReader(`{"expectedRevision":2,"draft":"","systemPrompt":"","runnerId":"","messages":[],"stream":false,"thinking":false,"showThinking":false,"scrollOffset":0,"assistantIndex":-1,"temperature":null,"topP":null,"maxTokens":null}`))
+	request = httptest.NewRequest(http.MethodPatch, "/g0litellama/v1/chat/sessions/s", strings.NewReader(`{"expectedRevision":2,"draft":"","systemPrompt":"","runnerId":"","messages":[],"stream":false,"thinking":false,"reasoningEffort":"none","showThinking":false,"scrollOffset":0,"assistantIndex":-1,"temperature":null,"topP":null,"topK":null,"seed":null,"maxTokens":null}`))
 	request.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("clear patch status = %d: %s", recorder.Code, recorder.Body.String())
 	}
 	cleared := decodeRESTMutation(t, recorder).Session
-	if cleared.Draft != "" || cleared.SystemPrompt != "" || cleared.RunnerID != "" || len(cleared.Messages) != 0 || cleared.Stream || cleared.Thinking || cleared.ShowThinking || cleared.Temperature != nil || cleared.TopP != nil || cleared.MaxTokens != nil || cleared.AssistantIndex != -1 {
+	if cleared.Draft != "" || cleared.SystemPrompt != "" || cleared.RunnerID != "" || len(cleared.Messages) != 0 || cleared.Stream || cleared.Thinking || cleared.ReasoningEffort != "none" || cleared.ShowThinking || cleared.Temperature != nil || cleared.TopP != nil || cleared.TopK != nil || cleared.Seed != nil || cleared.MaxTokens != nil || cleared.AssistantIndex != -1 {
 		t.Fatalf("explicit clear was not preserved: %#v", cleared)
+	}
+}
+
+func TestRESTChatReasoningEffortNoneDisablesThinking(t *testing.T) {
+	t.Parallel()
+	bus := store.NewCommandBus(store.AppState{Chat: store.ChatState{Version: store.ChatStateVersion, ActiveSessionID: "s", Sessions: map[string]store.ChatSession{
+		"s": {ID: "s", Revision: 1, TargetRole: "main", Thinking: true, ReasoningEffort: "high", AssistantIndex: -1},
+	}}})
+	handler := New(Options{CommandBus: bus}).Handler()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPatch, "/g0litellama/v1/chat/sessions/s", strings.NewReader(`{"expectedRevision":1,"reasoningEffort":"none"}`))
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	session := decodeRESTMutation(t, recorder).Session
+	if session.ReasoningEffort != "none" || session.Thinking {
+		t.Fatalf("session = %#v", session)
+	}
+}
+
+func TestRESTChatReturnsCanonicalReasoningState(t *testing.T) {
+	t.Parallel()
+	bus := store.NewCommandBus(store.AppState{Chat: store.ChatState{Version: store.ChatStateVersion, ActiveSessionID: "s", Sessions: map[string]store.ChatSession{
+		"s": {ID: "s", Revision: 1, TargetRole: "main", AssistantIndex: -1},
+	}}})
+	handler := New(Options{CommandBus: bus}).Handler()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPatch, "/g0litellama/v1/chat/sessions/s", strings.NewReader(`{"expectedRevision":1,"thinking":false,"reasoningEffort":"high"}`))
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recorder, request)
+
+	session := decodeRESTMutation(t, recorder).Session
+	if recorder.Code != http.StatusOK || session.ReasoningEffort != "high" || !session.Thinking {
+		t.Fatalf("response = %d, session = %#v", recorder.Code, session)
+	}
+}
+
+func TestRESTChatRuntimeSwitchPreservesExplicitThinking(t *testing.T) {
+	t.Parallel()
+	bus := store.NewCommandBus(store.AppState{Chat: store.ChatState{Version: store.ChatStateVersion, ActiveSessionID: "s", Sessions: map[string]store.ChatSession{
+		"s": {ID: "s", Revision: 1, RunnerID: "litert-main", TargetRole: "main", Thinking: true, ReasoningEffort: "high", AssistantIndex: -1},
+	}}})
+	handler := New(Options{CommandBus: bus}).Handler()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPatch, "/g0litellama/v1/chat/sessions/s", strings.NewReader(`{"expectedRevision":1,"runnerId":"llamacpp-main","thinking":false,"reasoningEffort":""}`))
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	session := decodeRESTMutation(t, recorder).Session
+	if session.RunnerID != "llamacpp-main" || session.Thinking || session.ReasoningEffort != "" {
+		t.Fatalf("session = %#v", session)
 	}
 }
 

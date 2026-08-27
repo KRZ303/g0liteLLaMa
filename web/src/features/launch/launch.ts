@@ -68,6 +68,7 @@ export interface LaunchOption {
 
 export type LaunchProfile = Omit<LaunchSelection, 'port' | 'portAuto'>;
 export type LaunchProfileKey = Pick<LaunchSelection, 'runtime' | 'backend' | 'device' | 'role'>;
+export type LaunchPreset = Partial<Pick<LaunchSelection, 'runtime' | 'role' | 'modelId'>>;
 
 export interface LaunchDiscovery {
   runtimes: LaunchRuntime[];
@@ -90,6 +91,10 @@ export interface LaunchRunnerSpec {
   host?: string;
   port?: number;
   device?: string;
+  litert?: {
+    gpuDecodeStepsPerSync: number;
+    upstreamDefaults: string[];
+  };
 }
 
 export interface RecoveryCandidate {
@@ -139,6 +144,16 @@ export interface LaunchAPI {
   resetProfile(selection: LaunchSelection): Promise<void>;
   recoveryCandidates(): Promise<RecoveryCandidate[]>;
   recover(confirmationId: string): Promise<RecoveryResult>;
+}
+
+export function validateGPUDecodeSteps(value: string): string {
+  value = value.trim();
+  if (value === '') return '';
+  if (!/^-?\d+$/.test(value)) return 'GPU decode steps must be an integer.';
+  const steps = BigInt(value);
+  if (steps < 1n) return 'GPU decode steps must be at least 1.';
+  if (steps > 9223372036854775807n) return 'GPU decode steps exceed the supported integer range.';
+  return '';
 }
 
 export function createLaunchAPI(client: ApiClient): LaunchAPI {

@@ -54,14 +54,15 @@ type apiPlanResponse struct {
 	Plan struct {
 		ID   string `json:"id"`
 		Spec struct {
-			ID      string `json:"id"`
-			Role    string `json:"role"`
-			Runtime string `json:"runtime"`
-			Backend string `json:"backend"`
-			ModelID string `json:"modelId"`
-			Host    string `json:"host"`
-			Port    int    `json:"port"`
-			Device  string `json:"device,omitempty"`
+			ID      string                        `json:"id"`
+			Role    string                        `json:"role"`
+			Runtime string                        `json:"runtime"`
+			Backend string                        `json:"backend"`
+			ModelID string                        `json:"modelId"`
+			Host    string                        `json:"host"`
+			Port    int                           `json:"port"`
+			Device  string                        `json:"device,omitempty"`
+			LiteRT  *apidata.LaunchLiteRTSettings `json:"litert,omitempty"`
 		} `json:"spec"`
 		Argv           []string                   `json:"argv"`
 		DisplayCommand string                     `json:"displayCommand"`
@@ -111,6 +112,7 @@ func apiPlanToLaunchPlan(m Model, resp apiPlanResponse) apidata.Plan {
 		RequestedPort:  resp.Plan.RequestedPort,
 		BlockedPort:    resp.Plan.BlockedPort,
 		Model:          model,
+		LiteRT:         resp.Plan.Spec.LiteRT,
 	}
 }
 
@@ -163,7 +165,7 @@ type apiProfileResponse struct {
 	Profile apidata.Profile `json:"profile"`
 }
 
-func (m Model) apiClientSaveProfile(profile apidata.Profile) error {
+func (m *Model) apiClientSaveProfile(profile apidata.Profile) error {
 	var resp apiProfileResponse
 	_, err := m.apiClient.RequestJSON(m.ctx, http.MethodPost, "/g0litellama/v1/launch/profiles", profile, &resp)
 	if err != nil {

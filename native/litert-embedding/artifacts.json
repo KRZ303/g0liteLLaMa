@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "upstream": {
+    "repository": "https://github.com/google-ai-edge/LiteRT-LM",
+    "tag": "v0.15.0",
+    "commit": "2117fc4314670e00047bc8469783f02a68c33f0c"
+  },
+  "files": [
+    "bin/g0litellama-litert-embedding",
+    "bin/litert-embedding-engine",
+    "LICENSES/LiteRT-LM.txt",
+    "PROVENANCE.json",
+    "THIRD_PARTY_NOTICES.txt",
+    "SHA256SUMS"
+  ],
+  "redistributionRequirements": {
+    "upstreamLicense": "LICENSES/LiteRT-LM.txt",
+    "sourceProvenance": "PROVENANCE.json",
+    "generatedThirdPartyNotices": "THIRD_PARTY_NOTICES.txt",
+    "payloadChecksums": "SHA256SUMS"
+  },
+  "targets": [
+    {
+      "platform": "darwin/arm64",
+      "status": "unpublished",
+      "url": "",
+      "sha256": "",
+      "readyArtifact": {
+        "filename": "g0litellama-litert-embedding-darwin-arm64.tar.gz",
+        "sizeBytes": 36004137,
+        "archiveSha256": "719513b95cab1938d712fb75f2c4a2336e3495ca1ae33cdc4196761219a3c259",
+        "provenanceSha256": "5dfa45dc56ce064cbcc992e9e5e5f6ee5313e7befee12f5fd1eb1a393b10c6fa",
+        "noticesSha256": "fe0eb56eacd0011f7b4f6b305a38f6d55f385b88cfbdc40d78a760fc85151ceb",
+        "closureSha256": "7d20f09ede66d9201c5d7c95b4de774fffb45c7854959005da91b47e3e7da139",
+        "bazelVersion": "7.6.1"
+      }
+    },
+    { "platform": "linux/amd64", "status": "unpublished", "url": "", "sha256": "" },
+    {
+      "platform": "linux/arm64",
+      "status": "unpublished",
+      "url": "",
+      "sha256": "",
+      "readyArtifact": {
+        "filename": "g0litellama-litert-embedding-linux-arm64.tar.gz",
+        "sizeBytes": 12258650,
+        "archiveSha256": "15ef6a19f0a11f7fdc95ebd6e181550f613563916398218bc5906fa66ba62bb2",
+        "provenanceSha256": "78b9976f1750b271e5fac19460f6c90a95d97cc901db9c1acba30f630f92a1b5",
+        "noticesSha256": "3999dd115779f88ea2f9913e7d35cb80dfa0a6f238e28ab20842c27c709da695",
+        "closureSha256": "0b9f2cbc922940e838ed92c8fb369d1b6cb4f03787d426e690bf3555c0e6a11f",
+        "bazelVersion": "7.6.1"
+      }
+    },
+    {
+      "platform": "windows/amd64",
+      "status": "unpublished",
+      "url": "",
+      "sha256": "",
+      "readyArtifact": {
+        "filename": "g0litellama-litert-embedding-windows-amd64.zip",
+        "sizeBytes": 33125404,
+        "archiveSha256": "01bc11ce1c27696a6119954a5a3e251aa40256698be319635c2d56212891aabf",
+        "provenanceSha256": "fa10a07e330630403bdd17ecbe471c90c6d340aa6e70365a3cd1145cae20ce27",
+        "noticesSha256": "2103bbeeab1cc49d4f178b78be15d7302325e8ceed3ac26b5b420033bcc4e300",
+        "closureSha256": "94bef1d664a0e67ff49ba97051ec0f843363808339cb8a5bdf497c1526dcddec",
+        "bazelVersion": "7.6.1"
+      }
+    }
+  ],
+  "publication": {
+    "status": "not-authorized",
+    "destination": "",
+    "authority": ""
+  },
+  "unavailableReason": "Validated platform artifacts are ready but unpublished; release destination and publication authority remain open"
+}

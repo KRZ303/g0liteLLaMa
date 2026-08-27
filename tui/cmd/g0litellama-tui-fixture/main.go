@@ -48,6 +48,7 @@ import (
 	"g0litellama/internal/control"
 	"g0litellama/internal/hardware"
 	"g0litellama/internal/launch"
+	"g0litellama/internal/platform"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/runtimeinstaller"
 	"g0litellama/internal/server"
@@ -205,6 +206,14 @@ func runCore(ctx context.Context, addr string) error {
 		return fmt.Errorf("create litert executable: %w", err)
 	}
 	backendConfigPath := filepath.Join(root, "backends.json")
+	hostConfiguration := platform.NewHostConfigurationService(platform.HostConfigurationOptions{
+		Current: platform.ApplicationHome{
+			Path: root, DefaultPath: root, ModelPath: filepath.Join(root, "models"),
+			ModelSource: "application home", ConfigPath: filepath.Join(root, "config.json"),
+		},
+		DatabasePath: filepath.Join(root, "g0litellama.db"), LlamaRuntimeRoot: llamaRoot,
+		BackendConfigPath: backendConfigPath,
+	})
 
 	// Every chat target gets its own upstream, so a rendered assertion can tell
 	// which core chat route was taken: the global proxy route, or the
@@ -273,6 +282,7 @@ func runCore(ctx context.Context, addr string) error {
 		BackendConfigPath: backendConfigPath,
 		BackendOverrides:  backendOverrides,
 		HardwareCollector: hardwareCollector,
+		HostConfiguration: hostConfiguration,
 	})
 
 	listener, err := net.Listen("tcp", addr)
@@ -395,7 +405,9 @@ func serveChat(w http.ResponseWriter, r *http.Request, routeToken string) {
 	response := strings.Repeat(routeToken+" LONG_RESPONSE_TOKEN ", 80)
 	if strings.Contains(string(body), `"stream":true`) {
 		w.Header().Set("content-type", "text/event-stream")
-		if strings.Contains(string(body), `"thinking":true`) {
+		thinkingEnabled := strings.Contains(string(body), `"thinking":true`) ||
+			strings.Contains(string(body), `"reasoning_effort":`) && !strings.Contains(string(body), `"reasoning_effort":"none"`)
+		if thinkingEnabled {
 			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"LIVE_THINKING_TOKEN\"}}]}\n\n")
 			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"THINKING_REQUEST_ENABLED\"}}]}\n\n")
 		}

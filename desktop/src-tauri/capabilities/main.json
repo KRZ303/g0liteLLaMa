@@ -7,6 +7,8 @@
     "urls": ["http://127.0.0.1:*/*"]
   },
   "permissions": [
-    "core:default"
+    "core:default",
+    "desktop-bridge",
+    "mcp-bridge:default"
   ]
 }

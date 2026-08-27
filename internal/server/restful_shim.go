@@ -110,9 +110,12 @@ type chatSessionPatchRequest struct {
 	TargetRole       *string              `json:"targetRole,omitempty"`
 	Temperature      nullableFloat64      `json:"temperature,omitempty"`
 	TopP             nullableFloat64      `json:"topP,omitempty"`
+	TopK             nullableInt          `json:"topK,omitempty"`
+	Seed             nullableInt          `json:"seed,omitempty"`
 	MaxTokens        nullableInt          `json:"maxTokens,omitempty"`
 	Stream           *bool                `json:"stream,omitempty"`
 	Thinking         *bool                `json:"thinking,omitempty"`
+	ReasoningEffort  *string              `json:"reasoningEffort,omitempty"`
 	ThinkingText     *string              `json:"thinkingText,omitempty"`
 	ShowThinking     *bool                `json:"showThinking,omitempty"`
 	ScrollOffset     *int                 `json:"scrollOffset,omitempty"`
@@ -188,8 +191,8 @@ func mergedChatSessionUpdate(session store.ChatSession, patch chatSessionPatchRe
 		ID: session.ID, ExpectedRevision: patch.ExpectedRevision, Label: session.Label,
 		RunnerID: session.RunnerID, Messages: session.Messages, Draft: session.Draft,
 		SystemPrompt: session.SystemPrompt, TargetRole: session.TargetRole,
-		Temperature: session.Temperature, TopP: session.TopP, MaxTokens: session.MaxTokens,
-		Stream: session.Stream, Thinking: session.Thinking, ThinkingText: session.ThinkingText,
+		Temperature: session.Temperature, TopP: session.TopP, TopK: session.TopK, Seed: session.Seed, MaxTokens: session.MaxTokens,
+		Stream: session.Stream, Thinking: session.Thinking, ReasoningEffort: session.ReasoningEffort, ThinkingText: session.ThinkingText,
 		ShowThinking: session.ShowThinking, ScrollOffset: session.ScrollOffset,
 		ScrollPinned: session.ScrollPinned, Busy: session.Busy, Status: session.Status,
 		AssistantIndex: session.AssistantIndex,
@@ -218,11 +221,23 @@ func mergedChatSessionUpdate(session store.ChatSession, patch chatSessionPatchRe
 	if patch.TopP.Set {
 		payload.TopP = patch.TopP.Value
 	}
+	if patch.TopK.Set {
+		payload.TopK = patch.TopK.Value
+	}
+	if patch.Seed.Set {
+		payload.Seed = patch.Seed.Value
+	}
 	if patch.MaxTokens.Set {
 		payload.MaxTokens = patch.MaxTokens.Value
 	}
 	if patch.Stream != nil {
 		payload.Stream = *patch.Stream
+	}
+	if patch.ReasoningEffort != nil {
+		payload.ReasoningEffort = strings.ToLower(strings.TrimSpace(*patch.ReasoningEffort))
+		if payload.ReasoningEffort != "" {
+			payload.Thinking = payload.ReasoningEffort != "none"
+		}
 	}
 	if patch.Thinking != nil {
 		payload.Thinking = *patch.Thinking

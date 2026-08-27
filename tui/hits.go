@@ -353,23 +353,7 @@ func (m Model) chatSettingsPopupScreenRow() int {
 }
 
 func (m Model) chatSettingsHits() []buttonHit {
-	systemPrompt := strings.TrimSpace(m.chatWorkspace.state.systemField.Value())
-	if systemPrompt == "" {
-		systemPrompt = "empty"
-	} else if len(systemPrompt) > 80 {
-		systemPrompt = systemPrompt[:77] + "..."
-	}
-	settings := []actionButtonHitSpec{
-		{label: "Thinking: " + boolOnOff(m.chatWorkspace.state.thinking), action: "chat-setting", payload: "thinking"},
-		{label: "Target: " + m.chatTarget(), action: "chat-setting", payload: "target"},
-		{label: "System: " + systemPrompt, action: "chat-setting", payload: "system"},
-		{label: "Temperature: " + m.chatWorkspace.state.temperature, action: "chat-setting", payload: "temperature"},
-		{label: "Top P: " + m.chatWorkspace.state.topP, action: "chat-setting", payload: "top-p"},
-		{label: "Max Tokens: " + m.chatWorkspace.state.maxTokens, action: "chat-setting", payload: "max-tokens"},
-		{label: "Stream: " + boolOnOff(m.chatWorkspace.state.stream), action: "chat-setting", payload: "stream"},
-		{label: m.chatThinkingActionLabel(), action: "chat-show-thinking"},
-		{label: "Close", action: "chat-close"},
-	}
+	settings := m.chatSettingsSpecs()
 	bodyStart := m.chatSettingsPopupColumn() + 2
 	popupRow := m.chatSettingsPopupScreenRow()
 	hits := make([]buttonHit, 0, len(settings))
@@ -410,6 +394,8 @@ func (m *Model) closeChatSettingsPopup() {
 	m.chatWorkspace.state.customField = ""
 	m.chatWorkspace.state.customValue = ""
 	m.chatWorkspace.state.systemEditing = false
+	m.chatWorkspace.state.settingsIndex = 0
+	m.chatWorkspace.state.dropdownIndex = 0
 	m.chatWorkspace.state.systemField.Blur()
 }
 
@@ -599,6 +585,8 @@ func (m Model) handleButtonHit(hit buttonHit) (Model, tea.Cmd, bool) {
 		m.chatWorkspace.state.settingsDropdown = ""
 		m.chatWorkspace.state.popupRow = m.chatAnchorRow(hit.row) + 1
 		m.chatWorkspace.state.popupColumn = hit.start
+		m.chatWorkspace.state.settingsIndex = 0
+		m.chatWorkspace.state.dropdownIndex = 0
 		return m, nil, true
 	case "chat-settings-close":
 		m.closeChatSettingsPopup()

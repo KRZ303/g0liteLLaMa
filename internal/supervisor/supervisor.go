@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -119,6 +121,26 @@ type Config struct {
 	RestartMaxAttempts     int
 	RestartBackoff         time.Duration
 	RestartWait            func(context.Context, time.Duration) error
+	RunnerRuntimeDir       string
+	PlatformOS             string
+	PlatformArch           string
+}
+
+type LiteRTSettings struct {
+	Backend               string   `json:"backend"`
+	MaxNumTokens          int      `json:"maxNumTokens"`
+	Cache                 string   `json:"cache"`
+	CachePath             string   `json:"cachePath"`
+	CPUThreadCount        int      `json:"cpuThreadCount"`
+	GPUDecodeStepsPerSync int      `json:"gpuDecodeStepsPerSync"`
+	SpeculativeDecoding   bool     `json:"speculativeDecoding"`
+	ActivationDataType    string   `json:"activationDataType"`
+	VisionBackend         string   `json:"visionBackend"`
+	AudioBackend          string   `json:"audioBackend"`
+	Thinking              bool     `json:"thinking"`
+	ThinkingBudget        int      `json:"thinkingBudget"`
+	UpstreamDefaults      []string `json:"upstreamDefaults"`
+	ConfigPath            string   `json:"configPath,omitempty"`
 }
 
 type LiteRTConfig struct {
@@ -177,6 +199,7 @@ type RunnerSpec struct {
 	HuggingFaceToken string
 	Verbose          bool
 	RestartPolicy    RestartPolicy
+	LiteRT           *LiteRTSettings
 }
 
 type RunnerPatch struct {
@@ -196,6 +219,7 @@ type RunnerPatch struct {
 	HuggingFaceToken *string
 	Verbose          *bool
 	RestartPolicy    RestartPolicy
+	LiteRT           *LiteRTSettings
 }
 
 type RunnerSnapshot struct {
@@ -225,6 +249,7 @@ type RunnerSnapshot struct {
 	HealthFailures  int               `json:"healthFailures,omitempty"`
 	RestartPolicy   RestartPolicy     `json:"restartPolicy"`
 	RestartAttempts int               `json:"restartAttempts,omitempty"`
+	LiteRT          *LiteRTSettings   `json:"litert,omitempty"`
 }
 
 type Snapshot struct {
@@ -273,6 +298,9 @@ type Supervisor struct {
 	restartMaxAttempts int
 	restartBackoff     time.Duration
 	restartWait        func(context.Context, time.Duration) error
+	runnerRuntimeDir   string
+	platformOS         string
+	platformArch       string
 	nextID             int
 	// closed latches shutdown so a start racing teardown cannot publish a child
 	// that the caller's shutdown snapshot never sees. Guarded by mu.
@@ -339,6 +367,9 @@ func New(config Config) *Supervisor {
 		restartMaxAttempts: configuredCount(config.RestartMaxAttempts, defaultRestartAttempts),
 		restartBackoff:     configuredDuration(config.RestartBackoff, defaultRestartBackoff),
 		restartWait:        config.RestartWait,
+		runnerRuntimeDir:   resolveRunnerRuntimeDir(config.RunnerRuntimeDir),
+		platformOS:         firstNonEmpty(config.PlatformOS, runtime.GOOS),
+		platformArch:       firstNonEmpty(config.PlatformArch, runtime.GOARCH),
 	}
 	if supervisor.healthProbe == nil {
 		supervisor.healthProbe = supervisor.probeRunnerHealth
@@ -377,6 +408,10 @@ func (s *Supervisor) addDefaultLiteRTRunner(config LiteRTConfig) {
 	}
 
 	upstream := configuredUpstream(config.Launch, config.Upstream, host, port)
+	var liteRTSettings *LiteRTSettings
+	if config.Launch {
+		liteRTSettings = defaultLiteRTSettings(string(BackendCPU), liteRTRunnerConfigPath(s.runnerRuntimeDir, DefaultMainRunnerID))
+	}
 	record := &runnerRecord{
 		snapshot: RunnerSnapshot{
 			ID:            DefaultMainRunnerID,
@@ -395,6 +430,7 @@ func (s *Supervisor) addDefaultLiteRTRunner(config LiteRTConfig) {
 			Detail:        detail,
 			Health:        HealthUnknown,
 			RestartPolicy: RestartNever,
+			LiteRT:        liteRTSettings,
 		},
 		launch:           config.Launch,
 		executable:       config.Executable,
@@ -410,12 +446,11 @@ func (s *Supervisor) addDefaultLiteRTRunner(config LiteRTConfig) {
 
 func (s *Supervisor) CreateRunner(spec RunnerSpec) (string, error) {
 	s.mu.Lock()
-	normalized, err := normalizeRunnerSpec(spec, s.nextRunnerIDLocked(spec))
+	normalized, err := s.normalizeRunnerSpec(spec, s.nextRunnerIDLocked(spec))
 	if err != nil {
 		s.mu.Unlock()
 		return "", err
 	}
-	normalized = s.withLiteRTDefaults(normalized)
 	if _, exists := s.runners[normalized.ID]; exists {
 		s.mu.Unlock()
 		return "", fmt.Errorf("runner %q already exists", normalized.ID)
@@ -446,6 +481,7 @@ func (s *Supervisor) CreateRunner(spec RunnerSpec) (string, error) {
 			Detail:        initialDetail(normalized.Launch),
 			Health:        HealthUnknown,
 			RestartPolicy: normalized.RestartPolicy,
+			LiteRT:        cloneLiteRTSettings(normalized.LiteRT),
 		},
 		launch:           normalized.Launch,
 		executable:       normalized.Executable,
@@ -500,12 +536,11 @@ func (s *Supervisor) UpdateRunner(id string, patch RunnerPatch) error {
 	}
 	spec := recordSpec(record)
 	applyRunnerPatch(&spec, patch)
-	normalized, err := normalizeRunnerSpec(spec, spec.ID)
+	normalized, err := s.normalizeRunnerSpec(spec, spec.ID)
 	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
-	normalized = s.withLiteRTDefaults(normalized)
 	if normalized.Launch {
 		if existingID, ok := s.managedEndpointOwnerLocked(normalized.ID, normalized.Host, normalized.Port); ok {
 			s.mu.Unlock()
@@ -514,6 +549,7 @@ func (s *Supervisor) UpdateRunner(id string, patch RunnerPatch) error {
 	}
 	stopHealth := record.healthCancel
 	record.healthCancel = nil
+	oldLiteRT := cloneLiteRTSettings(record.snapshot.LiteRT)
 
 	oldRole := record.snapshot.Role
 	record.launch = normalized.Launch
@@ -537,6 +573,7 @@ func (s *Supervisor) UpdateRunner(id string, patch RunnerPatch) error {
 	record.snapshot.Launch = normalized.Launch
 	record.snapshot.Verbose = record.verbose
 	record.snapshot.RestartPolicy = normalized.RestartPolicy
+	record.snapshot.LiteRT = cloneLiteRTSettings(normalized.LiteRT)
 	record.snapshot.PID = 0
 	record.snapshot.Upstream = configuredUpstream(
 		normalized.Launch,
@@ -553,6 +590,11 @@ func (s *Supervisor) UpdateRunner(id string, patch RunnerPatch) error {
 	}
 	s.applyRouteForRecordLocked(record)
 	s.mu.Unlock()
+	if oldLiteRT != nil && oldLiteRT.ConfigPath != "" && (normalized.LiteRT == nil || normalized.LiteRT.ConfigPath != oldLiteRT.ConfigPath) {
+		if err := removeLiteRTRuntimeDir(oldLiteRT); err != nil {
+			return err
+		}
+	}
 	if stopHealth != nil {
 		stopHealth()
 	}
@@ -571,7 +613,49 @@ func (s *Supervisor) withLiteRTDefaults(spec RunnerSpec) RunnerSpec {
 	if strings.TrimSpace(spec.ModelPath) == "" {
 		spec.ModelPath = s.defaultLiteRT.ModelFile
 	}
+	if strings.TrimSpace(spec.ModelID) == "" {
+		spec.ModelID = firstNonEmpty(s.defaultLiteRT.ModelID, litert.DefaultModelID)
+	}
+	if spec.Role == RoleMain && spec.LiteRT == nil {
+		spec.LiteRT = defaultLiteRTSettings(string(spec.Backend), "")
+	}
+	if spec.Role == RoleMain && spec.LiteRT != nil {
+		defaults := spec.LiteRT.UpstreamDefaults
+		if spec.LiteRT.Cache == "disk" && !slices.Contains(defaults, "cache") && strings.TrimSpace(spec.LiteRT.CachePath) == "" {
+			spec.LiteRT.CachePath = litert.DefaultDiskCachePath(spec.ModelPath)
+		}
+		if spec.Backend == BackendNPU {
+			if slices.Contains(spec.LiteRT.UpstreamDefaults, "visionBackend") {
+				spec.LiteRT.VisionBackend = string(BackendNPU)
+				spec.LiteRT.UpstreamDefaults = slices.DeleteFunc(spec.LiteRT.UpstreamDefaults, func(field string) bool {
+					return field == "visionBackend"
+				})
+			}
+			if slices.Contains(spec.LiteRT.UpstreamDefaults, "audioBackend") {
+				spec.LiteRT.AudioBackend = string(BackendNPU)
+				spec.LiteRT.UpstreamDefaults = slices.DeleteFunc(spec.LiteRT.UpstreamDefaults, func(field string) bool {
+					return field == "audioBackend"
+				})
+			}
+		}
+	}
 	return spec
+}
+
+func defaultLiteRTSettings(backend, configPath string) *LiteRTSettings {
+	return &LiteRTSettings{Backend: backend, ConfigPath: configPath, UpstreamDefaults: []string{
+		"maxNumTokens", "cache", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType",
+		"visionBackend", "audioBackend", "thinking", "thinkingBudget",
+	}}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func (s *Supervisor) RouteRunner(role Role, id string) (RunnerSnapshot, error) {
@@ -717,6 +801,9 @@ func (s *Supervisor) CloseRunner(ctx context.Context, id string) (RunnerSnapshot
 	}
 	s.removeRecordLocked(id)
 	s.mu.Unlock()
+	if err := removeLiteRTRuntimeDir(closed.LiteRT); err != nil {
+		return RunnerSnapshot{}, err
+	}
 	s.publishStatusChange()
 	return closed, nil
 }
@@ -954,7 +1041,8 @@ func (s *Supervisor) startLlamaRunner(
 		next.State = StateRunning
 		next.Detail = "llama.cpp server process is serving."
 		next.LastError = ""
-		next.Health = HealthUnknown
+		next.Health = HealthHealthy
+		next.LastHealthCheck = s.now().UTC()
 		next.HealthFailures = 0
 	}) {
 		return s.startStoppedError(snapshot.ID)
@@ -970,6 +1058,14 @@ func (s *Supervisor) startLiteRTRunner(
 	config runnerStartConfig,
 ) error {
 	snapshot := config.snapshot
+	if snapshot.LiteRT != nil {
+		configPath, err := s.writeLiteRTRunnerConfig(snapshot)
+		if err != nil {
+			s.markStartUnavailable(record, startSeq, err)
+			return err
+		}
+		snapshot.LiteRT.ConfigPath = configPath
+	}
 	modelFile := snapshot.ModelPath
 	if modelFile == "" {
 		modelFile = litert.FindDefaultModelFile()
@@ -981,13 +1077,7 @@ func (s *Supervisor) startLiteRTRunner(
 			s.markStartUnavailable(record, startSeq, err)
 			return err
 		}
-		command = litert.BuildServeCommandContext(
-			context.Background(),
-			exe,
-			snapshot.Host,
-			snapshot.Port,
-			config.mode == RuntimeModeDebug || config.verbose,
-		).Args
+		command = buildLiteRTServeCommand(exe, snapshot, config.mode == RuntimeModeDebug || config.verbose)
 	}
 	exe := command[0]
 	version := litert.DetectVersion(exe)
@@ -999,13 +1089,14 @@ func (s *Supervisor) startLiteRTRunner(
 		next.ModelPath = modelFile
 		next.Upstream = litert.BuildUpstreamURL(snapshot.Host, snapshot.Port)
 		next.Command = append([]string(nil), command...)
+		next.LiteRT = cloneLiteRTSettings(snapshot.LiteRT)
 		next.Detail = "Starting LiteRT-LM OpenAI-compatible server."
 		next.LastError = ""
 	}) {
 		return s.startStoppedError(snapshot.ID)
 	}
 
-	if config.importModel {
+	if config.importModel && snapshot.Role == RoleMain {
 		err := litert.EnsureModelImportedWithHuggingFaceToken(
 			ctx,
 			exe,
@@ -1028,13 +1119,7 @@ func (s *Supervisor) startLiteRTRunner(
 	serveVerbose := config.mode == RuntimeModeDebug || config.verbose
 	processCtx := context.WithoutCancel(ctx)
 	if len(config.commandOverride) == 0 {
-		command = litert.BuildServeCommandContext(
-			processCtx,
-			exe,
-			snapshot.Host,
-			snapshot.Port,
-			serveVerbose,
-		).Args
+		command = buildLiteRTServeCommand(exe, snapshot, serveVerbose)
 	}
 	cmd, err := commandContext(processCtx, command, snapshot)
 	if err != nil {
@@ -1068,7 +1153,8 @@ func (s *Supervisor) startLiteRTRunner(
 		next.State = StateRunning
 		next.Detail = "LiteRT-LM server process is serving."
 		next.LastError = ""
-		next.Health = HealthUnknown
+		next.Health = HealthHealthy
+		next.LastHealthCheck = s.now().UTC()
 		next.HealthFailures = 0
 	}) {
 		return s.startStoppedError(snapshot.ID)
@@ -1123,6 +1209,15 @@ func (s *Supervisor) prepareRecordStartLocked(
 	}
 	if state == StateStarting && !interruptStarting {
 		return 0, false, fmt.Errorf("runner %q is starting", id)
+	}
+	snapshot := s.runnerSnapshot(record)
+	if snapshot.Launch && snapshot.Runtime == RuntimeLiteRT {
+		if err := litert.ValidateModelID(snapshot.ModelID); err != nil {
+			if markValidationUnavailable {
+				s.markUnavailable(record, err)
+			}
+			return 0, false, err
+		}
 	}
 	if err := s.validateManagedEndpointStart(id); err != nil {
 		if markValidationUnavailable {
@@ -1448,6 +1543,7 @@ func (s *Supervisor) snapshotLocked() Snapshot {
 
 func cloneRunnerSnapshot(snapshot RunnerSnapshot) RunnerSnapshot {
 	snapshot.Command = append([]string(nil), snapshot.Command...)
+	snapshot.LiteRT = cloneLiteRTSettings(snapshot.LiteRT)
 	if snapshot.Capabilities != nil {
 		capabilities := make(map[string]string, len(snapshot.Capabilities))
 		for key, value := range snapshot.Capabilities {
@@ -1476,6 +1572,7 @@ func recordSpec(record *runnerRecord) RunnerSpec {
 		HuggingFaceToken: record.huggingFaceToken,
 		Verbose:          record.verbose,
 		RestartPolicy:    record.snapshot.RestartPolicy,
+		LiteRT:           cloneLiteRTSettings(record.snapshot.LiteRT),
 	}
 }
 
@@ -1528,6 +1625,9 @@ func applyRunnerPatch(spec *RunnerSpec, patch RunnerPatch) {
 	}
 	if patch.RestartPolicy != "" {
 		spec.RestartPolicy = patch.RestartPolicy
+	}
+	if patch.LiteRT != nil {
+		spec.LiteRT = cloneLiteRTSettings(patch.LiteRT)
 	}
 }
 

@@ -7,6 +7,7 @@ import {
   createLaunchAPI,
   isStaleLaunchPlan,
   selectionForLaunchProfile,
+  validateGPUDecodeSteps,
 } from './launch';
 
 const selection = {
@@ -16,6 +17,15 @@ const selection = {
 };
 
 describe('launch workspace contracts', () => {
+  test('validates optional GPU decode steps without rounding or overflow', () => {
+    expect(validateGPUDecodeSteps('')).toBe('');
+    expect(validateGPUDecodeSteps('7')).toBe('');
+    expect(validateGPUDecodeSteps('0')).toBe('GPU decode steps must be at least 1.');
+    expect(validateGPUDecodeSteps('-1')).toBe('GPU decode steps must be at least 1.');
+    expect(validateGPUDecodeSteps('1.5')).toBe('GPU decode steps must be an integer.');
+    expect(validateGPUDecodeSteps('999999999999999999999999999999')).toBe('GPU decode steps exceed the supported integer range.');
+  });
+
   test('uses only server option metadata to choose the visible advanced controls', () => {
     const option = (id, fields = {}) => ({
       id, runtime: '', backends: [], roles: [], short: '', long: `--${id}`, kind: 'string',

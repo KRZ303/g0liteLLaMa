@@ -31,12 +31,19 @@ func TestDefaultCatalogContainsRequiredArtifacts(t *testing.T) {
 	assertEntry(t, entries, "qwen3-embedding-iq4-mungert", filepath.Join(root, "llamacpp", "embedding", "Qwen3-Embedding-0.6B-iq4_nl.gguf"))
 	assertEntry(t, entries, "qwen3-reranker-q4km", filepath.Join(root, "llamacpp", "reranking", "Qwen3-Reranker-0.6B-Q4_K_M.gguf"))
 	assertEntry(t, entries, "gemma4-litert", filepath.Join(root, "litert", "main", "gemma-4-E2B-it.litertlm"))
+	unavailable := findEntry(t, entries, "embeddinggemma-litert-native")
+	if unavailable.State != StateUnavailable || unavailable.UnavailableReason != LiteRTEmbeddingModelUnavailable || unavailable.LastError != "" {
+		t.Fatalf("unavailable embedding entry = %#v", unavailable)
+	}
 
-	if len(entries) != 7 {
-		t.Fatalf("entry count = %d, want 7", len(entries))
+	if len(entries) != 8 {
+		t.Fatalf("entry count = %d, want 8", len(entries))
 	}
 
 	for _, entry := range entries {
+		if entry.ID == "embeddinggemma-litert-native" {
+			continue
+		}
 		if entry.Required != true {
 			t.Fatalf("entry %q required = false, want true", entry.ID)
 		}
@@ -47,6 +54,17 @@ func TestDefaultCatalogContainsRequiredArtifacts(t *testing.T) {
 			t.Fatalf("entry %q SHA-256 is empty", entry.ID)
 		}
 	}
+}
+
+func findEntry(t *testing.T, entries []Entry, id string) Entry {
+	t.Helper()
+	for _, entry := range entries {
+		if entry.ID == id {
+			return entry
+		}
+	}
+	t.Fatalf("entry %q not found", id)
+	return Entry{}
 }
 
 func TestDefaultCatalogUsesRequestedHuggingFaceRepositories(t *testing.T) {

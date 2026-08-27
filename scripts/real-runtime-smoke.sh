@@ -48,7 +48,7 @@ if [[ ! -x "$runtime_exe" ]]; then
 fi
 
 model_file="${MODEL_FILE:-"$repo_root/models/litert/main/gemma-4-E2B-it.litertlm"}"
-model_id="${MODEL_ID:-gemma4-e2b}"
+model_id="${MODEL_ID:-gemma4-litert}"
 
 if [[ ! -f "$model_file" ]]; then
   printf 'Model file not found: %s\n' "$model_file" >&2
@@ -326,6 +326,81 @@ MODELS_JSON="$models_json" MODEL_ID="$model_id" bun --eval '
   console.log(`Advertised models: ${ids.join(", ")}`);
 '
 
+run_backend_probe() {
+  local probe_payload probe_json task_id deadline state_json task_result task_status task_error
+  probe_payload='{"managed":[{"runtime":"litert","backend":"cpu"}]}'
+  probe_json="$(
+    curl --silent --show-error --max-time "$chat_timeout" \
+      "$g0liteLLaMa_url/g0litellama/v1/backend-probes" \
+      -H 'Content-Type: application/json' \
+      -d "$probe_payload"
+  )"
+  task_id="$(PROBE_JSON="$probe_json" bun --eval '
+    const response = JSON.parse(process.env.PROBE_JSON);
+    process.stdout.write(String(response.taskId ?? ""));
+  ')"
+  if [[ -z "$task_id" ]]; then
+    printf 'Backend probe did not return a task: %s\n' "$probe_json" >&2
+    return 1
+  fi
+
+  deadline=$((SECONDS + ready_timeout))
+  while (( SECONDS < deadline )); do
+    if state_json="$(curl --silent --show-error --max-time 5 "$g0liteLLaMa_url/g0litellama/v1/state" 2>/dev/null)"; then
+      task_result="$(STATE_JSON="$state_json" TASK_ID="$task_id" bun --eval '
+        const state = JSON.parse(process.env.STATE_JSON);
+        const task = state.tasks?.items?.[process.env.TASK_ID];
+        process.stdout.write(`${task?.status ?? "pending"}\t${task?.error ?? ""}`);
+      ' 2>/dev/null || true)"
+      IFS=$'\t' read -r task_status task_error <<< "$task_result"
+      case "$task_status" in
+        completed)
+          printf 'Managed backend probe completed: litert/cpu\n'
+          return 0
+          ;;
+        failed|cancelled)
+          printf 'Backend probe %s: %s\n' "$task_status" "$task_error" >&2
+          return 1
+          ;;
+      esac
+    fi
+    sleep 0.2
+  done
+
+  printf 'Backend probe did not complete within %s seconds.\n' "$ready_timeout" >&2
+  return 1
+}
+
+wait_for_multimodal_capability_status() {
+  local deadline=$((SECONDS + ready_timeout))
+  local status_json last_state="unknown"
+  while (( SECONDS < deadline )); do
+    if status_json="$(curl --silent --show-error --max-time 5 "$g0liteLLaMa_url/g0litellama/v1/status" 2>/dev/null)"; then
+      last_state="$(STATUS_JSON="$status_json" bun --eval '
+        const status = JSON.parse(process.env.STATUS_JSON);
+        const capability = status.capabilities?.multimodal;
+        const ready = capability?.state === "available" &&
+          capability.imageBackends?.includes("cpu") && capability.audioBackends?.includes("cpu");
+        process.stdout.write(ready ? "available" : capability?.state === "unknown" ? "text-only" : String(capability?.state ?? "missing"));
+      ' 2>/dev/null || printf 'unparseable')"
+      case "$last_state" in
+        available)
+          printf 'Multimodal capability: available (cpu)\n'
+          return 0
+          ;;
+        text-only)
+          printf 'Multimodal capability: unknown (text-only probe)\n'
+          return 0
+          ;;
+      esac
+    fi
+    sleep 1
+  done
+
+  printf 'Multimodal capability did not become probe-backed within %s seconds (last state: %s).\n' "$ready_timeout" "$last_state" >&2
+  return 1
+}
+
 payload="$(
   MODEL_ID="$model_id" bun --eval '
     console.log(JSON.stringify({
@@ -351,13 +426,8 @@ CHAT_JSON="$chat_json" bun --eval '
   console.log(`Assistant: ${text}`);
 '
 
-STATUS_JSON="$status_json" bun --eval '
-  const status = JSON.parse(process.env.STATUS_JSON);
-  if (status.capabilities?.multimodal?.state !== "available") {
-    console.error("g0liteLLaMa did not advertise native multimodal capability.");
-    process.exit(1);
-  }
-'
+run_backend_probe
+wait_for_multimodal_capability_status
 
 sample_image="$work_dir/sample.png"
 SAMPLE_IMAGE="$sample_image" bun --eval '
@@ -393,7 +463,7 @@ MULTIMODAL_JSON="$multimodal_json" bun --eval '
   const response = JSON.parse(process.env.MULTIMODAL_JSON);
   const text = response.text;
   if (typeof text !== "string" || text.length === 0) {
-    console.error("Multimodal response did not include text.");
+    console.error(`Multimodal response did not include text: ${JSON.stringify(response)}`);
     process.exit(1);
   }
   console.log(`Multimodal assistant: ${text}`);

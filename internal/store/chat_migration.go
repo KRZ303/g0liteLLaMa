@@ -37,6 +37,7 @@ func MigrateChatState(state AppState) AppState {
 		if legacy {
 			session.Stream = settings.ChatDefaults.Stream
 		}
+		session.ReasoningEffort, session.Thinking = canonicalChatReasoning(session.ReasoningEffort, session.Thinking)
 		if strings.TrimSpace(session.Status) == "" {
 			session.Status = "idle"
 		}
@@ -71,6 +72,18 @@ func MigrateChatState(state AppState) AppState {
 		}
 	}
 	return state
+}
+
+func canonicalChatReasoning(effort string, thinking bool) (string, bool) {
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	switch effort {
+	case "none":
+		return effort, false
+	case "minimal", "low", "medium", "high", "xhigh":
+		return effort, true
+	default:
+		return "", thinking
+	}
 }
 
 func markInterruptedAssistant(session *ChatSession) bool {

@@ -3,6 +3,8 @@ package supervisoradapter
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -27,7 +29,7 @@ func TestRunnerControllerCreateInheritsRetainedLiteRTDefaults(t *testing.T) {
 	runner, err := controller.CreateRunner(context.Background(), control.RunnerSpec{
 		ID:      "tui-created-litert",
 		Runtime: "litert",
-		Role:    "embedding",
+		Role:    "main",
 		Port:    9495,
 		Launch:  true,
 	})
@@ -61,7 +63,7 @@ func TestRunnerControllerResolvesCurrentLiteRTDefaults(t *testing.T) {
 
 	selected = "/release/litert-runtimes/second/bin/litert-lm"
 	second, err := controller.CreateRunner(context.Background(), control.RunnerSpec{
-		ID: "second", Runtime: "litert", Role: "embedding", Port: 9491, Launch: true,
+		ID: "second", Runtime: "litert", Role: "main", Port: 9491, Launch: true,
 	})
 	if err != nil {
 		t.Fatalf("create second runner: %v", err)
@@ -71,7 +73,7 @@ func TestRunnerControllerResolvesCurrentLiteRTDefaults(t *testing.T) {
 	}
 
 	_, err = controller.CreateRunner(context.Background(), control.RunnerSpec{
-		ID: "external", Runtime: "litert", Role: "reranking", Port: 9492, Upstream: "http://127.0.0.1:9492",
+		ID: "external", Runtime: "litert", Role: "main", Port: 9492, Upstream: "http://127.0.0.1:9492",
 	})
 	if err != nil {
 		t.Fatalf("create external runner: %v", err)
@@ -126,6 +128,48 @@ func TestRunnerControllerPersistsCloseWithoutRemovingReplacementRoute(t *testing
 	}
 	if got := restored.Snapshot().Routes[supervisor.RoleMain]; got != "first" {
 		t.Fatalf("restored route = %q", got)
+	}
+}
+
+func TestRunnerControllerPersistsAndRestoresGPUDecodeStepsPerSync(t *testing.T) {
+	executable := filepath.Join(t.TempDir(), "litert-lm")
+	model := filepath.Join(t.TempDir(), "model.litertlm")
+	if err := os.WriteFile(executable, []byte("runtime"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(model, []byte("model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var persisted store.RunnerRegistry
+	original := supervisor.New(supervisor.Config{
+		DisableDefaultLiteRT: true, RunnerRuntimeDir: t.TempDir(), PlatformOS: "darwin", PlatformArch: "arm64",
+	})
+	controller := NewRunnerController(original).WithRegistryPersistence(func(_ context.Context, registry store.RunnerRegistry) error {
+		persisted = registry
+		return nil
+	})
+	settings := &control.LiteRTSettings{
+		Backend: "gpu", GPUDecodeStepsPerSync: 7,
+		UpstreamDefaults: []string{"maxNumTokens", "cache", "cpuThreadCount", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"},
+	}
+	if _, err := controller.CreateRunner(context.Background(), control.RunnerSpec{
+		ID: "gpu-main", Runtime: "litert", Role: "main", Backend: "gpu", Executable: executable,
+		ModelPath: model, ModelID: "gemma4", Host: "127.0.0.1", Port: 9741, Launch: true, LiteRT: settings,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	original.Close()
+
+	restored := supervisor.New(supervisor.Config{
+		DisableDefaultLiteRT: true, RunnerRuntimeDir: t.TempDir(), PlatformOS: "darwin", PlatformArch: "arm64",
+	})
+	t.Cleanup(restored.Close)
+	if issues := RestoreRunnerRegistry(restored, persisted); len(issues) != 0 {
+		t.Fatalf("restore issues = %#v", issues)
+	}
+	runner, ok := restored.Runner("gpu-main")
+	if !ok || runner.LiteRT == nil || runner.LiteRT.GPUDecodeStepsPerSync != 7 {
+		t.Fatalf("restored LiteRT settings = %#v", runner.LiteRT)
 	}
 }
 
@@ -254,6 +298,7 @@ func TestAdapterFieldParity(t *testing.T) {
 				"HuggingFaceToken": "HuggingFaceToken",
 				"Verbose":          "Verbose",
 				"RestartPolicy":    "RestartPolicy",
+				"LiteRT":           "LiteRT",
 			},
 		},
 		{
@@ -277,6 +322,7 @@ func TestAdapterFieldParity(t *testing.T) {
 				"HuggingFaceToken": "HuggingFaceToken",
 				"Verbose":          "Verbose",
 				"RestartPolicy":    "RestartPolicy",
+				"LiteRT":           "LiteRT",
 			},
 		},
 		{
@@ -310,6 +356,7 @@ func TestAdapterFieldParity(t *testing.T) {
 				"HealthFailures":  "HealthFailures",
 				"RestartPolicy":   "RestartPolicy",
 				"RestartAttempts": "RestartAttempts",
+				"LiteRT":          "LiteRT",
 			},
 		},
 		{
@@ -423,6 +470,7 @@ func TestRunnerSpecAndPatchMappingPreservesValues(t *testing.T) {
 		HuggingFaceToken: &token,
 		Verbose:          &verbose,
 		RestartPolicy:    "on-failure",
+		LiteRT:           &control.LiteRTSettings{Backend: "gpu", GPUDecodeStepsPerSync: 7},
 	})
 	if patch.Runtime != supervisor.RuntimeLiteRT ||
 		patch.Role != supervisor.RoleMain ||
@@ -432,7 +480,8 @@ func TestRunnerSpecAndPatchMappingPreservesValues(t *testing.T) {
 		patch.CommandLine == nil || *patch.CommandLine != commandLine ||
 		patch.HuggingFaceToken == nil || *patch.HuggingFaceToken != token ||
 		patch.Verbose == nil || !*patch.Verbose ||
-		patch.RestartPolicy != supervisor.RestartOnFailure {
+		patch.RestartPolicy != supervisor.RestartOnFailure ||
+		patch.LiteRT == nil || patch.LiteRT.GPUDecodeStepsPerSync != 7 {
 		t.Fatalf("patch mapping = %#v", patch)
 	}
 }
@@ -453,6 +502,7 @@ func TestSnapshotMappingPreservesRoutesAndClonesMutableFields(t *testing.T) {
 			HealthFailures:  2,
 			RestartPolicy:   supervisor.RestartOnFailure,
 			RestartAttempts: 1,
+			LiteRT:          &supervisor.LiteRTSettings{Backend: "gpu", GPUDecodeStepsPerSync: 7},
 		}},
 		Routes: map[supervisor.Role]string{supervisor.RoleMain: "main-alias"},
 	}
@@ -464,6 +514,9 @@ func TestSnapshotMappingPreservesRoutesAndClonesMutableFields(t *testing.T) {
 	again := toControlRunnerSnapshotResponse(source)
 	if again.Routes["main"] != "main-alias" {
 		t.Fatalf("routes = %#v", again.Routes)
+	}
+	if again.Runners[0].LiteRT == nil || again.Runners[0].LiteRT.GPUDecodeStepsPerSync != 7 {
+		t.Fatalf("LiteRT settings = %#v", again.Runners[0].LiteRT)
 	}
 	if again.Runners[0].Runtime != "litert" ||
 		again.Runners[0].Role != "main" ||

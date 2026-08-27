@@ -4,7 +4,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$BinaryName = if ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) { "g0litellama.exe" } else { "g0litellama" }
+$BinaryName = if ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) { "g0litellama-tui.exe" } else { "g0litellama-tui" }
 $Binary = Join-Path $PSScriptRoot "dist\debug\$BinaryName"
 if (-not (Test-Path $Binary)) {
   throw "Debug binary not found. Run $PSScriptRoot\build-debug.ps1 first."

@@ -93,6 +93,9 @@ func TestRunHeadlessEmitsReadinessBeforeRuntimeStart(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake runtime script is POSIX-shell only")
 	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
 	runtimeDir := t.TempDir()
 	startedMarker := filepath.Join(runtimeDir, "runtime-started")

@@ -2,10 +2,10 @@
   import { tick } from 'svelte';
   import type { LogEntry } from '../../lib/api';
   import type { Runner, Task, WorkspaceSnapshot } from '../../lib/workspace';
-  import { filterRunners, redactCommandForDisplay } from '../../lib/workspace';
+  import { redactCommandForDisplay } from '../../lib/workspace';
 
   type RunnerAction = 'start' | 'stop' | 'restart' | 'route' | 'close' | 'patch';
-  type SortKey = 'state' | 'role' | 'id' | 'model' | 'runtime' | 'backend' | 'route' | 'port' | 'owner' | 'health' | 'task';
+  type SortKey = 'state' | 'role' | 'id' | 'model' | 'runtime' | 'backend' | 'health';
 
   let {
     snapshot,
@@ -29,9 +29,6 @@
     onCancelTask: (id: string) => void;
   } = $props();
 
-  let query = $state('');
-  let role = $state('all');
-  let runnerState = $state('all');
   let sortKey = $state<SortKey>('id');
   let sortDirection = $state<'ascending' | 'descending'>('ascending');
   let inspectorTab = $state<'overview' | 'configuration' | 'capabilities' | 'logs'>('overview');
@@ -50,8 +47,6 @@
   let validationError = $state('');
 
   const selected = () => snapshot?.runners.find((runner) => runner.id === selectedID);
-  const roles = () => [...new Set((snapshot?.runners ?? []).map((runner) => runner.role).filter(Boolean))].sort();
-  const states = () => [...new Set((snapshot?.runners ?? []).map((runner) => runner.state).filter(Boolean))].sort();
   const taskMatches = (task: Task, runner: Runner) => task.statePath?.startsWith(`runners.${runner.id}.`) === true;
   const taskFor = (runner: Runner) => {
     const tasks = (snapshot?.tasks ?? []).filter((task) => taskMatches(task, runner));
@@ -64,6 +59,7 @@
   const tabAvailable = (runner: Runner, tab: typeof inspectorTab) =>
     tab !== 'capabilities' || Object.keys(runner.capabilities ?? {}).length > 0;
   const blocked = (runner: Runner) => busyByRunner[runner.id] !== undefined || activeTaskFor(runner) !== undefined;
+  const isLiveManaged = (runner: Runner) => runner.launch && (runner.state === 'running' || runner.state === 'starting' || runner.state === 'restarting');
   const select = (runner: Runner) => {
     if (!tabAvailable(runner, inspectorTab)) inspectorTab = 'overview';
     onSelect(runner.id);
@@ -124,22 +120,17 @@
     }
   };
   const sortValue = (runner: Runner, key: SortKey): string | number => {
-    const task = taskFor(runner);
     switch (key) {
       case 'state': return runner.state;
       case 'role': return runner.role;
       case 'model': return runner.modelId ?? '';
       case 'runtime': return runner.runtime;
       case 'backend': return `${runner.backend} ${runner.device ?? ''}`;
-      case 'route': return snapshot?.routes[runner.role] === runner.id ? runner.role : '';
-      case 'port': return runner.port ?? 0;
-      case 'owner': return runner.launch ? 'managed' : 'external';
       case 'health': return runner.health ?? '';
-      case 'task': return task?.status ?? '';
       default: return runner.id;
     }
   };
-  const rows = () => filterRunners(snapshot?.runners ?? [], query, role, runnerState).sort((left, right) => {
+  const rows = () => [...(snapshot?.runners ?? [])].sort((left, right) => {
     const a = sortValue(left, sortKey);
     const b = sortValue(right, sortKey);
     const compared = typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b));
@@ -178,34 +169,28 @@
 {#if snapshot === undefined}
   <section class="workspace-empty" aria-live="polite"><p>Loading runner projection…</p></section>
 {:else}
-  <section class="runner-toolbar" aria-label="Runner filters">
-    <label><span>Find runners</span><input bind:value={query} placeholder="Runner, model, runtime" /></label>
-    <label><span>Role</span><select bind:value={role}><option value="all">All roles</option>{#each roles() as value}<option value={value}>{value}</option>{/each}</select></label>
-    <label><span>State</span><select bind:value={runnerState}><option value="all">All states</option>{#each states() as value}<option value={value}>{value}</option>{/each}</select></label>
-  </section>
   <div class="runner-workspace">
     <section class="runner-table-wrap" aria-label="Runners">
       <table class="runner-table">
         <thead><tr>
           {#each [
             ['state', 'State'], ['role', 'Role'], ['id', 'Runner ID'], ['model', 'Model'],
-            ['runtime', 'Runtime'], ['backend', 'Backend'], ['route', 'Route'], ['port', 'Port'],
-            ['owner', 'Owner'], ['health', 'Health'], ['task', 'Active task'],
+            ['runtime', 'Runtime'], ['backend', 'Backend'], ['health', 'Health'],
           ] as [key, label]}
             <th aria-sort={sortKey === key ? sortDirection : 'none'}><button type="button" onclick={() => setSort(key as SortKey)}>{label}</button></th>
           {/each}
+          <th>Actions</th>
         </tr></thead>
         <tbody>
           {#each rows() as runner (runner.id)}
-            {@const task = taskFor(runner)}
             <tr class:selected={runner.id === selectedID}>
               <td>{runner.state}</td><td>{runner.role}</td><td><button type="button" onclick={() => select(runner)}>{runner.id}</button></td>
               <td>{runner.modelId || '—'}</td><td>{runner.runtime}</td><td>{runner.backend}{runner.device ? ` · ${runner.device}` : ''}</td>
-              <td>{snapshot.routes[runner.role] === runner.id ? runner.role : '—'}</td><td>{runner.port ?? 'auto'}</td><td>{runner.launch ? 'managed' : 'external'}</td>
-              <td>{runner.health || 'unknown'}</td><td>{task ? `${task.kind || 'task'} · ${task.status}` : '—'}</td>
+              <td>{runner.health || 'unknown'}</td>
+              <td class="runner-row-actions">{#if runner.launch}<button type="button" disabled={blocked(runner)} aria-label={`Restart ${runner.id}`} onclick={() => onAction('restart', runner.id)}>Restart</button>{/if}{#if isLiveManaged(runner)}<button type="button" disabled={blocked(runner)} aria-label={`Stop ${runner.id}`} onclick={() => onAction('stop', runner.id)}>Stop</button>{:else}<button class="runner-delete" type="button" disabled={blocked(runner)} aria-label={`Delete ${runner.id}`} onclick={(event) => void openClose(runner.id, event.currentTarget)}>Delete</button>{/if}</td>
             </tr>
           {:else}
-            <tr><td colspan="11" class="workspace-muted">No runners match these filters.</td></tr>
+            <tr><td colspan="8" class="workspace-muted">No runners.</td></tr>
           {/each}
         </tbody>
       </table>
@@ -217,12 +202,12 @@
       <aside class="runner-inspector" aria-label={`${runner.id} inspector`}>
         <header><div><p class="eyebrow">Selected runner</p><h2>{runner.id}</h2></div><span>{runner.state} · {runner.health || 'unknown health'}</span></header>
         <div class="runner-controls">
-          <button type="button" disabled={!runner.launch || blocked(runner)} onclick={() => onAction('start', runner.id)}>Start</button>
+          <button class="runner-btn-start" type="button" disabled={!runner.launch || blocked(runner)} onclick={() => onAction('start', runner.id)}>Start</button>
           <button type="button" disabled={!runner.launch || blocked(runner)} onclick={() => onAction('stop', runner.id)}>Stop</button>
           <button type="button" disabled={!runner.launch || blocked(runner)} onclick={() => onAction('restart', runner.id)}>Restart</button>
           <button type="button" disabled={blocked(runner)} onclick={() => onAction('route', runner.id, { role: runner.role })}>Route</button>
           <button type="button" disabled={!runner.launch || blocked(runner)} onclick={() => edit(runner)}>Edit</button>
-          <button type="button" disabled={blocked(runner)} onclick={(event) => void openClose(runner.id, event.currentTarget)}>Close</button>
+          <button class="runner-btn-close" type="button" disabled={blocked(runner)} onclick={(event) => void openClose(runner.id, event.currentTarget)}>Close</button>
         </div>
         {#if busyByRunner[runner.id]}<p class="operation-note" role="status">{busyByRunner[runner.id]} request in progress…</p>{/if}
         {#if actionErrors[runner.id]}<p class="operation-error" role="alert">{actionErrors[runner.id]} Check the runner detail and resources, then retry the control.</p>{/if}
@@ -277,6 +262,6 @@
     {/if}
   </div>
   {#if closeID}
-    <dialog bind:this={closeDialog} class="confirmation" aria-labelledby="close-title" oncancel={(event) => { event.preventDefault(); void dismissClose(); }}><h2 id="close-title">Close {closeID}?</h2><p>Closing removes its route and stops its managed process when applicable.</p><button type="button" onclick={() => void confirmClose()}>Close runner</button><button bind:this={closeCancel} type="button" onclick={() => void dismissClose()}>Keep runner</button></dialog>
+    <dialog bind:this={closeDialog} class="confirmation" aria-labelledby="close-title" oncancel={(event) => { event.preventDefault(); void dismissClose(); }}><h2 id="close-title">Close {closeID}?</h2><p>Closing removes its route and stops its managed process when applicable.</p><div class="confirmation-actions"><button type="button" class="btn-destructive" onclick={() => void confirmClose()}>Close runner</button><button bind:this={closeCancel} type="button" class="btn-secondary" onclick={() => void dismissClose()}>Keep runner</button></div></dialog>
   {/if}
 {/if}

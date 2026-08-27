@@ -68,13 +68,18 @@ The only box at the top is `Prompt settings`. It is a compact clickable
 toolbar/form. The first row contains fields next to each other:
 
 ```text
-Thinking: on  Target: main / LR-M-1  System: empty  Temp: default  Top P: default  Max: default  Stream: on
+Reasoning Effort: default  Target: main / LR-M-1  System: empty  Temp: default  Top P: default  Top K: default  Seed: default  Max: default  Stream: on
 ```
 
 Every field is clickable and opens a dropdown or popup anchored under that
 field, like an old Windows Start menu.
 
-- `Thinking`: dropdown with `on`, `off`.
+- `Reasoning Effort`: LiteRT dropdown with `none`, `minimal`, `low`, `medium`,
+  `high`, and `xhigh`.
+- `Reasoning Effort`: the default maps enabled thinking to `high` and disabled
+  thinking to `none` for compatibility.
+- `Thinking`: llama.cpp dropdown with `on`, `off`; it replaces Reasoning Effort
+  for that backend.
 - `Target`: dropdown with the existing role choices, currently `main`,
   `embedding`, and `reranking`; keep this model even though chat-capable target
   rules may be refined later.
@@ -82,11 +87,16 @@ field, like an old Windows Start menu.
   chat input.
 - `Temperature`: presets plus `custom...`.
 - `Top P`: presets plus `custom...`.
+- `Top K`: presets plus `custom...`; custom values must be positive integers.
+- `Seed`: presets plus `custom...`; custom values must be non-negative integers.
 - `Max Tokens`: presets plus `custom...`.
 - `Stream`: dropdown with `on`, `off`; default is `on`.
+- `Show Thinking`: toggles the bounded thinking pane without changing
+  generation settings.
 
 Custom numeric editors validate input before applying changes. Invalid values
 keep the popup open and show a compact inline error in the popup.
+All settings persist through the canonical Chat session update flow.
 
 ### Scrollable Chat Window
 

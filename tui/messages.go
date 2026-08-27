@@ -7,6 +7,7 @@ import (
 
 	"g0litellama/tui/apidata"
 	"g0litellama/tui/clientstate"
+	"g0litellama/tui/shapes"
 )
 
 type tickMsg time.Time
@@ -184,6 +185,8 @@ type optionModal struct {
 	option  wizardCLIOption
 	input   TextAreaField
 	popover Popover
+	error   string
+	anchor  shapes.Rect
 }
 
 type wizardCommandEdit struct {

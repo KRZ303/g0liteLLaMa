@@ -1,26 +1,86 @@
 package runtimeconfig
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const defaultConfigRelativePath = "runtime-config/backends.json"
 
+// AuthoritativeEvidenceTTL is the maximum age of managed inference evidence.
+const AuthoritativeEvidenceTTL = 24 * time.Hour
+
+const evidenceFutureSkew = 5 * time.Minute
+
+const maxDigestCacheEntries = 64
+
+const requiredLiteRTVersion = "0.15.0"
+
 var backendConfigMu sync.Mutex
 
+type digestCacheKey struct {
+	path       string
+	size       int64
+	modified   int64
+	generation string
+}
+
+type digestCacheEntry struct {
+	info   os.FileInfo
+	digest string
+}
+
+type fileDigestCache struct {
+	mu      sync.Mutex
+	entries map[digestCacheKey]digestCacheEntry
+	order   []digestCacheKey
+}
+
+var regularFileDigestCache = fileDigestCache{entries: map[digestCacheKey]digestCacheEntry{}}
+
 type BackendResult struct {
-	Working bool   `json:"working"`
-	Command string `json:"command,omitempty"`
-	Model   string `json:"model,omitempty"`
-	Tested  string `json:"testedAt,omitempty"`
-	Output  string `json:"output,omitempty"`
+	Working           bool                    `json:"working"`
+	Command           string                  `json:"command,omitempty"`
+	Model             string                  `json:"model,omitempty"`
+	ModelID           string                  `json:"modelId,omitempty"`
+	ModelSHA256       string                  `json:"modelSha256,omitempty"`
+	RuntimeExecutable string                  `json:"runtimeExecutable,omitempty"`
+	RuntimeSHA256     string                  `json:"runtimeSha256,omitempty"`
+	Protocol          string                  `json:"protocol,omitempty"`
+	Tested            string                  `json:"testedAt,omitempty"`
+	Output            string                  `json:"output,omitempty"`
+	Signature         string                  `json:"signature,omitempty"`
+	ManagedRuntime    *ManagedRuntimeIdentity `json:"managedRuntime,omitempty"`
+	Modalities        []string                `json:"modalities,omitempty"`
+}
+
+type FileIdentity struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+type ManagedRuntimeIdentity struct {
+	Candidate            string       `json:"candidate"`
+	Generation           string       `json:"generation"`
+	GenerationReceipt    FileIdentity `json:"generationReceipt"`
+	PatchedEngine        FileIdentity `json:"patchedEngine"`
+	CompatibilityReceipt FileIdentity `json:"compatibilityReceipt"`
+	RuntimeVersion       string       `json:"runtimeVersion"`
+	APIVersion           string       `json:"apiVersion"`
+	BuilderVersion       string       `json:"builderVersion"`
 }
 
 type BackendCombo struct {
@@ -33,14 +93,17 @@ type fileConfig struct {
 	Version   int                                 `json:"version"`
 	Revision  uint64                              `json:"revision,omitempty"`
 	Runtimes  map[string]map[string]BackendResult `json:"runtimes"`
+	Evidence  map[string]map[string]BackendResult `json:"evidence,omitempty"`
 	Overrides map[string]map[string]bool          `json:"overrides,omitempty"`
 }
 
 type Status struct {
-	configured bool
-	revision   uint64
-	runtimes   map[string]map[string]BackendResult
-	overrides  map[string]map[string]bool
+	configured  bool
+	revision    uint64
+	runtimes    map[string]map[string]BackendResult
+	evidence    map[string]map[string]BackendResult
+	overrides   map[string]map[string]bool
+	evidenceKey []byte
 }
 
 var ErrRevisionConflict = errors.New("backend config revision conflict")
@@ -50,6 +113,10 @@ func DefaultPath(repoRoot string) string {
 }
 
 func Load(path string) (Status, error) {
+	return loadAt(path, time.Now())
+}
+
+func loadAt(path string, now time.Time) (Status, error) {
 	if strings.TrimSpace(path) == "" {
 		return Status{
 			runtimes: map[string]map[string]BackendResult{},
@@ -87,12 +154,16 @@ func Load(path string) (Status, error) {
 		}
 	}
 
-	return Status{
-		configured: true,
-		revision:   decoded.Revision,
-		runtimes:   runtimes,
-		overrides:  normalizedOverrides(decoded.Overrides),
-	}, nil
+	status := Status{
+		configured:  true,
+		revision:    decoded.Revision,
+		runtimes:    runtimes,
+		evidence:    normalizedRuntimeResults(decoded.Evidence),
+		overrides:   normalizedOverrides(decoded.Overrides),
+		evidenceKey: readEvidenceKey(path),
+	}
+	status.evidence = validatedEvidence(status, now)
+	return status, nil
 }
 
 // SetBackendOverride atomically applies one operator override. expectedRevision
@@ -117,6 +188,10 @@ func SetBackendOverride(path, runtimeName, backend string, enabled *bool, expect
 	}
 	config.Version = 1
 	config.Runtimes = normalizedRuntimeResults(config.Runtimes)
+	config.Evidence = normalizedRuntimeResults(config.Evidence)
+	if len(config.Evidence) > 0 {
+		config.Version = 2
+	}
 	config.Overrides = normalizedOverrides(config.Overrides)
 	if enabled == nil {
 		if values := config.Overrides[runtimeName]; values != nil {
@@ -172,6 +247,110 @@ func SetBackendResult(
 	return UpdateBackendResult(path, runtimeName, backend, func(BackendResult) BackendResult {
 		return result
 	})
+}
+
+// SetAuthoritativeBackendResult seals application-managed probe evidence.
+// SetBackendResult remains diagnostic-only and cannot create capability proof.
+func SetAuthoritativeBackendResult(path, runtimeName, backend string, result BackendResult) error {
+	path = strings.TrimSpace(path)
+	runtimeName, backend = normalize(runtimeName), canonicalBackend(backend)
+	if path == "" {
+		return fmt.Errorf("backend config path is empty")
+	}
+	if !KnownBackend(runtimeName, backend) {
+		return fmt.Errorf("unknown runtime/backend %s/%s", runtimeName, backend)
+	}
+	if runtimeName != "litert" {
+		return fmt.Errorf("authoritative backend evidence is supported only for LiteRT")
+	}
+	if !completeAuthoritativeResult(result) {
+		return fmt.Errorf("authoritative backend evidence is incomplete")
+	}
+	if result.Working {
+		if err := validateEvidenceFiles(result); err != nil {
+			return fmt.Errorf("validate authoritative backend evidence: %w", err)
+		}
+	}
+
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create backend config directory: %w", err)
+	}
+	key, err := evidenceKey(path, true)
+	if err != nil {
+		return err
+	}
+	if result.Working {
+		result.Signature = signEvidence(key, runtimeName, backend, result)
+	} else {
+		result.Signature = ""
+	}
+	config, err := readFileConfig(path)
+	if err != nil {
+		return err
+	}
+	config.Version = 2
+	config.Runtimes = normalizedRuntimeResults(config.Runtimes)
+	config.Evidence = normalizedRuntimeResults(config.Evidence)
+	if config.Runtimes == nil {
+		config.Runtimes = map[string]map[string]BackendResult{}
+	}
+	if config.Evidence == nil {
+		config.Evidence = map[string]map[string]BackendResult{}
+	}
+	if config.Runtimes[runtimeName] == nil {
+		config.Runtimes[runtimeName] = map[string]BackendResult{}
+	}
+	if config.Evidence[runtimeName] == nil {
+		config.Evidence[runtimeName] = map[string]BackendResult{}
+	}
+	config.Runtimes[runtimeName][backend] = result
+	if result.Working {
+		config.Evidence[runtimeName][backend] = result
+	} else {
+		delete(config.Evidence[runtimeName], backend)
+		if len(config.Evidence[runtimeName]) == 0 {
+			delete(config.Evidence, runtimeName)
+		}
+	}
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode backend config: %w", err)
+	}
+	return writeFileAtomic(path, append(data, '\n'), 0o644)
+}
+
+// ClearAuthoritativeBackendResult removes only capability evidence for one pair.
+func ClearAuthoritativeBackendResult(path, runtimeName, backend string) error {
+	path = strings.TrimSpace(path)
+	runtimeName, backend = normalize(runtimeName), canonicalBackend(backend)
+	if path == "" {
+		return fmt.Errorf("backend config path is empty")
+	}
+	if !KnownBackend(runtimeName, backend) {
+		return fmt.Errorf("unknown runtime/backend %s/%s", runtimeName, backend)
+	}
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+	config, err := readFileConfig(path)
+	if err != nil {
+		return err
+	}
+	if values := config.Evidence[runtimeName]; values != nil {
+		delete(values, backend)
+		if len(values) == 0 {
+			delete(config.Evidence, runtimeName)
+		}
+	}
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode backend config: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create backend config directory: %w", err)
+	}
+	return writeFileAtomic(path, append(data, '\n'), 0o644)
 }
 
 // UpdateBackendResult updates one runtime backend result while preserving the rest of the file.
@@ -248,11 +427,12 @@ func (s Status) Visible(runtimeName string, backend string) bool {
 	if backends == nil {
 		return true
 	}
-	result, ok := backends[normalize(backend)]
+	_, ok := backends[normalize(backend)]
 	if !ok {
 		return true
 	}
-	return result.Working
+	_, ok = s.AuthoritativeResult(runtimeName, backend)
+	return ok
 }
 
 func (s Status) Revision() uint64 { return s.revision }
@@ -290,6 +470,263 @@ func (s Status) Result(runtimeName string, backend string) (BackendResult, bool)
 	return result, ok
 }
 
+// AuthoritativeResult returns only sealed application-managed evidence.
+func (s Status) AuthoritativeResult(runtimeName, backend string) (BackendResult, bool) {
+	runtimeName, backend = normalize(runtimeName), canonicalBackend(backend)
+	if runtimeName != "litert" {
+		return BackendResult{}, false
+	}
+	backends := s.evidence[runtimeName]
+	if backends == nil || len(s.evidenceKey) == 0 {
+		return BackendResult{}, false
+	}
+	result, ok := backends[backend]
+	if !ok || !result.Working || !completeAuthoritativeResult(result) ||
+		!hmac.Equal([]byte(result.Signature), []byte(signEvidence(s.evidenceKey, runtimeName, backend, result))) {
+		return BackendResult{}, false
+	}
+	return result, true
+}
+
+func validatedEvidence(status Status, now time.Time) map[string]map[string]BackendResult {
+	validated := map[string]map[string]BackendResult{}
+	for runtimeName, backends := range status.evidence {
+		if runtimeName != "litert" {
+			continue
+		}
+		for backend, result := range backends {
+			if !validEvidence(status.evidenceKey, runtimeName, backend, result, now) {
+				continue
+			}
+			if validated[runtimeName] == nil {
+				validated[runtimeName] = map[string]BackendResult{}
+			}
+			validated[runtimeName][backend] = result
+		}
+	}
+	return validated
+}
+
+func validEvidence(key []byte, runtimeName, backend string, result BackendResult, now time.Time) bool {
+	if len(key) == 0 || !result.Working || !completeAuthoritativeResult(result) ||
+		!hmac.Equal([]byte(result.Signature), []byte(signEvidence(key, runtimeName, backend, result))) {
+		return false
+	}
+	tested, err := time.Parse(time.RFC3339, result.Tested)
+	if err != nil || tested.After(now.Add(evidenceFutureSkew)) || now.Sub(tested) > AuthoritativeEvidenceTTL {
+		return false
+	}
+	return validateEvidenceFiles(result) == nil
+}
+
+func validateEvidenceFiles(result BackendResult) error {
+	for path, want := range map[string]string{
+		result.RuntimeExecutable: result.RuntimeSHA256,
+		result.Model:             result.ModelSHA256,
+	} {
+		got, err := digestRegularFile(path)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(got, strings.TrimSpace(want)) {
+			return fmt.Errorf("SHA-256 changed for %s", path)
+		}
+	}
+	return validateManagedRuntimeIdentity(result)
+}
+
+func completeAuthoritativeResult(result BackendResult) bool {
+	identity := result.ManagedRuntime
+	if result.Protocol != "litert-run-v1" || strings.TrimSpace(result.Model) == "" ||
+		strings.TrimSpace(result.ModelID) == "" || strings.TrimSpace(result.ModelSHA256) == "" ||
+		strings.TrimSpace(result.RuntimeExecutable) == "" || strings.TrimSpace(result.RuntimeSHA256) == "" ||
+		strings.TrimSpace(result.Tested) == "" || strings.TrimSpace(result.Output) == "" || identity == nil ||
+		strings.TrimSpace(identity.Candidate) == "" || strings.TrimSpace(identity.Generation) == "" ||
+		identity.RuntimeVersion != requiredLiteRTVersion || identity.APIVersion != requiredLiteRTVersion ||
+		identity.BuilderVersion != requiredLiteRTVersion || len(result.Modalities) == 0 {
+		return false
+	}
+	for _, file := range []FileIdentity{identity.GenerationReceipt, identity.PatchedEngine, identity.CompatibilityReceipt} {
+		if strings.TrimSpace(file.Path) == "" || strings.TrimSpace(file.SHA256) == "" {
+			return false
+		}
+	}
+	seen := map[string]bool{}
+	for _, modality := range result.Modalities {
+		if modality != "text" && modality != "image" && modality != "audio" || seen[modality] {
+			return false
+		}
+		seen[modality] = true
+	}
+	return seen["text"]
+}
+
+func validateManagedRuntimeIdentity(result BackendResult) error {
+	identity := result.ManagedRuntime
+	if identity == nil {
+		return errors.New("managed runtime identity is missing")
+	}
+	receiptPath, err := canonicalFilePath(identity.GenerationReceipt.Path)
+	if err != nil {
+		return err
+	}
+	generationDir := filepath.Dir(receiptPath)
+	candidateDir := filepath.Dir(generationDir)
+	generationsDir := filepath.Dir(candidateDir)
+	runtimeRoot := filepath.Dir(generationsDir)
+	if filepath.Base(receiptPath) != ".complete.json" || filepath.Base(candidateDir) != identity.Candidate ||
+		filepath.Base(generationsDir) != ".generations" ||
+		identity.Generation != filepath.ToSlash(filepath.Join(".generations", identity.Candidate, filepath.Base(generationDir))) {
+		return errors.New("managed runtime generation identity is inconsistent")
+	}
+	wantCompatibility := filepath.Join(generationDir, ".g0litellama-litert-v015-compat.json")
+	compatibilityPath, err := canonicalFilePath(identity.CompatibilityReceipt.Path)
+	if err != nil || compatibilityPath != wantCompatibility {
+		return errors.New("managed runtime compatibility receipt path is inconsistent")
+	}
+	enginePath, err := canonicalFilePath(identity.PatchedEngine.Path)
+	if err != nil {
+		return err
+	}
+	engineRelative, err := filepath.Rel(generationDir, enginePath)
+	if err != nil || strings.HasPrefix(engineRelative, ".."+string(filepath.Separator)) ||
+		!strings.HasSuffix(filepath.ToSlash(engineRelative), "/site-packages/litert_lm/engine.py") {
+		return errors.New("managed runtime patched engine path is inconsistent")
+	}
+	executablePath, err := canonicalFilePath(result.RuntimeExecutable)
+	if err != nil {
+		return err
+	}
+	executableRelative, err := filepath.Rel(generationDir, executablePath)
+	if err != nil || executableRelative == ".." || strings.HasPrefix(executableRelative, ".."+string(filepath.Separator)) {
+		return errors.New("managed runtime executable is outside the selected generation")
+	}
+	executableName := "litert-lm"
+	if runtime.GOOS == "windows" {
+		executableName = "litert-lm.exe"
+	}
+	selectedExecutable, err := canonicalFilePath(filepath.Join(generationDir, "bin", executableName))
+	if err != nil || selectedExecutable != executablePath {
+		return errors.New("managed runtime executable does not match the selected generation executable")
+	}
+	selectionData, err := os.ReadFile(filepath.Join(runtimeRoot, ".selected"))
+	if err != nil {
+		return err
+	}
+	var selection struct {
+		SchemaVersion int    `json:"schemaVersion"`
+		Candidate     string `json:"candidate"`
+		Generation    string `json:"generation"`
+	}
+	if json.Unmarshal(selectionData, &selection) != nil || selection.SchemaVersion != 1 ||
+		selection.Candidate != identity.Candidate || selection.Generation != identity.Generation {
+		return errors.New("managed runtime selection no longer matches evidence")
+	}
+	for _, file := range []FileIdentity{identity.GenerationReceipt, identity.PatchedEngine, identity.CompatibilityReceipt} {
+		if err := validateFileIdentity(file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func canonicalFilePath(path string) (string, error) {
+	abs, err := filepath.Abs(strings.TrimSpace(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+func validateFileIdentity(identity FileIdentity) error {
+	digest, err := digestRegularFile(identity.Path)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(digest, strings.TrimSpace(identity.SHA256)) {
+		return fmt.Errorf("SHA-256 changed for %s", identity.Path)
+	}
+	return nil
+}
+
+func digestRegularFile(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	file, err := os.Open(resolved)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
+	}
+	key := digestCacheKey{path: resolved, size: info.Size(), modified: info.ModTime().UnixNano(), generation: immutableGenerationIdentity(resolved)}
+	if digest, ok := regularFileDigestCache.get(key, info); ok {
+		return digest, nil
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", err
+	}
+	digest := hex.EncodeToString(hash.Sum(nil))
+	regularFileDigestCache.put(key, info, digest)
+	return digest, nil
+}
+
+func immutableGenerationIdentity(path string) string {
+	parts := strings.Split(filepath.Clean(path), string(filepath.Separator))
+	for index := 0; index+2 < len(parts); index++ {
+		if parts[index] == ".generations" {
+			return parts[index+1] + "/" + parts[index+2]
+		}
+	}
+	return ""
+}
+
+func (cache *fileDigestCache) get(key digestCacheKey, info os.FileInfo) (string, bool) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	entry, ok := cache.entries[key]
+	return entry.digest, ok && os.SameFile(entry.info, info)
+}
+
+func (cache *fileDigestCache) put(key digestCacheKey, info os.FileInfo, digest string) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if _, exists := cache.entries[key]; !exists {
+		cache.order = append(cache.order, key)
+	}
+	cache.entries[key] = digestCacheEntry{info: info, digest: digest}
+	for len(cache.order) > maxDigestCacheEntries {
+		delete(cache.entries, cache.order[0])
+		cache.order = cache.order[1:]
+	}
+}
+
+func (cache *fileDigestCache) reset() {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	cache.entries = map[digestCacheKey]digestCacheEntry{}
+	cache.order = nil
+}
+
+func (cache *fileDigestCache) len() int {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return len(cache.entries)
+}
+
 func (s Status) BackendKeys(runtimeName string) []string {
 	backends := s.runtimes[normalize(runtimeName)]
 	if backends == nil {
@@ -311,7 +748,13 @@ func (s Status) WorkingBackends() []BackendCombo {
 	var combos []BackendCombo
 	for runtimeName, backendResults := range s.runtimes {
 		for backend, result := range backendResults {
-			if !result.Working {
+			if runtimeName == "litert" {
+				var ok bool
+				result, ok = s.AuthoritativeResult(runtimeName, backend)
+				if !ok {
+					continue
+				}
+			} else if !result.Working {
 				continue
 			}
 			combos = append(combos, BackendCombo{
@@ -328,6 +771,59 @@ func (s Status) WorkingBackends() []BackendCombo {
 		return combos[left].Runtime < combos[right].Runtime
 	})
 	return combos
+}
+
+func signEvidence(key []byte, runtimeName, backend string, result BackendResult) string {
+	result.Signature = ""
+	payload, _ := json.Marshal(struct {
+		Runtime string        `json:"runtime"`
+		Backend string        `json:"backend"`
+		Result  BackendResult `json:"result"`
+	}{normalize(runtimeName), canonicalBackend(backend), result})
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write(payload)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func readEvidenceKey(path string) []byte {
+	key, _ := evidenceKey(path, false)
+	return key
+}
+
+func evidenceKey(path string, create bool) ([]byte, error) {
+	keyPath := path + ".evidence-key"
+	key, err := os.ReadFile(keyPath)
+	if err == nil {
+		if len(key) != 32 {
+			return nil, fmt.Errorf("backend evidence key has invalid length")
+		}
+		return key, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) || !create {
+		return nil, err
+	}
+	key = make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("generate backend evidence key: %w", err)
+	}
+	file, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create backend evidence key: %w", err)
+	}
+	if _, err := file.Write(key); err != nil {
+		_ = file.Close()
+		_ = os.Remove(keyPath)
+		return nil, fmt.Errorf("write backend evidence key: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = os.Remove(keyPath)
+		return nil, fmt.Errorf("sync backend evidence key: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return nil, fmt.Errorf("close backend evidence key: %w", err)
+	}
+	return key, nil
 }
 
 func normalize(value string) string {

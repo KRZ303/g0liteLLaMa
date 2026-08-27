@@ -17,9 +17,7 @@
     PanelRightOpen,
     Play,
     RefreshCw,
-    Rocket,
     Search,
-    Server,
     X,
   } from 'lucide-svelte';
   import {
@@ -34,8 +32,8 @@
   import Chat from './features/chat/Chat.svelte';
   import CommandCenter from './features/command-center/CommandCenter.svelte';
   import Launch from './features/launch/Launch.svelte';
+  import type { LaunchPreset } from './features/launch/launch';
   import Benchmarks from './features/benchmarks/Benchmarks.svelte';
-  import Runners from './features/runners/Runners.svelte';
   import Resources from './features/resources/Resources.svelte';
   import System from './features/system/System.svelte';
   import {
@@ -64,14 +62,12 @@
   import { onMount, tick } from 'svelte';
 
   type DestinationName =
-    | 'Command Center'
+    | 'Dashboard'
     | 'Chat'
-    | 'Runners'
     | 'Benchmarks'
-    | 'Launch Runner'
     | 'Resources'
     | 'System';
-  type DestinationGroup = 'Operate' | 'Launch' | 'Manage';
+  type DestinationGroup = 'Operate' | 'Manage';
   type IconComponent = typeof Gauge;
   type ServiceState =
     | 'loading'
@@ -82,6 +78,7 @@
     | 'unauthorized'
     | 'fatal';
   type ThemeChoice = 'system' | 'dark' | 'light';
+  type AccentChoice = 'bone' | 'iris' | 'peony';
   type PaletteGroup = 'Navigate' | 'Actions' | 'Entities';
 
   interface Destination {
@@ -124,13 +121,24 @@
     dpr: number;
   }
 
+  // Per-workspace hue. `--card-hue` cascades, so tagging the workspace gives
+  // every floating widget inside it a matching wash, hover border, and accent
+  // until a widget declares its own `data-hue`.
+  const workspaceHues: Record<DestinationName, string> = {
+    Dashboard: 'cyan',
+    Chat: 'pink',
+    Benchmarks: 'violet',
+    Resources: 'emerald',
+    System: 'amber',
+  };
+
   const destinations: Destination[] = [
     {
-      name: 'Command Center',
+      name: 'Dashboard',
       group: 'Operate',
       path: '/',
       icon: Gauge,
-      description: 'Operator overview and topology',
+      description: 'Hardware, runtimes, models, and active routes',
     },
     {
       name: 'Chat',
@@ -140,25 +148,11 @@
       description: 'Runner-targeted conversations',
     },
     {
-      name: 'Runners',
-      group: 'Operate',
-      path: '/runners',
-      icon: Server,
-      description: 'Runtime processes and routes',
-    },
-    {
       name: 'Benchmarks',
       group: 'Operate',
       path: '/benchmarks',
       icon: ChartNoAxesCombined,
       description: 'Retrieval and latency evidence',
-    },
-    {
-      name: 'Launch Runner',
-      group: 'Launch',
-      path: '/launch',
-      icon: Rocket,
-      description: 'Guided runner launch',
     },
     {
       name: 'Resources',
@@ -175,7 +169,7 @@
       description: 'Service readiness and maintenance',
     },
   ];
-  const destinationGroups: DestinationGroup[] = ['Operate', 'Launch', 'Manage'];
+  const destinationGroups: DestinationGroup[] = ['Operate', 'Manage'];
   const paletteGroupOrder: PaletteGroup[] = ['Navigate', 'Actions', 'Entities'];
   const development = import.meta.env.DEV;
   const serviceOrigin = (
@@ -185,24 +179,27 @@
   const nativeBootstrap = isNativeBootstrap();
   const inspectorSizeKey = 'g0litellama.shell.inspector-size.v1';
   const logSizeKey = 'g0litellama.shell.log-size.v1';
-  const inspectorOpenKey = 'g0litellama.shell.inspector-open.v1';
-  const logOpenKey = 'g0litellama.shell.log-open.v1';
+  const inspectorOpenKey = 'g0litellama.shell.inspector-open.v2';
+  const logOpenKey = 'g0litellama.shell.log-open.v2';
   const themeKey = 'g0litellama.shell.theme.v1';
+  const accentKey = 'g0litellama.shell.accent.v1';
+  const accentChoices: AccentChoice[] = ['bone', 'iris', 'peony'];
   const defaultInspectorWidth = 320;
   const defaultLogHeight = 216;
   const minInspectorWidth = 280;
   const minLogHeight = 160;
 
-  let activeDestination: DestinationName = 'Command Center';
+  let activeDestination: DestinationName = 'Dashboard';
   let selectedContext = 'Workspace overview';
-  let inspectorOpen = true;
-  let logsOpen = true;
+  let inspectorOpen = false;
+  let logsOpen = false;
   let inspectorWidth = defaultInspectorWidth;
   let logHeight = defaultLogHeight;
   let narrow = false;
   let serviceState: ServiceState = 'loading';
   let serviceDetail = 'Checking the local desktop service.';
   let themeChoice: ThemeChoice = 'system';
+  let accentChoice: AccentChoice = 'bone';
   let systemDark = true;
   let activityItems: ActivityItem[] = [];
   let durableActivities: DurableActivity[] = [];
@@ -226,6 +223,7 @@
   let selectedRunnerID = '';
   let logEntries: LogEntry[] = [];
   let pendingLogEntries: LogEntry[] = [];
+  let logFiltersOpen = false;
   let logSource = 'all';
   let logStream = 'all';
   let logLevel = 'all';
@@ -243,6 +241,11 @@
   let logSubscription: ReturnType<typeof subscribeLogsAndStatus> | undefined;
   let chatWorkspace: Chat | undefined;
   let launchWorkspace: Launch | undefined;
+  let launchDialog: HTMLDialogElement | undefined;
+  let launchModalOpen = false;
+  let launchPreset: LaunchPreset = {};
+  let launchTrigger: HTMLElement | null = null;
+  let resourceRuntimeFocus = '';
   let chatMounted = false;
 
   // Refreshes coalesce here: a chatty core can push faster than a snapshot
@@ -285,6 +288,7 @@
     inspectorOpen;
     logsOpen;
     themeChoice;
+    accentChoice;
     filteredPaletteItems = filterPaletteItems(paletteQuery);
   }
   $: if (activePaletteIndex >= filteredPaletteItems.length) activePaletteIndex = 0;
@@ -305,9 +309,11 @@
     systemDark = colorPreference.matches;
     themeChoice = readTheme();
     applyTheme();
+    accentChoice = readAccent();
+    applyAccent();
 
-    inspectorOpen = readBoolean(inspectorOpenKey, true);
-    logsOpen = readBoolean(logOpenKey, true);
+    inspectorOpen = readBoolean(inspectorOpenKey, false);
+    logsOpen = readBoolean(logOpenKey, false);
     updateViewport();
     inspectorWidth = readSize(
       inspectorSizeKey,
@@ -418,7 +424,7 @@
     document.documentElement.style.colorScheme = theme;
     document.querySelector('meta[name="theme-color"]')?.setAttribute(
       'content',
-      theme === 'dark' ? '#070a12' : '#f4f7fb',
+      theme === 'dark' ? '#09090b' : '#f3f5fd',
     );
   }
 
@@ -434,9 +440,46 @@
     changeTheme();
   }
 
+  function readAccent(): AccentChoice {
+    const value = localStorage.getItem(accentKey);
+    return accentChoices.includes(value as AccentChoice) ? (value as AccentChoice) : 'bone';
+  }
+
+  // The accent is orthogonal to light/dark: `data-accent` selects the brand
+  // hue, `data-theme` selects the ground, and app.css resolves both together.
+  function applyAccent(): void {
+    document.documentElement.dataset.accent = accentChoice;
+  }
+
+  function changeAccent(): void {
+    localStorage.setItem(accentKey, accentChoice);
+    applyAccent();
+    addActivity(`Accent set to ${accentChoice}.`, 'neutral');
+  }
+
+  function cycleAccent(): void {
+    accentChoice = accentChoices[(accentChoices.indexOf(accentChoice) + 1) % accentChoices.length];
+    changeAccent();
+  }
+
   function setDestinationFromPath(): void {
+    if (window.location.pathname === '/launch') {
+      activeDestination = 'Dashboard';
+      selectedContext = 'Launch runner';
+      void openLaunchModal({}, false);
+      return;
+    }
+    if (launchDialog?.open) launchDialog.close();
+    launchModalOpen = false;
+    launchPreset = {};
+    if (window.location.pathname === '/runners') {
+      history.replaceState({}, '', '/');
+      activeDestination = 'Dashboard';
+      selectedContext = 'Workspace overview';
+      return;
+    }
     const destination = destinations.find((item) => item.path === window.location.pathname);
-    activeDestination = destination?.name ?? 'Command Center';
+    activeDestination = destination?.name ?? 'Dashboard';
     selectedContext = 'Workspace overview';
   }
 
@@ -446,6 +489,33 @@
     activeDestination = destination;
     selectedContext = context;
     addActivity(`Opened ${destination}.`, 'neutral');
+  }
+
+  async function openLaunchModal(preset: LaunchPreset = {}, updatePath = true): Promise<void> {
+    launchTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    launchPreset = { ...preset };
+    launchModalOpen = true;
+    activeDestination = 'Dashboard';
+    selectedContext = 'Launch runner';
+    if (updatePath && window.location.pathname !== '/launch') history.pushState({}, '', '/launch');
+    await tick();
+    if (launchDialog !== undefined && !launchDialog.open) launchDialog.showModal();
+  }
+
+  async function closeLaunchModal(): Promise<void> {
+    if (launchDialog?.open) launchDialog.close();
+    launchModalOpen = false;
+    launchPreset = {};
+    if (window.location.pathname === '/launch') history.replaceState({}, '', '/');
+    selectedContext = 'Workspace overview';
+    await tick();
+    launchTrigger?.focus();
+    launchTrigger = null;
+  }
+
+  function installRuntime(runtime: string): void {
+    resourceRuntimeFocus = runtime;
+    navigate('Resources', `Install ${runtime}`);
   }
 
   function toggleInspector(): void {
@@ -717,6 +787,14 @@
   }
 
   function navigatePath(path: '/' | '/runners' | '/launch' | '/resources' | '/system'): void {
+    if (path === '/launch') {
+      void openLaunchModal();
+      return;
+    }
+    if (path === '/runners') {
+      navigate('Dashboard');
+      return;
+    }
     const destination = destinations.find((item) => item.path === path);
     if (destination !== undefined) navigate(destination.name);
   }
@@ -728,7 +806,8 @@
 
   function openLaunchedRunner(id: string): void {
     selectRunner(id);
-    navigate('Runners', id);
+    void closeLaunchModal();
+    navigate('Dashboard', id);
   }
 
   async function initializeNativeDesktop(): Promise<void> {
@@ -926,12 +1005,20 @@
         run: cycleTheme,
       },
       {
+        id: 'action-accent',
+        group: 'Actions',
+        label: 'Cycle accent',
+        detail: `Current accent: ${accentChoice}`,
+        keywords: 'accent palette colour color bone iris peony appearance',
+        run: cycleAccent,
+      },
+      {
         id: 'action-launch-runner',
         group: 'Actions',
         label: 'Launch runner',
-        detail: 'Open the launch workspace for an unconfigured role',
+        detail: 'Open the Dashboard launch modal',
         keywords: 'runner create runtime role route',
-        run: () => navigate('Launch Runner'),
+        run: () => void openLaunchModal(),
       },
     ];
     const selectedRunner = workspaceSnapshot?.runners.find((runner) => runner.id === selectedRunnerID);
@@ -971,7 +1058,7 @@
         keywords: `runner ${runner.role} ${runner.state} ${runner.backend} ${runner.modelId ?? ''}`,
         run: () => {
           selectRunner(runner.id);
-          navigate('Runners', runner.id);
+          navigate('Dashboard', runner.id);
         },
       })),
       ...(workspaceSnapshot?.tasks ?? []).map((task) => ({
@@ -980,7 +1067,7 @@
         label: task.id,
         detail: `${task.kind || 'task'} · ${task.status}`,
         keywords: `task ${task.kind} ${task.status} ${task.statePath ?? ''}`,
-        run: () => navigate('Command Center', task.id),
+        run: () => navigate('Dashboard', task.id),
       })),
     ];
     return [...navigation, ...actions, ...entities];
@@ -1070,7 +1157,7 @@
       <span class="brand-mark" aria-hidden="true">G0</span>
       <span class="brand-copy">
         <strong>g0liteLLaMa</strong>
-        <small>Command Center</small>
+        <small>Local AI runtime</small>
       </span>
     </div>
 
@@ -1088,10 +1175,12 @@
               title={narrow ? destination.name : undefined}
               onclick={() => navigate(destination.name)}
             >
-              <svelte:component this={destination.icon} size={19} strokeWidth={1.8} aria-hidden="true" />
+              <!-- `size` is the floor; app.css sizes the glyph from
+                   `--nav-icon` so it scales with the display step. -->
+              <svelte:component this={destination.icon} size={20} strokeWidth={1.8} aria-hidden="true" />
               <span>{destination.name}</span>
               {#if activeDestination === destination.name}
-                <ChevronRight class="rail-chevron" size={16} aria-hidden="true" />
+                <ChevronRight class="rail-chevron" size={17} aria-hidden="true" />
               {/if}
             </button>
           {/each}
@@ -1099,25 +1188,39 @@
       {/each}
     </nav>
 
-    <div class="rail-footer">
-      <span class:online={serviceState === 'online'} class="status-dot" aria-hidden="true"></span>
-      <span>{serviceState === 'online' ? 'Local service' : 'Service attention'}</span>
-    </div>
   </aside>
 
   <header class="topbar">
     <div class="topbar-context min-w-0">
-      <span>{activeDestinationRecord.group}</span>
-      <strong>{activeDestination}</strong>
+      <h1>{activeDestination}</h1>
+      <p>{activeDestinationRecord.description}</p>
     </div>
 
-    <button class="command-trigger" type="button" onclick={() => void openPalette()}>
+    <div class={`topbar-service service-${serviceState}`} role="status" title={serviceDetail}>
+      <span class="service-state-mark" aria-hidden="true"></span>
+      <strong>{serviceState === 'online' ? 'Service connected' : serviceState}</strong>
+    </div>
+
+    <button
+      class="command-trigger"
+      type="button"
+      aria-label="Search workspaces and actions"
+      onclick={() => void openPalette()}
+    >
       <Search size={18} aria-hidden="true" />
       <span>Search workspaces and actions</span>
       <kbd>Ctrl K</kbd>
     </button>
 
     <div class="topbar-actions">
+      <label class="theme-control">
+        <span class="sr-only">Accent</span>
+        <select bind:value={accentChoice} onchange={changeAccent} aria-label="Accent">
+          <option value="bone">Bone</option>
+          <option value="iris">Iris</option>
+          <option value="peony">Peony</option>
+        </select>
+      </label>
       <label class="theme-control">
         <span class="sr-only">Theme</span>
         <select bind:value={themeChoice} onchange={changeTheme} aria-label="Theme">
@@ -1155,55 +1258,48 @@
     </div>
   </header>
 
-  <main id="main-content" class="workspace min-w-0" tabindex="-1">
-    <section class={`service-banner service-${serviceState}`} role="status" aria-live="polite" aria-atomic="true">
-      <span class="service-state-mark" aria-hidden="true"></span>
-      <div>
-        <strong>{serviceState === 'online' ? 'Service connected' : serviceState}</strong>
-        <p>{serviceDetail}</p>
-      </div>
-      {#if nativeDesktop && serviceState === 'fatal'}
-        <div class="native-recovery-actions">
-          <button type="button" onclick={() => void retryNativeService()}>
-            <RefreshCw size={17} aria-hidden="true" />
-            Retry
-          </button>
-          <button type="button" onclick={() => void copyNativeDiagnostics()}>Copy diagnostics</button>
-          <button type="button" onclick={() => void quitNativeApplication()}>Quit</button>
-          {#if nativeDiagnosticsCopied}
-            <p class="native-copy-status" role="status">{nativeDiagnosticsCopied}</p>
-          {/if}
+  <main id="main-content" class="workspace min-w-0" tabindex="-1" data-hue={workspaceHues[activeDestination]}>
+    {#if serviceState !== 'online'}
+      <section class={`service-banner service-${serviceState}`} role="status" aria-live="polite" aria-atomic="true">
+        <span class="service-state-mark" aria-hidden="true"></span>
+        <div>
+          <strong>{serviceState}</strong>
+          <p>{serviceDetail}</p>
         </div>
-      {:else if serviceState !== 'loading' && serviceState !== 'reconnecting'}
-        <button type="button" onclick={serviceAction}>
-          <RefreshCw size={17} aria-hidden="true" />
-          {serviceActionLabel()}
-        </button>
-      {/if}
-      {#if !nativeBootstrap && development && serviceState === 'unauthorized' && serviceOrigin !== ''}
-        <form class="development-session" onsubmit={(event) => void exchangeDevelopmentCapability(event)}>
-          <label for="development-capability">One-time development capability</label>
-          <input
-            id="development-capability"
-            bind:value={developmentCapability}
-            type="password"
-            autocomplete="off"
-            spellcheck="false"
-            required
-          />
-          <button type="submit" disabled={exchangingCapability}>Exchange capability</button>
-        </form>
-      {/if}
-    </section>
-
-    <header class="workspace-header">
-      <div>
-        <p class="eyebrow">{activeDestinationRecord.group} workspace</p>
-        <h1>{activeDestination}</h1>
-        <p>{activeDestinationRecord.description}</p>
-      </div>
-      <span class="phase-badge">Command Center</span>
-    </header>
+        {#if nativeDesktop && serviceState === 'fatal'}
+          <div class="native-recovery-actions">
+            <button type="button" onclick={() => void retryNativeService()}>
+              <RefreshCw size={17} aria-hidden="true" />
+              Retry
+            </button>
+            <button type="button" onclick={() => void copyNativeDiagnostics()}>Copy diagnostics</button>
+            <button type="button" onclick={() => void quitNativeApplication()}>Quit</button>
+            {#if nativeDiagnosticsCopied}
+              <p class="native-copy-status" role="status">{nativeDiagnosticsCopied}</p>
+            {/if}
+          </div>
+        {:else if serviceState !== 'loading' && serviceState !== 'reconnecting'}
+          <button type="button" onclick={serviceAction}>
+            <RefreshCw size={17} aria-hidden="true" />
+            {serviceActionLabel()}
+          </button>
+        {/if}
+        {#if !nativeBootstrap && development && serviceState === 'unauthorized' && serviceOrigin !== ''}
+          <form class="development-session" onsubmit={(event) => void exchangeDevelopmentCapability(event)}>
+            <label for="development-capability">One-time development capability</label>
+            <input
+              id="development-capability"
+              bind:value={developmentCapability}
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+            <button type="submit" disabled={exchangingCapability}>Exchange capability</button>
+          </form>
+        {/if}
+      </section>
+    {/if}
 
     <!--
       Chat mounts lazily on first navigation and then stays mounted, hidden
@@ -1231,27 +1327,24 @@
       </div>
     {/if}
 
-    {#if activeDestination === 'Command Center'}
+    {#if activeDestination === 'Dashboard'}
       <CommandCenter
+        api={apiClient}
         snapshot={workspaceSnapshot}
-        recentEvents={durableActivities.slice(-6).reverse()}
-        onNavigate={navigatePath}
-        onCancelTask={(id) => void cancelTask(id)}
-      />
-    {:else if activeDestination === 'Chat'}
-      <!-- Rendered above so it survives navigation; nothing to render here. -->
-    {:else if activeDestination === 'Runners'}
-      <Runners
-        snapshot={workspaceSnapshot}
-        selectedID={selectedRunnerID}
+        selectedRunnerID={selectedRunnerID}
         logs={logEntries}
         busyByRunner={runnerInFlight}
         actionErrors={runnerActionErrors}
         taskBusy={taskInFlight}
-        onSelect={selectRunner}
-        onAction={(action, id, body) => void runRunnerAction(action, id, body)}
+        onSelectRunner={selectRunner}
+        onRunnerAction={(action, id, body) => void runRunnerAction(action, id, body)}
         onCancelTask={(id) => void cancelTask(id)}
+        onLaunch={(preset) => void openLaunchModal(preset)}
+        onInstall={installRuntime}
+        onActivity={addActivity}
       />
+    {:else if activeDestination === 'Chat'}
+      <!-- Rendered above so it survives navigation; nothing to render here. -->
     {:else if activeDestination === 'Benchmarks'}
       <Benchmarks
         api={apiClient}
@@ -1262,22 +1355,11 @@
         onActivity={addActivity}
         onAnnounce={announce}
       />
-    {:else if activeDestination === 'Launch Runner'}
-      <Launch
-        bind:this={launchWorkspace}
-        api={apiClient}
-        snapshot={workspaceSnapshot}
-        taskBusy={taskInFlight}
-        onCancelTask={(id) => void cancelTask(id)}
-        onRefresh={refreshWorkspace}
-        onRunnerReady={openLaunchedRunner}
-        onActivity={addActivity}
-        onAnnounce={announce}
-      />
     {:else if activeDestination === 'Resources'}
       <Resources
         api={apiClient}
         snapshot={workspaceSnapshot}
+        focusRuntime={resourceRuntimeFocus}
         taskBusy={taskInFlight}
         onBrowse={nativeDesktop ? browseNativeDirectory : undefined}
         onCancelTask={(id) => void cancelTask(id)}
@@ -1315,11 +1397,33 @@
       </section>
     {/if}
 
-    <footer class="workspace-footer">
-      <span><kbd>Ctrl K</kbd> command palette</span>
-      <span>Route state stays local</span>
-    </footer>
   </main>
+
+  <dialog
+    bind:this={launchDialog}
+    class="launch-modal"
+    aria-labelledby="launch-modal-title"
+    oncancel={(event) => { event.preventDefault(); void closeLaunchModal(); }}
+  >
+    {#if launchModalOpen}
+      <header class="launch-modal-header">
+        <div><p>Local runner</p><h2 id="launch-modal-title">Launch {launchPreset.runtime === 'litert' ? 'LiteRT-LM' : launchPreset.runtime === 'llamacpp' ? 'llama.cpp' : 'runner'}</h2></div>
+        <button type="button" aria-label="Close launch modal" onclick={() => void closeLaunchModal()}><X size={18} /></button>
+      </header>
+      <Launch
+        bind:this={launchWorkspace}
+        api={apiClient}
+        preset={launchPreset}
+        snapshot={workspaceSnapshot}
+        taskBusy={taskInFlight}
+        onCancelTask={(id) => void cancelTask(id)}
+        onRefresh={refreshWorkspace}
+        onRunnerReady={openLaunchedRunner}
+        onActivity={addActivity}
+        onAnnounce={announce}
+      />
+    {/if}
+  </dialog>
 
   <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{statusAnnouncement}</div>
 
@@ -1356,6 +1460,7 @@
           <div><dt>Workspace</dt><dd>{activeDestination}</dd></div>
           <div><dt>Context</dt><dd>{selectedContext}</dd></div>
           <div><dt>Theme</dt><dd>{themeChoice} / {resolvedTheme}</dd></div>
+          <div><dt>Accent</dt><dd>{accentChoice}</dd></div>
         </dl>
       </section>
       <section>
@@ -1418,8 +1523,7 @@
     </header>
     <div class="activity-log-grid">
       <section class="local-feedback" aria-label="Local feedback" aria-live="polite" aria-relevant="additions">
-        <header><h3>Local feedback</h3><small>Current session only</small></header>
-        <p class="connection-evidence"><span>SSE: {eventStreamState}</span><span>WebSocket: {logStreamState}</span></p>
+        <header><h3>Local feedback</h3></header>
         {#if activityItems.length === 0}
           <div class="empty-state"><p>No local feedback yet.</p></div>
         {:else}
@@ -1437,14 +1541,14 @@
           {/each}
         </div>
       </section>
-      <section class="activity-list" aria-label="Replayable activity">
-        <header><h3>Durable Activity</h3><small>Replayable server events · SSE {eventStreamState}</small></header>
+      <section class="activity-list" aria-label="Replayable activity" data-event-stream-state={eventStreamState}>
+        <header><h3>Durable Activity</h3></header>
         {#if durableActivities.length === 0}
           <div class="empty-state"><Activity size={20} aria-hidden="true" /><p>No replayed server activity yet.</p></div>
         {:else}
           <ol class="durable-event-list">
             {#each durableActivities as item (item.revision)}
-              <li><button class:active={selectedActivityRevision === item.revision} type="button" onclick={() => (selectedActivityRevision = item.revision)}><time>{new Date(item.time).toLocaleTimeString()}</time><strong>{item.type}</strong><small>revision {item.revision}</small></button></li>
+              <li><button class:active={selectedActivityRevision === item.revision} type="button" onclick={() => (selectedActivityRevision = item.revision)}><time>{new Date(item.time).toLocaleTimeString()}</time><strong>{item.type}</strong><small>r{item.revision}</small></button></li>
             {/each}
           </ol>
           {#if selectedDurableActivity}
@@ -1452,9 +1556,23 @@
           {/if}
         {/if}
       </section>
-      <section class="raw-log-panel" aria-label="Volatile raw logs">
-        <header><h3>Raw logs</h3><small>Volatile · 500-line bound · WebSocket {logStreamState}</small></header>
-        <div class="log-filters">
+      <section class="raw-log-panel" aria-label="Volatile raw logs" data-websocket-state={logStreamState}>
+        <header class="raw-log-header">
+          <h3>Raw logs</h3>
+          <button
+            class="log-filter-toggle"
+            type="button"
+            aria-label={logFiltersOpen ? 'Hide raw log filters' : 'Show raw log filters'}
+            aria-controls="raw-log-filters"
+            aria-expanded={logFiltersOpen}
+            title={logFiltersOpen ? 'Hide raw log filters' : 'Show raw log filters'}
+            onclick={() => (logFiltersOpen = !logFiltersOpen)}
+          >
+            <Search size={14} aria-hidden="true" />
+            <span class:open={logFiltersOpen}><ChevronRight size={11} aria-hidden="true" /></span>
+          </button>
+        </header>
+        <div class="log-filters" id="raw-log-filters" hidden={!logFiltersOpen}>
           <label>Source<select bind:value={logSource}><option value="all">All</option>{#each logSources as source}<option value={source}>{source}</option>{/each}</select></label>
           <label>Stream<select bind:value={logStream}><option value="all">All</option>{#each logStreams as stream}<option value={stream}>{stream}</option>{/each}</select></label>
           <label>Level<select bind:value={logLevel}><option value="all">All</option>{#each LOG_SEVERITIES as level}<option value={level}>{level === 'unlabeled' ? 'Unlabeled' : level}</option>{/each}</select></label>

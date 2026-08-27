@@ -33,9 +33,9 @@ func TestBuildSidecarArgs(t *testing.T) {
 	want := []string{
 		"-headless",
 		"-addr", "127.0.0.1:0",
+		"-launch-runtime=false",
 		"-app-root", "/tmp/root",
 		"-upstream", "http://127.0.0.1:9381",
-		"-launch-runtime=false",
 		"-runtime-exe", "/bin/litert",
 		"-runtime-host", "127.0.0.1",
 		"-runtime-port", "9381",
@@ -53,6 +53,12 @@ func TestBuildSidecarArgs(t *testing.T) {
 	// core rather than another TUI (the spec 090 grill gate + F3 fix).
 	if args[0] != "-headless" {
 		t.Fatalf("sidecar args do not start with -headless: %v", args)
+	}
+
+	enabled := buildSidecarArgs(sidecarFlags{addr: "127.0.0.1:0", launchRuntime: true, importModel: true})
+	wantEnabled := []string{"-headless", "-addr", "127.0.0.1:0", "-launch-runtime=true"}
+	if !reflect.DeepEqual(enabled, wantEnabled) {
+		t.Fatalf("enabled buildSidecarArgs = %v, want %v", enabled, wantEnabled)
 	}
 }
 

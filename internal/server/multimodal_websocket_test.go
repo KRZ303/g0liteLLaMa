@@ -277,7 +277,7 @@ func TestWebSocketAPICancelCancelsActiveRequest(t *testing.T) {
 	client := dialTestWebSocket(t, httpServer.URL, "/g0litellama/v1/ws")
 	defer client.Close()
 
-	requestBody := `{"prompt":"Describe","attachments":[]}`
+	requestBody := `{"prompt":"Describe the audio","attachments":[{"name":"sample.wav","mimeType":"audio/wav","dataBase64":"YXVkaW8="}]}`
 	client.WriteJSON(t, map[string]any{
 		"type":       "api.request",
 		"id":         "request-1",

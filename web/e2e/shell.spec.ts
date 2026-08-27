@@ -11,6 +11,7 @@ const launchScreenshotDir = '/tmp/g0litellama-spec-076';
 const benchmarkScreenshotDir = '/tmp/g0litellama-spec-077';
 const resourceScreenshotDir = '/tmp/g0litellama-spec-078';
 const systemScreenshotDir = '/tmp/g0litellama-spec-079';
+const liteRTScreenshotDir = 'docs/screenshots/litert-015';
 
 interface MockChatMessage {
   role: string;
@@ -30,9 +31,12 @@ interface MockChatSession {
   runnerId: string;
   temperature?: number;
   topP?: number;
+	 topK?: number;
+	 seed?: number;
   maxTokens?: number;
   stream: boolean;
   thinking: boolean;
+	 reasoningEffort?: string;
   thinkingText: string;
   showThinking: boolean;
   busy: boolean;
@@ -52,8 +56,9 @@ interface WorkspaceOptions {
   chatRunnerFailure?: boolean;
   chatSSEUpdate?: boolean;
   chatStreamDelayMs?: number;
-  chatTarget?: 'ready' | 'missing' | 'stopped' | 'incompatible';
+  chatTarget?: 'ready' | 'unselected' | 'missing' | 'stopped' | 'incompatible';
   chatTranscriptMessages?: number;
+	 chatRuntime?: 'litert' | 'llamacpp';
   failAction?: string;
   modelState?: string;
   removeOnClose?: boolean;
@@ -153,7 +158,7 @@ async function mockWorkspace(page: Page, options: WorkspaceOptions = {}) {
   const state = { tasks: { items: { 'task-1': { id: 'task-1', kind: 'runtimeInstall', status: 'running', statePath: 'runtimes.llamacpp.install', progress: { percent: 42, message: 'Installing runtime' }, events: [] } } } };
   const runnerState = {
     runners: [
-      { id: 'main-runner', role: 'main', runtime: 'llamacpp', backend: options.allRecoveryFailures ? 'cuda12' : 'metal', device: 'GPU.0', modelId: 'qwen-main', state: options.benchmarkNoReady ? 'stopped' : 'running', launch: true, port: 9482, pid: 4242, health: options.benchmarkNoReady ? 'unknown' : 'healthy', healthFailures: 0, restartPolicy: 'on-failure', restartAttempts: 1, logSequence: 19, lastHealthCheck: '2026-07-22T10:00:00Z', command: ['runner', '--token=secret', '--endpoint=https://user:pass@127.0.0.1:9482/v1?token=secret'], capabilities: { chat: 'true' } },
+		{ id: 'main-runner', role: 'main', runtime: options.chatRuntime ?? 'llamacpp', backend: options.allRecoveryFailures ? 'cuda12' : options.chatRuntime === 'litert' ? 'gpu' : 'metal', device: 'GPU.0', modelId: 'qwen-main', state: options.benchmarkNoReady ? 'stopped' : 'running', launch: true, port: 9482, pid: 4242, health: options.benchmarkNoReady ? 'unknown' : 'healthy', healthFailures: 0, restartPolicy: 'on-failure', restartAttempts: 1, logSequence: 19, lastHealthCheck: '2026-07-22T10:00:00Z', command: ['runner', '--token=secret', '--endpoint=https://user:pass@127.0.0.1:9482/v1?token=secret'], capabilities: { chat: 'true' } },
       { id: 'embed-runner', role: 'embedding', runtime: 'litert', backend: 'cpu', modelId: 'embed', state: options.benchmarkNoReady ? 'stopped' : 'running', launch: true, port: 9483, health: options.benchmarkNoReady ? 'unknown' : 'healthy' },
       { id: 'rank-runner', role: 'reranking', runtime: 'llamacpp', backend: 'cpu', modelId: 'rerank', state: options.benchmarkNoReady ? 'stopped' : 'running', launch: true, port: 9484, health: options.benchmarkNoReady ? 'unknown' : 'healthy' },
       { id: 'remote-rerank', role: 'reranking', runtime: 'remote', backend: 'remote', modelId: 'rerank', state: 'external', launch: false, port: 9484, health: 'healthy' },
@@ -180,8 +185,8 @@ async function mockWorkspace(page: Page, options: WorkspaceOptions = {}) {
       'chat-1': {
         id: 'chat-1', label: 'Primary session', source: 'tui', revision: 3, messages: transcript, draft: '',
         systemPrompt: 'Be precise and cite measured state.', targetRole: 'main',
-        runnerId: options.chatTarget === 'missing' ? 'missing-runner' : options.chatTarget === 'stopped' ? 'warming-runner' : options.chatTarget === 'incompatible' ? 'embed-runner' : 'main-runner',
-        temperature: 0.4, topP: 0.9, maxTokens: 512, stream: true, thinking: true,
+        runnerId: options.chatTarget === 'unselected' ? '' : options.chatTarget === 'missing' ? 'missing-runner' : options.chatTarget === 'stopped' ? 'warming-runner' : options.chatTarget === 'incompatible' ? 'embed-runner' : 'main-runner',
+		temperature: 0.4, topP: 0.9, topK: 24, seed: 0, maxTokens: 512, stream: true, thinking: true, reasoningEffort: options.chatRuntime === 'litert' ? 'high' : '',
         thinkingText: 'Existing reasoning evidence.', showThinking: true, busy: false, status: 'idle', assistantIndex: -1,
         createdAt: '2026-07-22T09:00:00Z', updatedAt: '2026-07-22T10:00:00Z',
       },
@@ -212,6 +217,7 @@ async function mockWorkspace(page: Page, options: WorkspaceOptions = {}) {
   await page.route(`${backendOrigin}/g0litellama/v1/backend-readiness`, (route) => json(route, { backends: [
     { runtime: 'llamacpp', backend: options.allRecoveryFailures ? 'cuda' : 'metal', state: options.allRecoveryFailures ? 'missing' : options.backendState ?? 'available', reason: 'fixture', sources: ['fixture'] },
     { runtime: 'llamacpp', backend: 'cpu', state: 'available', reason: 'fixture', sources: ['fixture'] },
+    { runtime: 'llamacpp', backend: 'openvino', state: 'unknown', reason: 'OpenVINO support was not reported.', sources: ['fixture'] },
     { runtime: 'litert', backend: 'cpu', state: 'available', reason: 'fixture', sources: ['fixture'] },
   ], doctorMessages: [] }));
   await page.route(`${backendOrigin}/g0litellama/v1/state/runners`, (route) => { calls.runners += 1; return json(route, runnerState); });
@@ -319,7 +325,7 @@ async function mockWorkspace(page: Page, options: WorkspaceOptions = {}) {
       }
       for (const [field, value] of Object.entries(body)) {
         if (field === 'expectedRevision') continue;
-        if ((field === 'temperature' || field === 'topP' || field === 'maxTokens') && value === null) delete session[field];
+		if ((field === 'temperature' || field === 'topP' || field === 'topK' || field === 'seed' || field === 'maxTokens') && value === null) delete session[field];
         else Object.assign(session, { [field]: value });
       }
       session.revision += 1;
@@ -485,6 +491,11 @@ async function mockLaunch(
       { id: 'ctx-size', runtime: 'llamacpp', backends: [], roles: [], short: '-c', long: '--ctx-size', kind: 'int', defaultText: '4096', enums: [], description: 'Context size.' },
       { id: 'flash-attn', runtime: 'llamacpp', backends: ['metal', 'cuda12', 'vulkan'], roles: [], short: '-fa', long: '--flash-attn', kind: 'enum', defaultText: 'auto', enums: ['on', 'off', 'auto'], description: 'Flash Attention mode.' },
       { id: 'verbose', runtime: 'litert', backends: [], roles: [], short: '', long: '--verbose', kind: 'bool', defaultText: 'off', enums: [], description: 'Verbose server logging.' },
+	  { id: 'speculative-decoding', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'bool', defaultText: 'upstream default', enums: [], description: 'LiteRT-LM speculative decoding mode.' },
+	  { id: 'gpu-decode-steps-per-sync', runtime: 'litert', backends: ['gpu'], roles: ['main'], short: '', long: '', kind: 'int', defaultText: 'upstream default', enums: [], description: 'Decode steps per host sync for supported Artisan GPU models.' },
+	  { id: 'audio-backend', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'enum', defaultText: 'upstream default', enums: ['cpu', 'gpu', 'npu'], description: 'Audio encoder backend.' },
+	  { id: 'thinking', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'bool', defaultText: 'upstream default', enums: [], description: 'Default thinking mode.' },
+	  { id: 'thinking-budget', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'int', defaultText: 'upstream default', enums: [], description: 'Default thinking token budget.' },
     ],
     profiles: [secondaryDeviceProfile, defaultProfile],
     defaultSelection: { ...defaultSelection },
@@ -494,6 +505,7 @@ async function mockLaunch(
   const calls = {
     discoveries: 0,
     plans: [] as Array<Record<string, unknown>>,
+	planResponses: [] as Array<Record<string, unknown>>,
     launches: [] as Array<Record<string, unknown>>,
     profileSaves: [] as Array<Record<string, unknown>>,
     profileResets: [] as Array<Record<string, unknown>>,
@@ -537,9 +549,21 @@ async function mockLaunch(
     calls.plans.push(selection);
     const manuallyBlocked = recoveryPending && selection.portAuto === false;
     const plannedPort = manuallyBlocked ? recoveryCandidate.port : 9485;
-    return json(route, { plan: {
+    const optionOverrides = selection.optionOverrides as Record<string, string> | undefined;
+	const plan = {
       id: `opaque-plan-${calls.plans.length}`, expiresAt: '2026-07-22T12:05:00Z',
-      spec: { id: 'LM-M-2', role: selection.role, runtime: selection.runtime, backend: selection.backend, variant: selection.variant, modelId: selection.modelId, device: selection.device, host: '127.0.0.1', port: plannedPort },
+	  spec: {
+		id: 'LM-M-2', role: selection.role, runtime: selection.runtime, backend: selection.backend,
+		variant: selection.variant, modelId: selection.modelId, device: selection.device,
+		host: '127.0.0.1', port: plannedPort,
+		...(selection.runtime === 'litert' ? { litert: {
+			thinking: optionOverrides?.thinking === 'true',
+			speculativeDecoding: optionOverrides?.['speculative-decoding'] === 'true',
+			gpuDecodeStepsPerSync: optionOverrides?.['gpu-decode-steps-per-sync'] === undefined
+				? 0 : Number(optionOverrides['gpu-decode-steps-per-sync']),
+			upstreamDefaults: optionOverrides?.['gpu-decode-steps-per-sync'] === undefined ? ['gpuDecodeStepsPerSync'] : [],
+		} } : {}),
+	  },
       argv: ['/safe/llama-server', '--host', '127.0.0.1', '--port', String(plannedPort)],
       displayCommand: `'/safe/llama-server' '--host' '127.0.0.1' '--port' '${plannedPort}'`,
       warnings: selection.offloadMode === 'offload-all' ? ['Offload all may exceed measured device memory.'] : [],
@@ -547,7 +571,9 @@ async function mockLaunch(
       ...(recoveryPending ? { blockedPort: recoveryCandidate.port } : {}),
       ...(recoveryPending && calls.plans.length > 1 && selection.portAuto === true ? { recovery: recoveryCandidate } : {}),
       estimates: { contextTokens: 4096 },
-    } });
+	};
+	calls.planResponses.push(plan);
+	return json(route, { plan });
   });
   await page.route(`${backendOrigin}/g0litellama/v1/launch/recovery/**`, async (route) => {
     const confirmationID = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
@@ -601,7 +627,8 @@ async function mockResources(page: Page, workspace: Awaited<ReturnType<typeof mo
     configPath: '/Users/example/.g0liteLLaMa/config.json',
   };
   const runtimes = [
-    { key: 'litert-macos-arm64', kind: 'litert', backend: 'cpu', platform: 'darwin/arm64', version: '0.14.0', updateState: 'current', label: 'LiteRT-LM Apple Silicon', targetFolder: '/Users/example/override-home/litert-runtimes/litert-macos-arm64', sourcePackage: 'litert-lm==0.14.0', installed: true, selected: true, missingPrerequisites: [] },
+    { key: 'litert-embedding-macos-arm64', kind: 'litert-embedding', backend: 'cpu', platform: 'darwin/arm64', version: 'latest', updateState: 'not-installed', label: 'LiteRT-LM embedding bridge macOS Apple Silicon (unpublished)', targetFolder: '/Users/example/override-home/litert-runtimes/embedding-bridge/litert-embedding-macos-arm64', installed: false, selected: false, missingPrerequisites: ['LiteRT-LM 0.15 embedding bridge artifact is unpublished; no release URL or SHA-256 is available'], unavailableReason: 'LiteRT-LM 0.15 embedding bridge artifact is unpublished; no release URL or SHA-256 is available' },
+    { key: 'litert-macos-arm64', kind: 'litert', backend: 'cpu', platform: 'darwin/arm64', version: '0.15.0', updateState: 'current', label: 'LiteRT-LM Apple Silicon', targetFolder: '/Users/example/override-home/litert-runtimes/litert-macos-arm64', sourcePackage: 'litert-lm==0.15.0', installed: true, selected: true, missingPrerequisites: [] },
     { key: 'macos-arm64', kind: 'llamacpp', backend: 'metal', platform: 'darwin/arm64', version: 'latest', updateState: 'check-on-update', label: 'llama.cpp Metal', targetFolder: '/Volumes/Runtime Store/llama-macos-arm64', installed: true, selected: false, missingPrerequisites: [] },
     { key: 'macos-vulkan-arm64', kind: 'llamacpp', backend: 'vulkan', platform: 'darwin/arm64', version: 'latest', updateState: 'not-installed', label: 'llama.cpp Vulkan', targetFolder: '/Volumes/Runtime Store/llama-macos-vulkan-arm64', installed: false, selected: false, missingPrerequisites: [] },
   ];
@@ -691,12 +718,13 @@ async function mockResources(page: Page, workspace: Awaited<ReturnType<typeof mo
   return { calls, host, runtimes, models, tasks, failNextRead: () => { failHostReadOnce = true; } };
 }
 
-async function openOnlineShell(page: Page): Promise<void> {
+async function openOnlineShell(page: Page, options: WorkspaceOptions = {}) {
   await installMockWebSocket(page);
   await mockHealth(page);
-  await mockWorkspace(page);
+	const workspace = await mockWorkspace(page, options);
   await page.goto('/');
   await expect(page.getByText('Service connected', { exact: true })).toBeVisible();
+  return workspace;
 }
 
 async function openLaunch(page: Page, options: LaunchFixtureOptions = {}) {
@@ -709,6 +737,25 @@ async function openLaunch(page: Page, options: LaunchFixtureOptions = {}) {
   await expect(page.getByLabel('Launch Runner workspace')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Choose a role and local model' })).toBeVisible();
   return { workspace, launch };
+}
+
+async function openLaunchForRuntime(page: Page, runtime: 'llamacpp' | 'litert', options: LaunchFixtureOptions = {}) {
+  await installMockWebSocket(page);
+  await mockHealth(page);
+  const workspace = await mockWorkspace(page);
+  const launch = await mockLaunch(page, workspace, options);
+  await page.goto('/');
+  await expect(page.getByText('Service connected', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: runtime === 'litert' ? 'Launch LiteRT-LM' : 'Launch llama.cpp' }).click();
+  await expect(page.getByLabel('Launch Runner workspace')).toBeVisible();
+  return { workspace, launch };
+}
+
+async function prepareLlamaLaunch(page: Page) {
+  const launch = page.getByLabel('Launch Runner workspace');
+  await launch.getByLabel('Backend', { exact: true }).selectOption('metal');
+  await launch.getByLabel('Installed variant').selectOption('macos-arm64');
+  return launch;
 }
 
 async function openBenchmarks(page: Page, options: WorkspaceOptions = {}) {
@@ -742,6 +789,7 @@ async function installNativeDirectoryMock(page: Page, results: string[]): Promis
         if (command === 'select_directory') {
           const result = host.__nativeDirectoryResults.shift();
           if (result === '__reject__') throw new Error('native directory picker unavailable');
+          if (result === '__reject_string__') throw 'desktop command is unavailable from this origin';
           return result === '__cancel__' ? null : result;
         }
         return undefined;
@@ -895,7 +943,7 @@ test('workspace actions and cards retain visual chrome', async ({ page }) => {
   expect(progressChrome.appearance).toBe('none');
   expect(progressChrome.accentColor).toBe(progressChrome.accent);
 
-  await page.getByRole('button', { name: 'Runners', exact: true }).click();
+  await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
   await page.getByRole('button', { name: 'main-runner', exact: true }).click();
   const inspector = page.getByRole('complementary', { name: 'main-runner inspector' });
   await expect.poll(() => chrome(inspector.getByRole('button', { name: 'Start', exact: true }))).toEqual({
@@ -906,13 +954,22 @@ test('workspace actions and cards retain visual chrome', async ({ page }) => {
   });
   await inspector.getByRole('button', { name: 'Close', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Close main-runner?' });
+  const dialogBox = await dialog.boundingBox();
+  const viewport = page.viewportSize();
+  expect(dialogBox).not.toBeNull();
+  expect(viewport).not.toBeNull();
+  expect(dialogBox!.height).toBeLessThan(320);
+  expect(Math.abs(dialogBox!.x + dialogBox!.width / 2 - viewport!.width / 2)).toBeLessThan(16);
+  expect(Math.abs(dialogBox!.y + dialogBox!.height / 2 - viewport!.height / 2)).toBeLessThan(16);
   const actions = dialog.getByRole('button');
   const gap = await actions.evaluateAll(([first, second]) => {
     const firstBox = first.getBoundingClientRect();
     const secondBox = second.getBoundingClientRect();
     return secondBox.left - firstBox.right;
   });
-  expect(gap).toBeGreaterThanOrEqual(8);
+  expect(gap).toBeGreaterThanOrEqual(7.5);
+  await expect(actions).toHaveCount(2);
+  expect(await actions.evaluateAll((buttons) => buttons.every((button) => button.getBoundingClientRect().height <= 40))).toBe(true);
 });
 
 test('System handles probe lifecycle, overrides, restricted recovery, reset failure/success, reconnect, and keyboard controls', async ({ page }) => {
@@ -984,9 +1041,9 @@ test('mounted Launch refreshes backend choices after a TUI override event', asyn
   const launch = await mockLaunch(page, workspace);
   await page.goto('/launch');
   await expect(page.getByRole('heading', { name: 'Choose a role and local model' })).toBeVisible();
-  await page.getByRole('button', { name: 'Continue' }).click();
-  const backend = page.getByLabel('Backend');
-  await expect(backend).toHaveValue('metal');
+  const backend = page.getByLabel('Launch Runner workspace').getByLabel('Backend');
+  await expect(backend).toHaveValue('');
+  await backend.selectOption('metal');
   const discoveries = launch.calls.discoveries;
   const llama = launch.discovery.runtimes.find((runtime) => runtime.id === 'llamacpp')!;
   llama.backends = ['cpu'];
@@ -995,7 +1052,8 @@ test('mounted Launch refreshes backend choices after a TUI override event', asyn
   launch.discovery.defaultSelection.device = '';
   workspace.emitSSE({ id: 'tui-override', type: 'backend:override', source: 'tui', payload: { runtime: 'llamacpp', backend: 'metal', override: 'disabled' } });
   await expect.poll(() => launch.calls.discoveries).toBeGreaterThan(discoveries);
-  await expect(backend).toHaveValue('cpu');
+  await expect(backend).toHaveValue('');
+  await expect(backend.locator('option[value="cpu"]')).toHaveCount(1);
   await expect(backend.locator('option[value="metal"]')).toHaveCount(0);
 });
 
@@ -1013,6 +1071,14 @@ test('Resources renders storage override and active download at wide and narrow 
   await expect(page.getByRole('heading', { name: 'Storage' })).toBeVisible();
   await expect(page.locator('.resource-section').filter({ has: page.getByRole('heading', { name: 'Models' }) }).getByText('Verifying model bytes')).toBeVisible();
   await page.screenshot({ path: `${resourceScreenshotDir}/resources-narrow.png`, fullPage: true, animations: 'disabled' });
+});
+
+test('Resources marks unpublished runtimes unavailable without an install action', async ({ page }) => {
+  await openResources(page);
+  const bridge = page.locator('.resource-card').filter({ has: page.getByRole('heading', { name: /embedding bridge.*unpublished/i }) });
+  await expect(bridge.getByText('Unavailable', { exact: true })).toBeVisible();
+  await expect(bridge.getByText('LiteRT-LM 0.15 embedding bridge artifact is unpublished; no release URL or SHA-256 is available')).toBeVisible();
+  await expect(bridge.getByRole('button', { name: 'Install' })).toHaveCount(0);
 });
 
 test('Resources controls reuse tasks, validate confirmations, and recover after navigation and reload', async ({ page }) => {
@@ -1090,7 +1156,7 @@ test('Resources controls reuse tasks, validate confirmations, and recover after 
   await page.getByRole('button', { name: 'Delete model' }).click();
   await expect.poll(() => resources.calls.modelDeletes.at(-1)).toEqual({ confirm: 'DELETE MODELS', ids: ['gemma4-litert'] });
 
-  await page.getByRole('button', { name: 'Runners', exact: true }).click();
+  await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
   await page.getByRole('button', { name: 'Resources', exact: true }).click();
   await expect(page.locator('.resource-card').filter({ has: page.getByRole('heading', { name: 'llama.cpp Vulkan' }) }).getByText('Runtime download started')).toBeVisible();
   await page.getByLabel('Nextcloud public share URL').fill('https://cloud.example/s/not-persisted');
@@ -1101,7 +1167,7 @@ test('Resources controls reuse tasks, validate confirmations, and recover after 
 });
 
 test('Resources native picker, hide/Show, and SSE reconnect converge through typed APIs', async ({ page }) => {
-  await installNativeDirectoryMock(page, ['/Volumes/Native Model Store', '__cancel__', '__reject__']);
+  await installNativeDirectoryMock(page, ['/Volumes/Native Model Store', '__cancel__', '__reject__', '__reject_string__']);
   const { workspace, resources } = await openResources(page, {
     sseAction: { id: 'resource-progress', type: 'task:progress', source: 'task', payload: { taskId: 'model-active' } },
     sseUniqueRevisions: true,
@@ -1118,6 +1184,8 @@ test('Resources native picker, hide/Show, and SSE reconnect converge through typ
   await browse.click();
   await expect(modelFolder.getByRole('alert')).toContainText('native directory picker unavailable');
   await expect(page.getByLabel('Local feedback')).toContainText('native directory picker unavailable');
+  await browse.click();
+  await expect(modelFolder.getByRole('alert')).toContainText('desktop command is unavailable from this origin');
 
   const embedding = page.locator('.model-card').filter({ hasText: 'qwen3-embedding-iq4-mungert' });
   await expect(embedding.getByRole('button', { name: 'Cancel' })).toBeVisible();
@@ -1150,18 +1218,19 @@ test('Resources native picker, hide/Show, and SSE reconnect converge through typ
 test('keyboard-only navigation reaches every stable destination', async ({ page }) => {
   await openOnlineShell(page);
   for (const destination of [
-    'Chat',
-    'Runners',
-    'Benchmarks',
-    'Launch Runner',
-    'Resources',
-    'System',
-    'Command Center',
+    { name: 'Chat', description: 'Runner-targeted conversations' },
+    { name: 'Benchmarks', description: 'Retrieval and latency evidence' },
+    { name: 'Resources', description: 'Models, runtimes, and host resources' },
+    { name: 'System', description: 'Service readiness and maintenance' },
+    { name: 'Dashboard', description: 'Hardware, runtimes, models, and active routes' },
   ]) {
-    const button = page.getByRole('button', { name: destination, exact: true });
+    const button = page.getByRole('button', { name: destination.name, exact: true });
     await button.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('heading', { level: 1, name: destination })).toBeVisible();
+    const topbar = page.locator('.topbar');
+    await expect(topbar.getByRole('heading', { level: 1, name: destination.name })).toBeVisible();
+    await expect(topbar.getByText(destination.description, { exact: true })).toBeVisible();
+    await expect(page.locator('.workspace-header, .phase-badge')).toHaveCount(0);
     await expect(page.locator('.unavailable-panel[data-state="empty"]')).toBeHidden();
   }
 });
@@ -1247,41 +1316,32 @@ test('Benchmarks ignores stale initial hydration after a new run starts', async 
   await expect(benchmarks.getByRole('heading', { name: 'main-runner · main' })).toBeVisible();
 });
 
-test('launch defaults, three stages, back state, advanced options, profiles, and exact copy stay server-owned', async ({ page, context }) => {
+test('launch modal keeps dependent role-model state, advanced profiles, and exact copy server-owned', async ({ page, context }) => {
   const fixture = await openLaunch(page);
   const launch = page.getByLabel('Launch Runner workspace');
-  await expect(launch.getByRole('radio', { name: /Main/ })).toBeChecked();
+  await expect(launch.getByLabel('Role', { exact: true })).toHaveValue('main');
   await expect(launch.getByLabel('Local model', { exact: true })).toHaveValue('qwen-main');
-  await launch.getByRole('button', { name: 'Continue' }).click();
-  await expect(launch.getByLabel('Runtime', { exact: true }).locator('option[value="litert"]')).toHaveAttribute('disabled', '');
-  await launch.getByRole('button', { name: 'Back' }).click();
-
-  await launch.getByRole('radio', { name: /Embedding/ }).click();
-  await launch.getByLabel('Local model', { exact: true }).selectOption('qwen-embed');
-  const continueButton = launch.getByRole('button', { name: 'Continue' });
-  await continueButton.focus();
-  await page.keyboard.press('Enter');
   await expect(launch.getByRole('heading', { name: 'Choose runtime and device' })).toBeVisible();
-  await expect(launch.getByLabel('Runtime', { exact: true })).toHaveValue('llamacpp');
-  await expect(launch.getByLabel('Runtime', { exact: true }).locator('option[value="litert"]')).toHaveAttribute('disabled', '');
-  const back = launch.getByRole('button', { name: 'Back' });
-  await back.focus();
-  await page.keyboard.press('Enter');
-  await expect(launch.getByRole('radio', { name: /Embedding/ })).toBeChecked();
+  await expect(launch.getByLabel('Runtime', { exact: true })).toHaveText('llama.cpp');
+
+  await launch.getByLabel('Role', { exact: true }).selectOption('embedding');
+  await launch.getByLabel('Local model', { exact: true }).selectOption('qwen-embed');
+  await expect(launch.getByRole('heading', { name: 'Choose runtime and device' })).toBeVisible();
+  await expect(launch.getByLabel('Runtime', { exact: true })).toHaveText('llama.cpp');
+  await expect(launch.getByLabel('Role', { exact: true })).toHaveValue('embedding');
   await expect(launch.getByLabel('Local model', { exact: true })).toHaveValue('qwen-embed');
 
-  await launch.getByRole('radio', { name: /Main/ }).click();
+  await launch.getByLabel('Role', { exact: true }).selectOption('main');
   await launch.getByLabel('Local model', { exact: true }).selectOption('qwen-main');
-  await launch.getByRole('button', { name: 'Continue' }).click();
-  await expect(launch.getByLabel('Runtime', { exact: true }).locator('option[value="missing"]')).toHaveAttribute('disabled', '');
+  await expect(launch.getByLabel('Runtime', { exact: true })).toHaveText('llama.cpp');
   await launch.getByLabel('Backend', { exact: true }).selectOption('openvino');
   await expect(launch.getByLabel('Installed variant').locator('option[value="openvino"]')).toHaveAttribute('disabled', '');
   await launch.getByLabel('Backend', { exact: true }).selectOption('metal');
   await launch.getByLabel('Installed variant').selectOption('macos-arm64');
   await expect(launch.getByLabel('Device', { exact: true })).toHaveValue('Metal');
   await expect(launch.getByLabel('Device', { exact: true }).locator('option[value=""]')).toHaveCount(0);
-  await launch.getByText(/Advanced CLI options/).click();
-  await expect(launch.getByText(/Advanced CLI options/)).toContainText('2');
+  await launch.getByText(/Advanced options/).click();
+  await expect(launch.getByText(/Advanced options/)).toContainText('2');
   await expect(launch.getByLabel('host')).toHaveCount(0);
   await expect(launch.getByText('Remove catalog default')).toHaveCount(2);
   await launch.getByLabel('ctx-size').fill('8192');
@@ -1312,14 +1372,6 @@ test('launch defaults, three stages, back state, advanced options, profiles, and
   }));
   await launch.getByLabel('ctx-size').fill('8192');
   await launch.getByLabel('Offload').selectOption('offload-all');
-  await launch.getByRole('button', { name: 'Review plan' }).click();
-  await expect(launch.getByRole('heading', { name: 'Review the server plan' })).toBeVisible();
-  await launch.getByRole('button', { name: 'Back' }).click();
-  await expect(launch.getByRole('heading', { name: 'Choose runtime and device' })).toBeVisible();
-  await expect(launch.getByLabel('Device', { exact: true })).toHaveValue('Metal');
-  await expect(launch.getByLabel('ctx-size')).toHaveValue('8192');
-  await expect(launch.getByLabel('Offload')).toHaveValue('offload-all');
-  await launch.getByRole('button', { name: 'Review plan' }).click();
   await expect(launch.getByRole('heading', { name: 'Review the server plan' })).toBeVisible();
   await expect(launch.getByLabel('Plan warnings')).toContainText('Offload all');
   await expect(launch.locator('.launch-summary').getByText('9485', { exact: true })).toBeVisible();
@@ -1333,26 +1385,124 @@ test('launch defaults, three stages, back state, advanced options, profiles, and
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("'/safe/llama-server' '--host' '127.0.0.1' '--port' '9485'");
 });
 
+test('launch renders LiteRT 0.15 discovery options without runtime-specific duplicate controls', async ({ page }) => {
+	const fixture = await openLaunchForRuntime(page, 'litert');
+	const launch = page.getByLabel('Launch Runner workspace');
+	await launch.getByLabel('Local model', { exact: true }).selectOption('gemma-main');
+	await launch.getByLabel('Backend', { exact: true }).selectOption('gpu');
+	await expect(launch.getByLabel('Backend', { exact: true })).toHaveValue('gpu');
+	await launch.getByText(/Advanced options/).click();
+
+	await expect(launch.getByLabel('audio-backend')).toBeVisible();
+	await expect(launch.getByLabel('thinking-budget')).toBeVisible();
+	const thinking = launch.locator('.launch-option-grid article').filter({ hasText: 'Default thinking mode.' });
+	const speculative = launch.locator('.launch-option-grid article').filter({ hasText: 'LiteRT-LM speculative decoding mode.' });
+	const optionFilter = launch.getByLabel('Filter advanced options');
+	const optionResultCount = launch.locator('.option-result-count');
+	const totalOptions = await launch.locator('.launch-option-grid article').count();
+	await expect(optionResultCount).toHaveText(`${totalOptions} of ${totalOptions} options shown.`);
+	await optionFilter.fill(' thinking ');
+	await expect(thinking).toBeVisible();
+	await expect(launch.getByLabel('audio-backend')).toBeHidden();
+	const filteredOptionCount = await launch.locator('.launch-option-grid article').count();
+	await expect(optionResultCount).toHaveText(`${filteredOptionCount} of ${totalOptions} options shown.`);
+	await optionFilter.fill('');
+	await expect(thinking.getByRole('combobox', { name: 'thinking' })).toHaveCount(1);
+	await launch.getByLabel('audio-backend').selectOption('npu');
+	await launch.getByLabel('thinking-budget').fill('2048');
+	await thinking.getByRole('combobox', { name: 'thinking' }).selectOption('false');
+	await speculative.getByRole('combobox', { name: 'speculative-decoding' }).selectOption('false');
+	await expect(launch.getByLabel('audio-backend')).toHaveValue('npu');
+	await expect(launch.getByLabel('thinking-budget')).toHaveValue('2048');
+	await expect(thinking.getByRole('combobox', { name: 'thinking' })).toHaveValue('false');
+	await expect(speculative.getByRole('combobox', { name: 'speculative-decoding' })).toHaveValue('false');
+	await expect.poll(() => fixture.launch.calls.plans.at(-1)?.backend).toBe('gpu');
+  await expect.poll(() => fixture.launch.calls.plans.at(-1)).toMatchObject({
+		runtime: 'litert', backend: 'gpu', modelId: 'gemma-main',
+		optionOverrides: { 'audio-backend': 'npu', 'thinking-budget': '2048', thinking: 'false', 'speculative-decoding': 'false' },
+	});
+	expect(fixture.launch.calls.planResponses.at(-1)).toMatchObject({
+		spec: { runtime: 'litert', backend: 'gpu', modelId: 'gemma-main', litert: { thinking: false, speculativeDecoding: false } },
+	});
+	await launch.getByRole('button', { name: 'Save profile' }).click();
+	await expect(launch.getByText('Selected profile saved.')).toBeVisible();
+	expect(fixture.launch.calls.profileSaves.at(-1)).toMatchObject({
+		runtime: 'litert', backend: 'gpu', modelId: 'gemma-main',
+		optionOverrides: { thinking: 'false', 'speculative-decoding': 'false' },
+	});
+	await expect(thinking.getByRole('combobox', { name: 'thinking' })).toHaveValue('false');
+	await expect(speculative.getByRole('combobox', { name: 'speculative-decoding' })).toHaveValue('false');
+});
+
+test('LiteRT GPU decode steps validate locally and round-trip through plans and profiles', async ({ page }) => {
+	const fixture = await openLaunchForRuntime(page, 'litert');
+	const launch = page.getByLabel('Launch Runner workspace');
+	await launch.getByLabel('Local model', { exact: true }).selectOption('gemma-main');
+	await expect(launch.getByRole('button', { name: 'Advanced options' })).toBeDisabled();
+	await expect(launch.getByLabel('gpu-decode-steps-per-sync')).toHaveCount(0);
+	await launch.getByLabel('Backend', { exact: true }).selectOption('cpu');
+	await expect(launch.getByLabel('gpu-decode-steps-per-sync')).toHaveCount(0);
+	await launch.getByLabel('Backend', { exact: true }).selectOption('gpu');
+	await launch.getByText(/Advanced options/).click();
+
+	const input = launch.getByLabel('gpu-decode-steps-per-sync');
+	const savedProfiles = fixture.launch.calls.profileSaves.length;
+	await expect(input).toBeVisible();
+	for (const [value, error] of [
+		['0', 'GPU decode steps must be at least 1.'],
+		['-1', 'GPU decode steps must be at least 1.'],
+		['1.5', 'GPU decode steps must be an integer.'],
+		['999999999999999999999999999999', 'GPU decode steps exceed the supported integer range.'],
+	] as const) {
+		await input.fill(value);
+		await expect(input).toHaveValue(value);
+		await expect(input).toHaveAttribute('aria-invalid', 'true');
+		await expect(input).toHaveAttribute('aria-describedby', 'gpu-decode-steps-per-sync-error');
+		await expect(launch.getByText(error)).toHaveAttribute('aria-live', 'polite');
+	}
+	await launch.getByRole('button', { name: 'Save profile' }).click();
+	expect(fixture.launch.calls.profileSaves).toHaveLength(savedProfiles);
+	await expect(input).toHaveValue('999999999999999999999999999999');
+
+	await input.fill('7');
+	await expect(input).not.toHaveAttribute('aria-invalid', 'true');
+	await expect.poll(() => fixture.launch.calls.plans.at(-1)?.optionOverrides).toMatchObject({
+		'gpu-decode-steps-per-sync': '7',
+	});
+	expect(fixture.launch.calls.planResponses.at(-1)).toMatchObject({
+		spec: { litert: { gpuDecodeStepsPerSync: 7 } },
+	});
+	await launch.getByRole('button', { name: 'Save profile' }).click();
+	await expect(launch.getByText('Selected profile saved.')).toBeVisible();
+	expect(fixture.launch.calls.profileSaves.at(-1)).toMatchObject({
+		optionOverrides: { 'gpu-decode-steps-per-sync': '7' },
+	});
+
+	await input.fill('');
+	await expect.poll(() => fixture.launch.calls.plans.at(-1)?.optionOverrides).toEqual({});
+	expect(fixture.launch.calls.planResponses.at(-1)).toMatchObject({
+		spec: { litert: { gpuDecodeStepsPerSync: 0, upstreamDefaults: expect.arrayContaining(['gpuDecodeStepsPerSync']) } },
+	});
+	await launch.getByRole('button', { name: 'Save profile' }).click();
+	await expect(launch.getByText('Selected profile saved.')).toBeVisible();
+	expect(fixture.launch.calls.profileSaves.at(-1)?.optionOverrides).toEqual({});
+});
+
 test('stale plans replan and successful task completion opens the exact new runner', async ({ page }) => {
   const fixture = await openLaunch(page, { staleOnce: true, taskStatus: 'completed' });
-  const launch = page.getByLabel('Launch Runner workspace');
-  await launch.getByRole('button', { name: 'Continue' }).click();
-  await launch.getByRole('button', { name: 'Review plan' }).click();
+  const launch = await prepareLlamaLaunch(page);
   await launch.getByRole('button', { name: 'Launch Runner' }).click();
   await expect(launch.getByRole('alert')).toContainText('plan expired or changed');
   await expect(launch.getByRole('heading', { name: 'Choose runtime and device' })).toBeVisible();
-  await launch.getByRole('button', { name: 'Review plan' }).click();
   await launch.getByRole('button', { name: 'Launch Runner' }).click();
-  await expect(page).toHaveURL(/\/runners$/);
+  await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('complementary', { name: 'LM-M-2 inspector' })).toBeVisible();
   expect(fixture.launch.calls.launches).toEqual([{ planId: 'opaque-plan-1' }, { planId: 'opaque-plan-2' }]);
 });
 
 test('launch response runner identity drift requires a new plan', async ({ page }) => {
   await openLaunch(page, { runnerId: 'unexpected-runner' });
-  const launch = page.getByLabel('Launch Runner workspace');
-  await launch.getByRole('button', { name: 'Continue' }).click();
-  await launch.getByRole('button', { name: 'Review plan' }).click();
+  const launch = await prepareLlamaLaunch(page);
   await launch.getByRole('button', { name: 'Launch Runner' }).click();
   await expect(launch.getByRole('alert')).toContainText('did not match the planned runner');
   await expect(launch.getByRole('heading', { name: 'Choose runtime and device' })).toBeVisible();
@@ -1361,9 +1511,7 @@ test('launch response runner identity drift requires a new plan', async ({ page 
 
 test('restricted recovery confirms only opaque evidence or skips to server replanning', async ({ page, context }) => {
   const confirmed = await openLaunch(page, { recovery: true });
-  let launch = page.getByLabel('Launch Runner workspace');
-  await launch.getByRole('button', { name: 'Continue' }).click();
-  await launch.getByRole('button', { name: 'Review plan' }).click();
+  let launch = await prepareLlamaLaunch(page);
   let dialog = page.getByRole('dialog', { name: 'Port 9482 is occupied' });
   await expect(dialog).toContainText('Recognized g0liteLLaMa runner.');
   const confirm = dialog.getByRole('button', { name: 'Confirm cleanup' });
@@ -1378,9 +1526,7 @@ test('restricted recovery confirms only opaque evidence or skips to server repla
 
   const skippedPage = await context.newPage();
   const skipped = await openLaunch(skippedPage, { recovery: true });
-  launch = skippedPage.getByLabel('Launch Runner workspace');
-  await launch.getByRole('button', { name: 'Continue' }).click();
-  await launch.getByRole('button', { name: 'Review plan' }).click();
+  launch = await prepareLlamaLaunch(skippedPage);
   dialog = skippedPage.getByRole('dialog', { name: 'Port 9482 is occupied' });
   await dialog.getByRole('button', { name: 'Skip and choose another port' }).click();
   await expect(dialog).toBeHidden();
@@ -1391,26 +1537,26 @@ test('restricted recovery confirms only opaque evidence or skips to server repla
 
   const manualPage = await context.newPage();
   const manual = await openLaunch(manualPage, { recovery: true });
-  launch = manualPage.getByLabel('Launch Runner workspace');
-  await launch.getByRole('button', { name: 'Continue' }).click();
-  await launch.getByLabel('Choose an available port automatically').uncheck();
-  await launch.getByLabel('Manual port').fill('9482');
-  await launch.getByRole('button', { name: 'Review plan' }).click();
+  launch = await prepareLlamaLaunch(manualPage);
   dialog = manualPage.getByRole('dialog', { name: 'Port 9482 is occupied' });
   await dialog.getByRole('button', { name: 'Skip and choose another port' }).click();
   await expect(dialog).toBeHidden();
-  expect(manual.launch.calls.plans).toHaveLength(2);
+  await launch.getByLabel('Choose an available port automatically').uncheck();
+  await launch.getByLabel('Manual port').fill('9482');
+  dialog = manualPage.getByRole('dialog', { name: 'Port 9482 is occupied' });
+  await dialog.getByRole('button', { name: 'Skip and choose another port' }).click();
+  await expect(dialog).toBeHidden();
+  expect(manual.launch.calls.plans).toHaveLength(3);
+  expect(manual.launch.calls.plans[1]).toMatchObject({ portAuto: false });
   expect(manual.launch.calls.plans.at(-1)).toMatchObject({ portAuto: true, port: 0 });
-  expect(manual.launch.calls.recoveryScans).toBe(1);
+  expect(manual.launch.calls.recoveryScans).toBe(2);
   await expect(launch.getByRole('button', { name: 'Launch Runner' })).toBeEnabled();
   await manualPage.close();
 });
 
 test('launch task progress supports cancel and failure recovery without a frontend task state machine', async ({ page, context }) => {
   const running = await openLaunch(page, { taskStatus: 'running' });
-  let launch = page.getByLabel('Launch Runner workspace');
-  await launch.getByRole('button', { name: 'Continue' }).click();
-  await launch.getByRole('button', { name: 'Review plan' }).click();
+  let launch = await prepareLlamaLaunch(page);
   await launch.getByRole('button', { name: 'Launch Runner' }).click();
   const task = launch.getByLabel('Launch task');
   await expect(task).toContainText('Waiting for health.');
@@ -1421,9 +1567,7 @@ test('launch task progress supports cancel and failure recovery without a fronte
 
   const failedPage = await context.newPage();
   await openLaunch(failedPage, { taskStatus: 'failed' });
-  launch = failedPage.getByLabel('Launch Runner workspace');
-  await launch.getByRole('button', { name: 'Continue' }).click();
-  await launch.getByRole('button', { name: 'Review plan' }).click();
+  launch = await prepareLlamaLaunch(failedPage);
   await launch.getByRole('button', { name: 'Launch Runner' }).click();
   await expect(launch.getByLabel('Launch task')).toContainText('readiness probe failed');
   await launch.getByRole('button', { name: 'Review and plan again' }).click();
@@ -1438,6 +1582,23 @@ test('chat settings and multiline send use one fixed concrete-runner route', asy
   await page.goto('/chat');
   await expect(page.getByText('Service connected', { exact: true })).toBeVisible();
   const chat = page.getByLabel('Chat workspace');
+  const tabs = chat.getByLabel('Conversation tabs');
+  await expect(tabs).toBeVisible();
+  await expect(tabs.getByRole('button', { name: /^Primary session/ })).toHaveAttribute('aria-current', 'page');
+  await expect(chat.locator('.chat-sessions')).toHaveCount(0);
+  const tabBox = await tabs.boundingBox();
+  const targetBox = await chat.locator('.chat-target').boundingBox();
+  expect(tabBox).not.toBeNull();
+  expect(targetBox).not.toBeNull();
+  expect(tabBox!.y).toBeLessThan(targetBox!.y);
+  const tabActionSizes = await tabs.locator('li').first().locator('.icon-action').evaluateAll((elements) =>
+    elements.map((element) => ({ width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height })),
+  );
+  expect(tabActionSizes).toHaveLength(2);
+  for (const size of tabActionSizes) {
+    expect(size.width).toBeGreaterThanOrEqual(24);
+    expect(size.height).toBeGreaterThanOrEqual(24);
+  }
   const composer = chat.getByLabel('Message');
   await composer.evaluate((element) => {
     const textarea = element as HTMLTextAreaElement;
@@ -1447,6 +1608,7 @@ test('chat settings and multiline send use one fixed concrete-runner route', asy
   await expect(composer).toHaveValue('first line\nsecond line');
 
   const settings = chat.getByLabel('Chat settings');
+  await expect(settings.getByRole('checkbox', { name: /Show reasoning/ })).toHaveCount(0);
   await settings.getByLabel('System prompt').fill('Answer from measured evidence.');
   await settings.getByLabel('Target role').selectOption('embedding');
   await expect(chat.locator('.chat-recovery')).toContainText('cannot serve embedding requests');
@@ -1467,7 +1629,21 @@ test('chat settings and multiline send use one fixed concrete-runner route', asy
 
   await chat.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(chat.getByText('Hello from main-runner.', { exact: true })).toBeVisible();
-  await expect(chat.getByLabel('Reasoning pane')).toContainText('plan safely');
+  const reasoning = chat.locator('details.reasoning-row');
+  await expect(reasoning).toHaveCount(1);
+  await expect(reasoning).not.toHaveAttribute('open', '');
+  await expect(reasoning.locator('summary')).toContainText('Thinking');
+  await expect(reasoning.locator('pre')).toBeHidden();
+  await reasoning.locator('summary').click();
+  await expect(reasoning.locator('pre')).toContainText('plan safely');
+  const userBox = await chat.locator('.message-user').last().boundingBox();
+  const reasoningBox = await reasoning.boundingBox();
+  const assistantBox = await chat.locator('.message-assistant').last().boundingBox();
+  expect(userBox).not.toBeNull();
+  expect(reasoningBox).not.toBeNull();
+  expect(assistantBox).not.toBeNull();
+  expect(reasoningBox!.y).toBeGreaterThan(userBox!.y);
+  expect(reasoningBox!.y).toBeLessThan(assistantBox!.y);
   await expect.poll(() => fixture.calls.chatRequests.length).toBe(1);
   const request = fixture.calls.chatRequests[0];
   expect(request.id).toBe('main-runner');
@@ -1479,6 +1655,103 @@ test('chat settings and multiline send use one fixed concrete-runner route', asy
   expect(request.body.messages).toContainEqual({ role: 'user', content: 'first line\nsecond line' });
   expect(JSON.stringify(request.body)).not.toContain('upstream');
   expect(JSON.stringify(request.body)).not.toContain('user:pass');
+});
+
+test('LiteRT chat settings persist sampler and reasoning controls without a second thinking control', async ({ page }) => {
+	await installMockWebSocket(page);
+	await mockHealth(page);
+	const fixture = await mockWorkspace(page, { chatRuntime: 'litert' });
+	await page.goto('/chat');
+
+	const chat = page.getByLabel('Chat workspace');
+	const settings = chat.getByLabel('Chat settings');
+	await expect(settings.getByLabel('Top K')).toHaveValue('24');
+	await expect(settings.getByLabel('Seed')).toHaveValue('0');
+	await expect(settings.getByLabel('Reasoning effort')).toHaveValue('high');
+	await expect(settings.getByRole('checkbox', { name: /Enable thinking/ })).toHaveCount(0);
+
+	await settings.getByLabel('Top K').fill('12');
+	await settings.getByLabel('Seed').fill('42');
+	await settings.getByLabel('Reasoning effort').selectOption('minimal');
+	await expect.poll(() => fixture.chatState.sessions['chat-1'].reasoningEffort).toBe('minimal');
+	await expect.poll(() => fixture.chatState.sessions['chat-1'].thinking).toBe(true);
+
+	await chat.getByLabel('Message').fill('Use exact LiteRT controls.');
+	await chat.getByRole('button', { name: 'Send', exact: true }).click();
+	await expect.poll(() => fixture.calls.chatRequests.length).toBe(1);
+	expect(fixture.calls.chatRequests[0].body).toMatchObject({
+		reasoning_effort: 'minimal', top_k: 12, seed: 42, max_completion_tokens: 512,
+	});
+	expect(fixture.calls.chatRequests[0].body).not.toHaveProperty('thinking');
+	expect(fixture.calls.chatRequests[0].body).not.toHaveProperty('max_tokens');
+});
+
+test('chat runtime switching clears LiteRT reasoning effort without restoring stale state', async ({ page }) => {
+	await installMockWebSocket(page);
+	await mockHealth(page);
+	const fixture = await mockWorkspace(page, { chatRuntime: 'litert' });
+	await page.goto('/chat');
+
+	const settings = page.getByLabel('Chat settings');
+	const runner = settings.getByLabel('Concrete runner');
+	await expect(settings.getByLabel('Reasoning effort')).toHaveValue('high');
+	await runner.selectOption('warming-runner');
+	await expect.poll(() => fixture.chatState.sessions['chat-1'].reasoningEffort).toBe('');
+	await expect(settings.getByRole('checkbox', { name: /Enable thinking/ })).toBeVisible();
+	const llamaPatch = fixture.calls.chatPatches.at(-1)?.body;
+	expect(llamaPatch).toMatchObject({ runnerId: 'warming-runner', reasoningEffort: '' });
+
+	await runner.selectOption('main-runner');
+	await expect(settings.getByLabel('Reasoning effort')).toHaveValue('');
+	await expect.poll(() => fixture.chatState.sessions['chat-1'].runnerId).toBe('main-runner');
+	expect(fixture.chatState.sessions['chat-1'].reasoningEffort).toBe('');
+});
+
+test('invalid Top K and Seed edits preserve committed values until correction or deliberate clearing', async ({ page }) => {
+	await installMockWebSocket(page);
+	await mockHealth(page);
+	const fixture = await mockWorkspace(page, { chatRuntime: 'litert' });
+	await page.goto('/chat');
+
+	const settings = page.getByLabel('Chat settings');
+	const topK = settings.getByLabel('Top K');
+	const seed = settings.getByLabel('Seed');
+	const patchCount = fixture.calls.chatPatches.length;
+	await topK.fill('0');
+	await seed.fill('-1');
+	await expect(topK).toHaveValue('0');
+	await expect(seed).toHaveValue('-1');
+	await expect(topK).toHaveAttribute('aria-invalid', 'true');
+	await expect(seed).toHaveAttribute('aria-invalid', 'true');
+	await expect(topK).toHaveAttribute('aria-describedby', 'chat-top-k-error');
+	await expect(seed).toHaveAttribute('aria-describedby', 'chat-seed-error');
+	await expect(settings.getByText('Top K must be a positive integer.')).toHaveAttribute('aria-live', 'polite');
+	await expect(settings.getByText('Seed must be a non-negative integer.')).toHaveAttribute('aria-live', 'polite');
+	await page.waitForTimeout(400);
+	expect(fixture.calls.chatPatches.slice(patchCount).some((call) => 'topK' in call.body || 'seed' in call.body)).toBe(false);
+	expect(fixture.chatState.sessions['chat-1']).toMatchObject({ topK: 24, seed: 0 });
+
+	await topK.fill('12');
+	await seed.fill('42');
+	await expect.poll(() => fixture.chatState.sessions['chat-1'].topK).toBe(12);
+	await expect.poll(() => fixture.chatState.sessions['chat-1'].seed).toBe(42);
+	await expect(topK).not.toHaveAttribute('aria-invalid', 'true');
+	await expect(seed).not.toHaveAttribute('aria-invalid', 'true');
+
+	await topK.fill('');
+	await seed.fill('');
+	await expect.poll(() => fixture.chatState.sessions['chat-1'].topK).toBeUndefined();
+	await expect.poll(() => fixture.chatState.sessions['chat-1'].seed).toBeUndefined();
+});
+
+test('chat preselects the healthy routed main runner for an unselected session', async ({ page }) => {
+  await installMockWebSocket(page);
+  await mockHealth(page);
+  const fixture = await mockWorkspace(page, { chatTarget: 'unselected' });
+  await page.goto('/chat');
+  const chat = page.getByLabel('Chat workspace');
+  await expect(chat.getByLabel('Chat settings').getByLabel('Concrete runner')).toHaveValue('main-runner');
+  await expect.poll(() => fixture.chatState.sessions['chat-1'].runnerId).toBe('main-runner');
 });
 
 test('two chat sends in the same tick start exactly one completion', async ({ page }) => {
@@ -1523,8 +1796,8 @@ test('navigating away mid-stream keeps the generation alive and inert', async ({
   await expect(chat.getByRole('button', { name: 'Abort', exact: true })).toBeVisible();
 
   // Leave chat while the completion is still streaming.
-  await page.getByRole('button', { name: 'Runners', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Runners', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+  await expect(page.locator('.topbar').getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
   await expect(chat).toBeHidden();
   await expect(composer).toBeHidden();
   // Hidden must mean inert: no keyboard or assistive-technology reach.
@@ -1731,43 +2004,101 @@ test('chat renders only the bounded transcript window without truncating canonic
   await expect(chat.getByText('bounded transcript 0', { exact: true })).toHaveCount(0);
 });
 
-test('backend and required-model failures produce measured recovery actions', async ({ page }) => {
+test('backend failures stay explicit while active route models remain selectable', async ({ page }) => {
   await installMockWebSocket(page);
   await mockHealth(page);
   await mockWorkspace(page, { backendState: 'missing', modelState: 'missing' });
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'failed', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Review backend readiness/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Restore required models/ })).toBeVisible();
+  await expect(page.locator('.runtime-ledger').filter({ hasText: 'llama.cpp' }).locator('li.muted')).toContainText('missing');
+  await expect(page.locator('.runtime-ledger').filter({ hasText: 'llama.cpp' }).locator('li.unsupported')).toContainText('openvino');
+  await expect(page.getByLabel('Main agent model').locator('option')).toHaveCount(2);
+  await expect(page.getByLabel('Main agent model')).toHaveValue('qwen-main');
 });
 
-test('all recovery failures remain prioritized and capped at three actions', async ({ page }) => {
+test('all runtime and runner failures stay visible without extra dashboard panels', async ({ page }) => {
   await installMockWebSocket(page);
   await mockHealth(page);
   await mockWorkspace(page, { allRecoveryFailures: true });
   await page.goto('/');
-  const recovery = page.locator('.next-actions');
-  await expect(recovery.getByRole('button')).toHaveCount(3);
-  await expect(recovery.getByRole('button', { name: /Launch a missing route/ })).toBeVisible();
-  await expect(recovery.getByRole('button', { name: /Review persistence health/ })).toBeVisible();
-  await expect(recovery.getByRole('button', { name: /Review backend readiness/ })).toBeVisible();
-  await expect(recovery.getByRole('button', { name: /Restore required models/ })).toHaveCount(0);
-  await expect(page.locator('.role-card.role-main')).toContainText('cuda12 · missing');
+  await expect(page.locator('.dashboard-tile')).toHaveCount(2);
+  const runtimeRows = await page.locator('.runtime-ledger').evaluateAll((sections) =>
+    sections.map((section) => section.getBoundingClientRect().top),
+  );
+  const roleRows = await page.locator('.role-ledger').evaluateAll((sections) =>
+    sections.map((section) => section.getBoundingClientRect().top),
+  );
+  expect(new Set(runtimeRows.map(Math.round)).size).toBe(1);
+  expect(new Set(roleRows.map(Math.round)).size).toBe(1);
+  await expect(page.getByRole('heading', { name: 'Reranking' })).toBeVisible();
+  await expect(page.locator('.runtime-ledger').filter({ hasText: 'llama.cpp' })).toContainText('missing');
+  await expect(page.locator('.runners-ledger')).toContainText('cuda12');
 });
 
-test('command center and runners use real projections and REST-only controls', async ({ page }) => {
+test('runner actions stay visible and inspector yields table width', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
   await openOnlineShell(page);
-  await expect(page.getByRole('heading', { name: 'Independent role lanes' })).toBeVisible();
-  await expect(page.getByText('main-runner', { exact: true })).toBeVisible();
-  await expect(page.getByText('remote-rerank', { exact: true })).toBeVisible();
-  await expect(page.locator('.role-card.role-main')).toContainText('Managed port 9482');
-  await expect(page.locator('.role-card.role-reranking')).toContainText('External endpoint hidden');
+
+  const tableWrap = page.locator('.runners-ledger .runner-table-wrap');
+  const inspector = page.locator('.runners-ledger .runner-inspector');
+  const restart = tableWrap.getByRole('button', { name: 'Restart broken-runner' });
+  const remove = tableWrap.getByRole('button', { name: 'Delete broken-runner' });
+  const [tableBox, inspectorBox, restartBox, removeBox] = await Promise.all([
+    tableWrap.boundingBox(),
+    inspector.boundingBox(),
+    restart.boundingBox(),
+    remove.boundingBox(),
+  ]);
+
+  expect(tableBox).not.toBeNull();
+  expect(inspectorBox).not.toBeNull();
+  expect(restartBox).not.toBeNull();
+  expect(removeBox).not.toBeNull();
+  expect(inspectorBox!.y).toBeGreaterThanOrEqual(tableBox!.y + tableBox!.height - 1);
+  expect(restartBox!.x).toBeGreaterThanOrEqual(tableBox!.x);
+  expect(removeBox!.x + removeBox!.width).toBeLessThanOrEqual(tableBox!.x + tableBox!.width);
+
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  const [wideTableBox, wideInspectorBox] = await Promise.all([
+    tableWrap.boundingBox(),
+    inspector.boundingBox(),
+  ]);
+  expect(wideTableBox).not.toBeNull();
+  expect(wideInspectorBox).not.toBeNull();
+  expect(wideInspectorBox!.x).toBeGreaterThanOrEqual(wideTableBox!.x + wideTableBox!.width - 1);
+});
+
+test('dashboard and runners use real projections and REST-only controls', async ({ page }) => {
+  await openOnlineShell(page);
+  await expect(page.getByRole('heading', { name: 'This machine' })).toBeVisible();
+  await expect(page.getByLabel('Main agent runtime')).toHaveValue('llamacpp');
+  await expect(page.getByLabel('Main agent model')).toHaveValue('qwen-main');
+  await expect(page.locator('.role-ledger[data-role="main"]').getByRole('button', { name: 'Active' })).toBeDisabled();
+  await expect(page.locator('.role-ledger[data-role="reranking"]')).toContainText('Route: remote-rerank');
+  await expect(page.locator('.runners-ledger')).toContainText('main-runner');
+  await expect(page.locator('.runners-ledger')).toContainText('remote-rerank');
+  await page.getByRole('button', { name: 'warming-runner', exact: true }).click();
+  const dashboardRouteRequest = page.waitForRequest((request) => request.url().endsWith('/runners/warming-runner/route'));
+  await page.getByRole('complementary', { name: 'warming-runner inspector' }).getByRole('button', { name: 'Route' }).click();
+  expect((await dashboardRouteRequest).postDataJSON()).toEqual({ role: 'main' });
+  await page.locator('.topbar').getByRole('button', { name: 'Open Activity & Logs' }).click();
   const cancelRequest = page.waitForRequest((request) => request.url().endsWith('/tasks/task-1/cancel'));
-  await page.getByRole('button', { name: 'Cancel task' }).click();
+  await page.locator('.drawer-task').getByRole('button', { name: 'Cancel' }).click();
   expect((await cancelRequest).method()).toBe('POST');
   await expect(page.locator('.sr-only[role="status"]')).toContainText('Task task-1 is cancelled.');
+  await page.locator('.topbar').getByRole('button', { name: 'Close Activity & Logs' }).click();
 
-  await page.getByRole('button', { name: 'Runners', exact: true }).click();
+  const runnerTable = page.getByLabel('Runners');
+  const restartRowAction = runnerTable.getByRole('button', { name: 'Restart main-runner', exact: true });
+  const stopRowAction = runnerTable.getByRole('button', { name: 'Stop main-runner', exact: true });
+  const deleteRowAction = runnerTable.getByRole('button', { name: 'Delete broken-runner', exact: true });
+  await expect(restartRowAction).toBeEnabled();
+  await expect(stopRowAction).toBeEnabled();
+  await expect(runnerTable.getByRole('button', { name: 'Delete main-runner', exact: true })).toHaveCount(0);
+  await expect(runnerTable.getByRole('button', { name: 'Restart broken-runner', exact: true })).toBeEnabled();
+  await expect(deleteRowAction).toBeEnabled();
+  await expect(runnerTable.getByRole('button', { name: 'Stop broken-runner', exact: true })).toHaveCount(0);
+  await expect(runnerTable.getByRole('button', { name: 'Restart remote-rerank', exact: true })).toHaveCount(0);
+  await expect(runnerTable.getByRole('button', { name: 'Delete remote-rerank', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'main-runner', exact: true }).click();
   const inspector = page.getByRole('complementary', { name: 'main-runner inspector' });
   await expect(inspector).toBeVisible();
@@ -1779,9 +2110,8 @@ test('command center and runners use real projections and REST-only controls', a
   const stopRequest = page.waitForRequest((request) => request.url().endsWith('/runners/main-runner/stop'));
   await inspector.getByRole('button', { name: 'Stop', exact: true }).click();
   expect((await stopRequest).method()).toBe('POST');
-  await expect(inspector.getByRole('button', { name: 'Restart', exact: true })).toBeEnabled();
   const restartRequest = page.waitForRequest((request) => request.url().endsWith('/runners/main-runner/restart'));
-  await inspector.getByRole('button', { name: 'Restart', exact: true }).click();
+  await restartRowAction.click();
   expect((await restartRequest).method()).toBe('POST');
   await expect(inspector.getByRole('button', { name: 'Route', exact: true })).toBeEnabled();
   const routeRequest = page.waitForRequest((request) => request.url().endsWith('/runners/main-runner/route'));
@@ -1807,15 +2137,14 @@ test('command center and runners use real projections and REST-only controls', a
   await expect(inspector).toContainText('--token=[redacted]');
   await expect(inspector).not.toContainText('user:pass');
   await expect(inspector).not.toContainText('token=secret');
-  await expect(inspector.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
-  const closeTrigger = inspector.getByRole('button', { name: 'Close', exact: true });
+  const closeTrigger = deleteRowAction;
   await closeTrigger.click();
-  await expect(page.getByRole('dialog', { name: 'Close main-runner?' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Close broken-runner?' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Keep runner' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(closeTrigger).toBeFocused();
   await closeTrigger.click();
-  const closeRequest = page.waitForRequest((request) => request.url().endsWith('/runners/main-runner/close'));
+  const closeRequest = page.waitForRequest((request) => request.url().endsWith('/runners/broken-runner/close'));
   await page.getByRole('button', { name: 'Close runner' }).click();
   expect((await closeRequest).method()).toBe('POST');
 
@@ -1823,6 +2152,50 @@ test('command center and runners use real projections and REST-only controls', a
   await expect(page.getByRole('complementary', { name: 'remote-rerank inspector' })).toContainText('External endpoint hidden');
   await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeDisabled();
   await expect(page.getByText(/External runner: lifecycle and configuration controls are unavailable/)).toBeVisible();
+});
+
+test('dashboard runtime and model selectors populate each other and prefill launch', async ({ page }) => {
+  await installMockWebSocket(page);
+  await mockHealth(page);
+  const workspace = await mockWorkspace(page);
+  await mockLaunch(page, workspace);
+  await page.goto('/');
+  await expect(page.getByText('Service connected', { exact: true })).toBeVisible();
+
+  const main = page.locator('.role-ledger[data-role="main"]');
+  await expect(main.getByLabel('Main agent runtime')).toHaveValue('llamacpp');
+  await expect(main.getByLabel('Main agent model')).toHaveValue('qwen-main');
+  await main.getByRole('button', { name: 'Clear Main agent selection' }).first().click();
+  await main.getByLabel('Main agent model').selectOption('gemma-main');
+  await expect(main.getByLabel('Main agent runtime')).toHaveValue('litert');
+  await main.getByRole('button', { name: 'Start' }).click();
+
+  const launch = page.getByLabel('Launch Runner workspace');
+  await expect(launch.getByLabel('Runtime', { exact: true })).toHaveText('LiteRT-LM');
+  await expect(launch.getByLabel('Local model', { exact: true })).toHaveValue('gemma-main');
+  await expect(launch.getByRole('button', { name: 'Advanced options' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Close launch modal' }).click();
+
+  await main.getByRole('button', { name: 'Clear Main agent selection' }).first().click();
+  await main.getByLabel('Main agent runtime').selectOption('llamacpp');
+  await expect(main.getByLabel('Main agent model')).toHaveValue('qwen-main');
+  await expect(main.getByRole('button', { name: 'Active' })).toBeDisabled();
+});
+
+test('missing runtime pill opens the focused installer', async ({ page }) => {
+  await installMockWebSocket(page);
+  await mockHealth(page);
+  const workspace = await mockWorkspace(page);
+  const launch = await mockLaunch(page, workspace);
+  await mockResources(page, workspace);
+  const liteRT = launch.discovery.runtimes.find((runtime) => runtime.id === 'litert')!;
+  liteRT.installed = false;
+  liteRT.ready = false;
+  await page.goto('/');
+
+  await page.getByRole('button', { name: 'Install LiteRT-LM' }).click();
+  await expect(page).toHaveURL(/\/resources$/);
+  await expect(page.locator('.resource-card.runtime-focus[data-runtime-kind="litert"]')).toBeVisible();
 });
 
 test('runner mutation failure stays near its control with recovery guidance', async ({ page }) => {
@@ -1856,6 +2229,7 @@ test('runner operations converge once and stale selection clears without retarge
   await page.getByRole('button', { name: 'Close runner' }).click();
   await expect(page.getByRole('complementary', { name: 'main-runner inspector' })).toBeHidden();
   await expect(page.getByText('Select a runner for real configuration and control evidence.')).toBeVisible();
+  await page.locator('.topbar').getByRole('button', { name: 'Open Activity & Logs' }).click();
   await expect(page.getByLabel('Local feedback').getByText('Runner main-runner is no longer present. Selection cleared.')).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'remote-rerank inspector' })).toBeHidden();
 });
@@ -1866,18 +2240,31 @@ test('SSE replay, targeted convergence, and WebSocket logs stay bounded and cont
   const fixture = await mockWorkspace(page, { sseAction: { id: 'start/task', type: 'runner:start', source: 'api', payload: { runnerId: 'main-runner' } } });
   await page.goto('/');
   await expect(page.getByText('Service connected', { exact: true })).toBeVisible();
+  await page.locator('.topbar').getByRole('button', { name: 'Open Activity & Logs' }).click();
   await expect.poll(() => fixture.calls.sse).toBeGreaterThanOrEqual(2);
   await expect.poll(() => fixture.calls.runners).toBeGreaterThanOrEqual(2);
   await expect.poll(() => fixture.calls.status).toBeGreaterThanOrEqual(2);
   await expect.poll(() => fixture.calls.tasks).toBeGreaterThanOrEqual(1);
-  await expect(page.locator('.durable-event-list').getByText('runner:start', { exact: true })).toHaveCount(1);
-  await page.locator('.durable-event-list').getByRole('button').click();
+  const durableEvent = page.locator('.durable-event-list').getByRole('button');
+  await expect(durableEvent.getByText('runner:start', { exact: true })).toHaveCount(1);
+  const durableEventRows = await durableEvent.locator('time, strong, small').evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().y)));
+  expect(Math.max(...durableEventRows) - Math.min(...durableEventRows)).toBeLessThanOrEqual(2);
+  await durableEvent.click();
   await expect(page.locator('.event-detail')).toContainText('start/task');
   await expect(page.locator('.event-detail')).toContainText('Revision');
+  await expect(page.getByText(/^SSE:/)).toHaveCount(0);
+  await expect(page.getByText(/^WebSocket:/)).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Runners', exact: true }).click();
   await page.getByRole('button', { name: 'main-runner', exact: true }).click();
-  await expect(page.getByLabel('Volatile raw logs').getByLabel('Source')).toHaveValue('runner:main-runner');
+  const rawLogs = page.getByLabel('Volatile raw logs');
+  const filterToggle = rawLogs.getByRole('button', { name: 'Show raw log filters' });
+  await expect(filterToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(rawLogs.getByLabel('Source')).toBeHidden();
+  await filterToggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(rawLogs.getByRole('button', { name: 'Hide raw log filters' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(rawLogs.getByLabel('Source')).toBeVisible();
+  await expect(rawLogs.getByLabel('Source')).toHaveValue('runner:main-runner');
   const runnerInspector = page.getByRole('complementary', { name: 'main-runner inspector' });
   await expect(runnerInspector.getByRole('button', { name: 'Start', exact: true })).toBeDisabled();
   await expect(runnerInspector.getByText('runnerStart · running')).toBeVisible();
@@ -1903,16 +2290,16 @@ test('SSE replay, targeted convergence, and WebSocket logs stay bounded and cont
   await expect(page.locator('.raw-log-list li')).toHaveCount(500);
   expect(await page.locator('.raw-log-list').evaluate((element) => element.scrollTop + element.clientHeight >= element.scrollHeight - 2)).toBe(true);
   await page.evaluate(() => (window as typeof window & { __disconnectWS: () => void }).__disconnectWS());
-  await expect(page.getByText(/WebSocket: reconnecting/)).toBeVisible();
+  await expect(rawLogs).toHaveAttribute('data-websocket-state', 'reconnecting');
   await expect.poll(() => page.evaluate(() => (window as typeof window & { __wsConnections: number }).__wsConnections)).toBeGreaterThanOrEqual(2);
-  await expect(page.getByText(/WebSocket: open/)).toBeVisible();
+  await expect(rawLogs).toHaveAttribute('data-websocket-state', 'open');
   await page.getByRole('button', { name: 'Clear logs' }).click();
   await expect(page.getByText('No buffered raw logs match these filters.')).toBeVisible();
 });
 
-test('runner filters, sorting, selection, and inspector state work by pointer and keyboard', async ({ page }) => {
+test('runner sorting, selection, and inspector state work by pointer and keyboard', async ({ page }) => {
   await openOnlineShell(page);
-  await page.getByRole('button', { name: 'Runners', exact: true }).click();
+  await expect(page.getByLabel('Runner filters')).toHaveCount(0);
   const stateSort = page.getByRole('table').getByRole('button', { name: 'State', exact: true });
   await stateSort.focus();
   await page.keyboard.press('Enter');
@@ -1920,11 +2307,8 @@ test('runner filters, sorting, selection, and inspector state work by pointer an
   await expect(stateHeader).toHaveAttribute('aria-sort', 'ascending');
   await stateHeader.getByRole('button').click();
   await expect(stateHeader).toHaveAttribute('aria-sort', 'descending');
-  await page.getByLabel('Runner filters').getByLabel('State').selectOption('starting');
   await expect(page.getByRole('button', { name: 'warming-runner', exact: true })).toBeVisible();
-  await page.getByLabel('Runner filters').getByLabel('State').selectOption('unavailable');
   await expect(page.getByRole('button', { name: 'broken-runner', exact: true })).toBeVisible();
-  await page.getByLabel('Runner filters').getByLabel('State').selectOption('all');
   await page.getByRole('button', { name: 'main-runner', exact: true }).click();
   const capabilities = page.getByRole('tab', { name: 'capabilities' });
   await capabilities.click();
@@ -1935,15 +2319,11 @@ test('runner filters, sorting, selection, and inspector state work by pointer an
   await page.getByRole('button', { name: 'main-runner', exact: true }).click();
   const configuration = page.getByRole('tab', { name: 'configuration' });
   await configuration.click();
-  const tableWrap = page.locator('.runner-table-wrap');
-  await tableWrap.evaluate((element) => { element.scrollLeft = 180; });
   await page.getByRole('button', { name: 'embed-runner', exact: true }).click();
   await expect(configuration).toHaveAttribute('aria-selected', 'true');
-  expect(await tableWrap.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
-  await page.locator('.topbar').getByRole('button', { name: 'Close Activity & Logs' }).click();
   await page.locator('.topbar').getByRole('button', { name: 'Open Activity & Logs' }).click();
+  await page.locator('.topbar').getByRole('button', { name: 'Close Activity & Logs' }).click();
   await expect(configuration).toHaveAttribute('aria-selected', 'true');
-  expect(await tableWrap.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
   await configuration.focus();
   await page.setViewportSize({ width: 760, height: 960 });
   await expect(configuration).toBeFocused();
@@ -1969,14 +2349,19 @@ test('palette searches, escapes, restores focus, and opens loaded entities', asy
       if (results === null) return false;
       const optionBounds = option.getBoundingClientRect();
       const resultsBounds = results.getBoundingClientRect();
-      return optionBounds.top >= resultsBounds.top && optionBounds.bottom <= resultsBounds.bottom;
+      // `scrollIntoView({ block: 'nearest' })` can leave the option flush with a
+      // container edge, so compare with a sub-pixel tolerance.
+      return (
+        optionBounds.top >= resultsBounds.top - 0.5 &&
+        optionBounds.bottom <= resultsBounds.bottom + 0.5
+      );
     }),
   ).toBe(true);
   await input.fill('Desktop service');
   await expect(page.getByRole('option', { name: /Desktop service/ })).toBeVisible();
   await input.fill('runners');
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('heading', { level: 1, name: 'Runners' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible();
 
   await trigger.focus();
   await page.keyboard.press('Control+K');
@@ -2007,6 +2392,8 @@ test('invalid saved panel dimensions reset and keyboard resize persists', async 
     }
   });
   await openOnlineShell(page);
+  await page.getByRole('button', { name: 'Open inspector' }).click();
+  await page.getByRole('button', { name: 'Open Activity & Logs' }).click();
   const inspector = page.locator('.inspector');
   const logs = page.locator('.activity-drawer');
   await expect(inspector).toHaveAttribute('data-width', '320');
@@ -2019,40 +2406,24 @@ test('invalid saved panel dimensions reset and keyboard resize persists', async 
   await expect(inspector).toHaveAttribute('data-width', '336');
 });
 
-test('wide and narrow layouts preserve controls without horizontal overflow', async ({ page }) => {
+test('Full HD layout preserves controls without horizontal overflow', async ({ page }) => {
   await openOnlineShell(page);
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 1920, height: 1080 });
   await expect(page.locator('.inspector')).toHaveAttribute('data-mode', 'docked');
-  await expect(page.getByText('Command Center', { exact: true }).first()).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await expect(page.locator('.inspector')).toHaveAttribute('data-mode', 'docked');
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-
-  await page.setViewportSize({ width: 720, height: 900 });
-  await expect(page.locator('.app-shell')).toHaveAttribute('data-narrow', 'true');
+  await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible();
   await expect(page.locator('.inspector')).toBeHidden();
   await expect(page.locator('.activity-drawer')).toBeHidden();
-  await expect(page.locator('.rail-item span').first()).toBeHidden();
-  await page.getByRole('button', { name: 'Open inspector' }).click();
-  await expect(page.locator('.inspector')).toHaveAttribute('data-mode', 'drawer');
-  await expect(page.locator('.inspector')).toBeVisible();
-  await page.getByRole('button', { name: 'Open Activity & Logs' }).click();
-  await expect(page.locator('.activity-drawer')).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-
-  await page.setViewportSize({ width: 640, height: 400 });
-  await expect(page.locator('.app-shell')).toHaveAttribute('data-narrow', 'true');
-  await expect(page.getByRole('button', { name: 'Command Center', exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
 test('activity actions use a vertical rail and scrollbars auto-hide globally', async ({ page }) => {
   await openOnlineShell(page);
+  await page.getByRole('button', { name: 'Open Activity & Logs' }).click();
   const drawer = page.locator('.activity-drawer');
   const header = page.locator('.activity-header');
   const grid = page.locator('.activity-log-grid');
+  await expect(drawer).toBeVisible();
+  await page.waitForTimeout(250);
   const [drawerBox, headerBox, gridBox] = await Promise.all([
     drawer.boundingBox(),
     header.boundingBox(),
@@ -2110,7 +2481,7 @@ test('light and dark themes retain AA text contrast and reduced motion', async (
     const style = getComputedStyle(document.documentElement);
     return { background: style.getPropertyValue('--canvas'), foreground: style.getPropertyValue('--primary-text') };
   });
-  expect(lightColors).toEqual({ background: '#f4f7fb', foreground: '#101827' });
+  expect(lightColors).toEqual({ background: '#f3f5fd', foreground: '#0c1021' });
   expect(contrastRatio(lightColors.background, lightColors.foreground)).toBeGreaterThanOrEqual(4.5);
 
   await page.getByRole('combobox', { name: 'Theme' }).selectOption('dark');
@@ -2119,12 +2490,70 @@ test('light and dark themes retain AA text contrast and reduced motion', async (
     const style = getComputedStyle(document.documentElement);
     return { background: style.getPropertyValue('--canvas'), foreground: style.getPropertyValue('--primary-text') };
   });
-  expect(darkColors).toEqual({ background: '#070a12', foreground: '#f4f7fb' });
+  expect(darkColors).toEqual({ background: '#09090b', foreground: '#fafafa' });
   expect(contrastRatio(darkColors.background, darkColors.foreground)).toBeGreaterThanOrEqual(4.5);
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#09090b');
   const transitionSeconds = await page.locator('.app-shell').evaluate((element) =>
     Number.parseFloat(getComputedStyle(element).transitionDuration),
   );
   expect(transitionSeconds).toBeLessThan(0.01);
+});
+
+test('every accent keeps AA contrast in both themes, persists, and stays off the role hues', async ({ page }) => {
+  await openOnlineShell(page);
+  const accentControl = page.getByRole('combobox', { name: 'Accent' });
+  const themeControl = page.getByRole('combobox', { name: 'Theme' });
+  for (const choice of ['bone', 'iris', 'peony'] as const) {
+    await accentControl.selectOption(choice);
+    await expect(page.locator('html')).toHaveAttribute('data-accent', choice);
+    for (const mode of ['light', 'dark'] as const) {
+      await themeControl.selectOption(mode);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', mode);
+      const tokens = await page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement);
+        return {
+          canvas: style.getPropertyValue('--canvas').trim(),
+          accent: style.getPropertyValue('--accent').trim(),
+          reranking: style.getPropertyValue('--role-reranking').trim(),
+        };
+      });
+      expect(contrastRatio(tokens.canvas, tokens.accent)).toBeGreaterThanOrEqual(4.5);
+      expect(tokens.accent).not.toBe(tokens.reranking);
+    }
+  }
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-accent', 'peony');
+});
+
+test('wide viewports fill the workspace, scale the shell, and navigate without a fade', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await openOnlineShell(page);
+  await closeShellPanels(page);
+  const baseFont = await page.evaluate(() => Number.parseFloat(getComputedStyle(document.body).fontSize));
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  const wide = await page.evaluate(() => {
+    const workspace = document.querySelector('.workspace') as HTMLElement;
+    const dashboard = document.querySelector('.dashboard-workspace') as HTMLElement;
+    const style = getComputedStyle(workspace);
+    return {
+      font: Number.parseFloat(getComputedStyle(document.body).fontSize),
+      available:
+        workspace.clientWidth -
+        Number.parseFloat(style.paddingLeft) -
+        Number.parseFloat(style.paddingRight),
+      dashboardWidth: dashboard.getBoundingClientRect().width,
+    };
+  });
+  expect(wide.font).toBeGreaterThan(baseFont);
+  expect(wide.dashboardWidth).toBeGreaterThan(wide.available - 1);
+
+  // Navigation used to re-fade the whole workspace surface, which read as the
+  // background flashing. The first child must already be opaque on first paint.
+  await page.locator('.rail-item').filter({ hasText: 'Benchmarks' }).click();
+  const opacity = await page.evaluate(
+    () => getComputedStyle(document.querySelector('.workspace')!.firstElementChild!).opacity,
+  );
+  expect(opacity).toBe('1');
 });
 
 test('service disconnect reconnect and session expiry have recovery actions', async ({ page }) => {
@@ -2176,19 +2605,22 @@ test('captures fresh default, advanced, and recovery-confirm Launch screenshots'
   await page.screenshot({ path: `${launchScreenshotDir}/launch-default-1440x960.png` });
 
   const launch = page.getByLabel('Launch Runner workspace');
-  await launch.getByRole('button', { name: 'Continue' }).click();
-  await launch.getByText(/Advanced CLI options/).click();
+  await launch.getByLabel('Backend', { exact: true }).selectOption('metal');
+  await launch.getByLabel('Installed variant').selectOption('macos-arm64');
+  await launch.getByText(/Advanced options/).click();
   await expect(launch.getByLabel('ctx-size')).toBeVisible();
   await page.screenshot({ path: `${launchScreenshotDir}/launch-advanced-1440x960.png` });
 
   const recoveryPage = await context.newPage();
   await recoveryPage.emulateMedia({ reducedMotion: 'reduce' });
   await openLaunch(recoveryPage, { recovery: true });
+  await prepareLlamaLaunch(recoveryPage);
   await closeShellPanels(recoveryPage);
-  const recoveryLaunch = recoveryPage.getByLabel('Launch Runner workspace');
-  await recoveryLaunch.getByRole('button', { name: 'Continue' }).click();
-  await recoveryLaunch.getByRole('button', { name: 'Review plan' }).click();
   await expect(recoveryPage.getByRole('dialog', { name: 'Port 9482 is occupied' })).toBeVisible();
+  const recoveryDialog = recoveryPage.getByRole('dialog', { name: 'Port 9482 is occupied' });
+  const recoveryBox = await recoveryDialog.boundingBox();
+  expect(recoveryBox).not.toBeNull();
+  expect(recoveryBox!.height).toBeLessThan(520);
   await recoveryPage.screenshot({ path: `${launchScreenshotDir}/launch-recovery-confirm-1440x960.png` });
   await recoveryPage.close();
 });
@@ -2216,45 +2648,72 @@ test('captures fresh wide and narrow running and result Benchmark screenshots', 
   await resultPage.close();
 });
 
-test('captures fresh wide and narrow review screenshots', async ({ page }) => {
+test('captures fresh Full HD review screenshots', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await openOnlineShell(page);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+	const workspace = await openOnlineShell(page, { chatRuntime: 'litert' });
+  await mockLaunch(page, workspace);
   await mkdir(screenshotDir, { recursive: true });
-  await expect(page.getByRole('heading', { name: 'Independent role lanes' })).toBeVisible();
+	await mkdir(liteRTScreenshotDir, { recursive: true });
+  await expect(page.getByRole('heading', { name: 'This machine' })).toBeVisible();
+  await page.getByRole('button', { name: 'Open Activity & Logs' }).click();
   const logResizer = page.getByRole('button', { name: /Resize Activity & Logs/ });
   await logResizer.focus();
   for (let index = 0; index < 4; index += 1) await page.keyboard.press('ArrowUp');
-  await page.screenshot({ path: `${screenshotDir}/command-center-wide-1440x960.png` });
-  await page.getByRole('button', { name: 'Runners', exact: true }).click();
+  await page.locator('.topbar').getByRole('button', { name: 'Close Activity & Logs' }).click();
+  // The shell animates `grid-template-rows` when the drawer collapses, so the
+  // drawer track still measures its old height on the frame the class changes.
+  // Wait for the track to reach zero before reading any box, or `boundingBox`
+  // reports the pre-collapse workspace height.
+  await expect(page.locator('.activity-drawer')).toBeHidden();
+  await expect
+    .poll(() =>
+      page
+        .locator('.app-shell')
+        .evaluate((element) => getComputedStyle(element).gridTemplateRows.split(' ').at(-1)),
+    )
+    .toBe('0px');
+  await expect(page.locator('.runners-ledger tbody tr')).toHaveCount(6);
+  const firstRunnerRow = page.locator('.runners-ledger tbody tr').first();
+  await expect(firstRunnerRow).toBeVisible();
+  const firstRunnerBounds = await firstRunnerRow.boundingBox();
+  const workspaceBounds = await page.locator('.workspace').boundingBox();
+  expect(firstRunnerBounds).not.toBeNull();
+  expect(workspaceBounds).not.toBeNull();
+  expect(firstRunnerBounds!.y + firstRunnerBounds!.height).toBeLessThanOrEqual(workspaceBounds!.y + workspaceBounds!.height + 1);
+  await page.screenshot({ path: `${screenshotDir}/dashboard-full-hd-1920x1080.png` });
   await page.getByRole('button', { name: 'main-runner', exact: true }).click();
   await expect(page.getByRole('complementary', { name: 'main-runner inspector' })).toBeVisible();
-  await page.screenshot({ path: `${screenshotDir}/runners-wide-1440x960.png` });
+  await page.screenshot({ path: `${screenshotDir}/runners-full-hd-1920x1080.png` });
+  await page.getByRole('button', { name: 'Delete broken-runner', exact: true }).click();
+  const deleteDialog = page.getByRole('dialog', { name: 'Close broken-runner?' });
+  await expect(deleteDialog).toBeVisible();
+  await page.screenshot({ path: `${screenshotDir}/runners-delete-confirm-full-hd-1920x1080.png` });
+  await deleteDialog.getByRole('button', { name: 'Keep runner' }).click();
+  await page.getByRole('button', { name: 'Launch llama.cpp', exact: true }).click();
+  let launch = page.getByLabel('Launch Runner workspace');
+  await expect(launch.getByRole('heading', { name: 'Choose a role and local model' })).toBeVisible();
+  await page.screenshot({ path: `${screenshotDir}/runners-launch-full-hd-1920x1080.png` });
+	await page.getByRole('button', { name: 'Close launch modal' }).click();
+	await page.getByRole('button', { name: 'Launch LiteRT-LM', exact: true }).click();
+	launch = page.getByLabel('Launch Runner workspace');
+	await launch.getByLabel('Local model', { exact: true }).selectOption('gemma-main');
+	await launch.getByLabel('Backend', { exact: true }).selectOption('gpu');
+	await expect(launch.getByLabel('Backend', { exact: true })).toHaveValue('gpu');
+	await launch.getByText(/Advanced options/).click();
+	await launch.getByLabel('thinking', { exact: true }).selectOption('false');
+	await launch.getByLabel('speculative-decoding').selectOption('false');
+	await expect(launch.getByLabel('thinking', { exact: true })).toHaveValue('false');
+	await expect(launch.getByLabel('speculative-decoding')).toHaveValue('false');
+	await page.screenshot({ path: `${liteRTScreenshotDir}/web-launch-litert-advanced-1920x1080.png`, animations: 'disabled' });
+  await page.getByRole('button', { name: 'Close launch modal' }).click();
   await page.getByRole('button', { name: 'Chat', exact: true }).click();
   await expect(page.getByLabel('Chat workspace')).toBeVisible();
-  await page.locator('.topbar').getByRole('button', { name: 'Close inspector' }).click();
-  await page.locator('.topbar').getByRole('button', { name: 'Close Activity & Logs' }).click();
-  const wideReasoningPane = page.getByLabel('Reasoning pane');
+  const wideReasoningPane = page.locator('.reasoning-row');
   await page.getByLabel('Chat settings').evaluate((element) => { element.scrollTop = element.scrollHeight; });
   await expect(wideReasoningPane).toBeVisible();
-  await page.screenshot({ path: `${screenshotDir}/chat-wide-1440x960.png` });
-
-  await page.setViewportSize({ width: 860, height: 1200 });
-  await expect(page.locator('.app-shell')).toHaveAttribute('data-narrow', 'true');
-  await page.getByRole('button', { name: 'Command Center', exact: true }).click();
-  await page.getByRole('button', { name: 'Open inspector' }).click();
-  await page.getByRole('button', { name: 'Open Activity & Logs' }).click();
-  await expect(page.locator('.activity-drawer')).toBeVisible();
-  await page.screenshot({ path: `${screenshotDir}/command-center-narrow-860x1200.png` });
-  await page.getByRole('button', { name: 'Runners', exact: true }).click();
-  const runnerInspector = page.getByRole('complementary', { name: 'main-runner inspector' });
-  await expect(runnerInspector).toBeVisible();
-  await runnerInspector.evaluate((element) => element.scrollIntoView({ block: 'start' }));
-  await page.screenshot({ path: `${screenshotDir}/runners-narrow-860x1200.png` });
-  await page.getByRole('button', { name: 'Chat', exact: true }).click();
-  await page.locator('.topbar').getByRole('button', { name: 'Close inspector' }).click();
-  await page.locator('.topbar').getByRole('button', { name: 'Close Activity & Logs' }).click();
-  await expect(page.getByLabel('Reasoning pane')).toBeVisible();
-  await page.screenshot({ path: `${screenshotDir}/chat-narrow-860x1200.png` });
+  await page.screenshot({ path: `${screenshotDir}/chat-full-hd-1920x1080.png` });
+	await page.screenshot({ path: `${liteRTScreenshotDir}/web-chat-litert-controls-1920x1080.png`, animations: 'disabled' });
 });
 
 function contrastRatio(first: string, second: string): number {

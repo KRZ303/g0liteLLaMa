@@ -89,11 +89,17 @@ fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .ok_or_else(|| "main window is unavailable".into())
 }
 
+fn should_focus_main_window(background_test: Option<&str>) -> bool {
+    background_test != Some("1")
+}
+
 fn show_main(app: &AppHandle) {
     if let Ok(window) = main_window(app) {
         let _ = window.unminimize();
         let _ = window.show();
-        let _ = window.set_focus();
+        if should_focus_main_window(std::env::var("G0LITELLAMA_BACKGROUND_TEST").ok().as_deref()) {
+            let _ = window.set_focus();
+        }
     }
 }
 
@@ -130,17 +136,19 @@ fn assert_retry_window(window: &WebviewWindow, state: &DesktopState) -> Result<(
     let current = window
         .url()
         .map_err(|_| "desktop command origin is unavailable")?;
-    let bootstrap = is_bootstrap_url(&current);
     let expected = state
         .service_origin
         .lock()
         .map_err(|_| "desktop state is unavailable")?;
-    let known_service = expected.as_deref() == Some(&current.origin().ascii_serialization());
-    if window.label() == MAIN_WINDOW && (known_service || (bootstrap && expected.is_none())) {
+    if window.label() == MAIN_WINDOW && is_retry_origin_allowed(&current, expected.as_deref()) {
         Ok(())
     } else {
         Err("desktop command is unavailable from this origin".into())
     }
+}
+
+fn is_retry_origin_allowed(current: &url::Url, expected: Option<&str>) -> bool {
+    expected == Some(current.origin().ascii_serialization().as_str()) || is_bootstrap_url(current)
 }
 
 fn is_bootstrap_url(current: &url::Url) -> bool {
@@ -221,6 +229,10 @@ async fn start_service(app: AppHandle) -> Result<(), String> {
         .sidecar("g0litellama")
         .map_err(|_| "desktop service is unavailable")?
         .arg("--desktop-service");
+    #[cfg(debug_assertions)]
+    let command = command
+        .arg("--desktop-dev-origin")
+        .arg("http://127.0.0.1:5173");
     let (mut output, child) = command
         .spawn()
         .map_err(|_| "desktop service did not start")?;
@@ -615,7 +627,16 @@ fn bootstrap_status(app: &AppHandle, state: &str, detail: &str) {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    #[cfg(debug_assertions)]
+    let builder = builder.plugin(
+        tauri_plugin_mcp_bridge::Builder::new()
+            .bind_address("127.0.0.1")
+            .build(),
+    );
+
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_main(app)
         }))
@@ -689,6 +710,12 @@ pub fn run() {
 mod tests {
     use super::*;
     use tauri_plugin_shell::process::TerminatedPayload;
+
+    #[test]
+    fn background_test_launch_does_not_focus_the_main_window() {
+        assert!(!should_focus_main_window(Some("1")));
+        assert!(should_focus_main_window(None));
+    }
 
     #[test]
     fn sidecar_events_are_continuously_drained_until_termination() {
@@ -820,6 +847,15 @@ mod tests {
         }
         assert!(!is_bootstrap_url(
             &url::Url::parse("http://127.0.0.1:49152").unwrap()
+        ));
+    }
+
+    #[test]
+    fn bootstrap_retry_survives_service_origin_registration_race() {
+        let current = url::Url::parse("http://127.0.0.1:5173").unwrap();
+        assert!(is_retry_origin_allowed(
+            &current,
+            Some("http://127.0.0.1:64830")
         ));
     }
 

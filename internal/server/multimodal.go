@@ -1,15 +1,20 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"g0litellama/internal/control"
 )
 
 type MultimodalAttachmentRequest struct {
@@ -19,6 +24,7 @@ type MultimodalAttachmentRequest struct {
 }
 
 type MultimodalGenerateRequest struct {
+	RunnerID                        string                        `json:"runnerId"`
 	Prompt                          string                        `json:"prompt"`
 	ModelID                         string                        `json:"modelId,omitempty"`
 	Backend                         string                        `json:"backend,omitempty"`
@@ -99,7 +105,7 @@ func (s *Server) handleMultimodal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, err := s.runMultimodalGenerate(r.Context(), request)
+	response, err := s.runMultimodalGenerate(r, request)
 	if err != nil {
 		status, message := multimodalErrorResponse(err)
 		WriteActionAPIError(w, actionAPIError(status, message))
@@ -113,13 +119,43 @@ func (s *Server) handleMultimodal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runMultimodalGenerate(
-	ctx context.Context,
+	httpRequest *http.Request,
 	request MultimodalGenerateRequest,
 ) (MultimodalRunResponse, error) {
+	runnerID := strings.TrimSpace(request.RunnerID)
+	if runnerID != "" {
+		if s.runnerController == nil {
+			if s.multimodalRunner == nil {
+				return MultimodalRunResponse{}, multimodalHTTPError{
+					status:  http.StatusServiceUnavailable,
+					message: "runner controller is not configured",
+				}
+			}
+		} else {
+			runner, err := s.resolveRunnerInference(httpRequest, s.runnerController.Snapshot(), runnerID, control.RunnerInferenceChat)
+			if err != nil {
+				if !errors.Is(err, control.ErrRunnerNotFound) || s.multimodalRunner == nil {
+					status := http.StatusServiceUnavailable
+					switch {
+					case errors.Is(err, control.ErrRunnerNotFound):
+						status = http.StatusNotFound
+					case errors.Is(err, control.ErrRunnerExternal), errors.Is(err, control.ErrRunnerIncompatible), errors.Is(err, errRunnerSelfRoute):
+						status = http.StatusConflict
+					}
+					return MultimodalRunResponse{}, multimodalHTTPError{status: status, message: err.Error()}
+				}
+			} else {
+				if !strings.EqualFold(runner.Runtime, "litert") {
+					return MultimodalRunResponse{}, multimodalHTTPError{status: http.StatusConflict, message: "runner is not a LiteRT main runner"}
+				}
+				return runSelectedLiteRTMultimodal(httpRequest.Context(), runner, request)
+			}
+		}
+	}
 	if s.multimodalRunner == nil {
 		return MultimodalRunResponse{}, multimodalHTTPError{
-			status:  http.StatusServiceUnavailable,
-			message: "multimodal runner is not configured",
+			status:  http.StatusBadRequest,
+			message: "runnerId is required when no legacy multimodal runner is configured",
 		}
 	}
 	if strings.TrimSpace(request.Prompt) == "" {
@@ -149,7 +185,7 @@ func (s *Server) runMultimodalGenerate(
 		}
 	}
 
-	response, err := s.multimodalRunner(ctx, MultimodalRunRequest{
+	response, err := s.multimodalRunner(httpRequest.Context(), MultimodalRunRequest{
 		Prompt:                          request.Prompt,
 		ModelID:                         request.ModelID,
 		Backend:                         request.Backend,
@@ -178,6 +214,85 @@ func (s *Server) runMultimodalGenerate(
 	}
 
 	return response, nil
+}
+
+func runSelectedLiteRTMultimodal(ctx context.Context, runner control.RunnerSnapshot, request MultimodalGenerateRequest) (MultimodalRunResponse, error) {
+	if strings.TrimSpace(request.Prompt) == "" {
+		return MultimodalRunResponse{}, multimodalHTTPError{status: http.StatusBadRequest, message: "prompt is required"}
+	}
+	content := []map[string]any{{"type": "text", "text": request.Prompt}}
+	for index, attachment := range request.Attachments {
+		decoded, err := decodeAttachmentData(attachment.DataBase64)
+		if err != nil {
+			return MultimodalRunResponse{}, multimodalHTTPError{status: http.StatusBadRequest, message: fmt.Sprintf("decode attachment %d: %v", index+1, err)}
+		}
+		if len(decoded) > maxMultimodalAttachmentBytes {
+			return MultimodalRunResponse{}, multimodalHTTPError{status: http.StatusBadRequest, message: fmt.Sprintf("attachment %d is too large", index+1)}
+		}
+		mimeType := strings.TrimSpace(attachment.MimeType)
+		if mimeType == "" {
+			mimeType = mime.TypeByExtension(filepath.Ext(attachment.Name))
+		}
+		if strings.HasPrefix(mimeType, "audio/") {
+			content = append(content, map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": base64.StdEncoding.EncodeToString(decoded), "format": strings.TrimPrefix(mimeType, "audio/")}})
+			continue
+		}
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
+		content = append(content, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(decoded)}})
+	}
+	model := strings.TrimSpace(runner.ModelID)
+	if model == "" {
+		model = runner.ID
+	}
+	body := map[string]any{
+		"model":    model,
+		"messages": []map[string]any{{"role": "user", "content": content}},
+		"stream":   false,
+	}
+	if request.MaxNumTokens > 0 {
+		body["max_completion_tokens"] = request.MaxNumTokens
+	}
+	if request.TopK > 0 {
+		body["top_k"] = request.TopK
+	}
+	if request.TopP != nil {
+		body["top_p"] = request.TopP
+	}
+	if request.Temperature != nil {
+		body["temperature"] = request.Temperature
+	}
+	if request.Seed != 0 {
+		body["seed"] = request.Seed
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return MultimodalRunResponse{}, multimodalHTTPError{status: http.StatusInternalServerError, message: "encode multimodal request"}
+	}
+	target, err := rerankTargetURL(runner.Upstream)
+	if err != nil {
+		return MultimodalRunResponse{}, multimodalHTTPError{status: http.StatusServiceUnavailable, message: "runner upstream is invalid"}
+	}
+	upstreamRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(encoded))
+	if err != nil {
+		return MultimodalRunResponse{}, multimodalHTTPError{status: http.StatusBadGateway, message: "run multimodal prompt"}
+	}
+	upstreamRequest.Header.Set("Content-Type", "application/json")
+	response, err := runnerInferenceHTTPClient.Do(upstreamRequest)
+	if err != nil {
+		return MultimodalRunResponse{}, multimodalHTTPError{status: http.StatusBadGateway, message: "run multimodal prompt"}
+	}
+	defer response.Body.Close()
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxRerankUpstreamResponseBytes+1))
+	if err != nil || len(responseBody) > maxRerankUpstreamResponseBytes || response.StatusCode < 200 || response.StatusCode >= 300 {
+		return MultimodalRunResponse{}, multimodalHTTPError{status: http.StatusBadGateway, message: "run multimodal prompt"}
+	}
+	var completion chatRerankResponse
+	if json.Unmarshal(responseBody, &completion) != nil || len(completion.Choices) == 0 {
+		return MultimodalRunResponse{}, multimodalHTTPError{status: http.StatusBadGateway, message: "decode multimodal response"}
+	}
+	return MultimodalRunResponse{Text: completion.Choices[0].Message.Content}, nil
 }
 
 func multimodalErrorResponse(err error) (int, string) {

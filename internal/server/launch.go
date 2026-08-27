@@ -31,14 +31,15 @@ type launchPlanResponse struct {
 }
 
 type launchRunnerSpecResponse struct {
-	ID      string `json:"id,omitempty"`
-	Role    string `json:"role,omitempty"`
-	Runtime string `json:"runtime,omitempty"`
-	Backend string `json:"backend,omitempty"`
-	ModelID string `json:"modelId,omitempty"`
-	Host    string `json:"host,omitempty"`
-	Port    int    `json:"port,omitempty"`
-	Device  string `json:"device,omitempty"`
+	ID      string                  `json:"id,omitempty"`
+	Role    string                  `json:"role,omitempty"`
+	Runtime string                  `json:"runtime,omitempty"`
+	Backend string                  `json:"backend,omitempty"`
+	ModelID string                  `json:"modelId,omitempty"`
+	Host    string                  `json:"host,omitempty"`
+	Port    int                     `json:"port,omitempty"`
+	Device  string                  `json:"device,omitempty"`
+	LiteRT  *control.LiteRTSettings `json:"litert,omitempty"`
 }
 
 func (s *Server) handleLaunchDiscovery(w http.ResponseWriter, r *http.Request) {
@@ -69,12 +70,28 @@ func (s *Server) handleLaunchPlans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := publicLaunchPlan(plan)
-	if plan.BlockedPort > 0 && s.launchRecovery != nil {
+	if plan.BlockedPort > 0 && s.launchRecovery != nil && !s.managedRunnerOwnsPort(plan.BlockedPort) {
 		response.Recovery, _ = s.launchRecovery.CandidateForPlannedPort(r.Context(), plan.BlockedPort)
 	}
 	WriteActionJSON(w, struct {
 		Plan launchPlanResponse `json:"plan"`
 	}{Plan: response})
+}
+
+func (s *Server) managedRunnerOwnsPort(port int) bool {
+	if s.runnerController == nil {
+		return false
+	}
+	for _, runner := range s.runnerController.Snapshot().Runners {
+		if !runner.Launch || runner.Port != port {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(runner.State)) {
+		case "running", "starting", "restarting":
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +233,7 @@ func publicLaunchPlan(plan launch.Plan) launchPlanResponse {
 		Spec: launchRunnerSpecResponse{
 			ID: plan.Spec.ID, Role: plan.Spec.Role, Runtime: plan.Spec.Runtime, Backend: plan.Spec.Backend,
 			ModelID: plan.Spec.ModelID, Host: plan.Spec.Host, Port: plan.Spec.Port, Device: plan.Spec.Device,
+			LiteRT: clonePublicLiteRTSettings(plan.Spec.LiteRT),
 		},
 		Argv: nonNilStrings(plan.Argv), DisplayCommand: plan.DisplayCommand,
 		RequestedPort: plan.RequestedPort, BlockedPort: plan.BlockedPort,
@@ -227,6 +245,18 @@ func publicLaunchPlan(plan launch.Plan) launchPlanResponse {
 	}
 	response.Upstream = safeLoopbackUpstream(plan.Spec, plan.Upstream)
 	return response
+}
+
+func clonePublicLiteRTSettings(settings *control.LiteRTSettings) *control.LiteRTSettings {
+	if settings == nil {
+		return nil
+	}
+	clone := *settings
+	clone.UpstreamDefaults = append([]string(nil), settings.UpstreamDefaults...)
+	if clone.UpstreamDefaults == nil {
+		clone.UpstreamDefaults = []string{}
+	}
+	return &clone
 }
 
 func nonNilStrings(values []string) []string {

@@ -144,9 +144,12 @@ func (m *Model) applyChatSessionToWorkspace(session chatSessionSnapshot) {
 	m.chatWorkspace.state.systemField.SetValue(session.SystemPrompt)
 	m.chatWorkspace.state.temperature = floatSettingString(session.Temperature)
 	m.chatWorkspace.state.topP = floatSettingString(session.TopP)
+	m.chatWorkspace.state.topK = intSettingString(session.TopK)
+	m.chatWorkspace.state.seed = intSettingString(session.Seed)
 	m.chatWorkspace.state.maxTokens = intSettingString(session.MaxTokens)
 	m.chatWorkspace.state.stream = session.Stream
 	m.chatWorkspace.state.thinking = session.Thinking
+	m.chatWorkspace.state.reasoningEffort = chatReasoningEffortValue(session.ReasoningEffort)
 	m.chatWorkspace.state.thinkingText = session.ThinkingText
 	m.chatWorkspace.state.showThinking = session.ShowThinking
 	msgs := make([]chatMessage, len(session.Messages))
@@ -194,10 +197,13 @@ type chatMutationSnapshot struct {
 	runnerID         string
 	commandPopup     bool
 	thinking         bool
+	reasoningEffort  string
 	showThinking     bool
 	thinkingText     string
 	temperature      string
 	topP             string
+	topK             string
+	seed             string
 	maxTokens        string
 	stream           bool
 	scrollBox        ScrollBox
@@ -237,10 +243,13 @@ func (m Model) chatMutationSnapshot() chatMutationSnapshot {
 		runnerID:         m.chatWorkspace.state.runnerID,
 		commandPopup:     m.chatWorkspace.state.commandPopup,
 		thinking:         m.chatWorkspace.state.thinking,
+		reasoningEffort:  m.chatWorkspace.state.reasoningEffort,
 		showThinking:     m.chatWorkspace.state.showThinking,
 		thinkingText:     m.chatWorkspace.state.thinkingText,
 		temperature:      m.chatWorkspace.state.temperature,
 		topP:             m.chatWorkspace.state.topP,
+		topK:             m.chatWorkspace.state.topK,
+		seed:             m.chatWorkspace.state.seed,
 		maxTokens:        m.chatWorkspace.state.maxTokens,
 		stream:           m.chatWorkspace.state.stream,
 		scrollBox:        m.chatWorkspace.state.scrollBox,
@@ -266,10 +275,13 @@ func (m *Model) restoreChatMutationSnapshot(snapshot chatMutationSnapshot) {
 	m.chatWorkspace.state.runnerID = snapshot.runnerID
 	m.chatWorkspace.state.commandPopup = snapshot.commandPopup
 	m.chatWorkspace.state.thinking = snapshot.thinking
+	m.chatWorkspace.state.reasoningEffort = snapshot.reasoningEffort
 	m.chatWorkspace.state.showThinking = snapshot.showThinking
 	m.chatWorkspace.state.thinkingText = snapshot.thinkingText
 	m.chatWorkspace.state.temperature = snapshot.temperature
 	m.chatWorkspace.state.topP = snapshot.topP
+	m.chatWorkspace.state.topK = snapshot.topK
+	m.chatWorkspace.state.seed = snapshot.seed
 	m.chatWorkspace.state.maxTokens = snapshot.maxTokens
 	m.chatWorkspace.state.stream = snapshot.stream
 	m.chatWorkspace.state.scrollBox = snapshot.scrollBox

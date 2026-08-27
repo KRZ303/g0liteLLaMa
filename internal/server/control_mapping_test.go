@@ -16,13 +16,17 @@ func TestRunnerControlMappingsKeepTransportWireShape(t *testing.T) {
 	var request runnerSpecRequest
 	if err := json.Unmarshal([]byte(`{
 		"id":"runner-1","modelPath":"/models/main.gguf","modelId":"main",
-		"device":"GPU.0","commandLine":"serve --port 9999","restartPolicy":"on-failure"
+		"device":"GPU.0","commandLine":"serve --port 9999","restartPolicy":"on-failure",
+		"litert":{"backend":"gpu","gpuDecodeStepsPerSync":7,"upstreamDefaults":["cache"]}
 	}`), &request); err != nil {
 		t.Fatalf("decode runner request: %v", err)
 	}
 	mapped := request.toControl()
 	if mapped.ModelPath != "/models/main.gguf" || mapped.Device != "GPU.0" || mapped.CommandLine != "serve --port 9999" || mapped.RestartPolicy != "on-failure" {
 		t.Fatalf("mapped runner request = %#v", mapped)
+	}
+	if mapped.LiteRT == nil || mapped.LiteRT.Backend != "gpu" || mapped.LiteRT.GPUDecodeStepsPerSync != 7 || !reflect.DeepEqual(mapped.LiteRT.UpstreamDefaults, []string{"cache"}) {
+		t.Fatalf("mapped LiteRT settings = %#v", mapped.LiteRT)
 	}
 
 	checkedAt := time.Date(2026, time.July, 10, 5, 5, 0, 0, time.UTC)
@@ -45,6 +49,7 @@ func TestRunnerControlMappingsKeepTransportWireShape(t *testing.T) {
 		Upstream:        "http://user:secret@127.0.0.1:9999/private?token=secret",
 		LastError:       diagnostic,
 		Detail:          diagnostic,
+		LiteRT:          &control.LiteRTSettings{Backend: "cpu", UpstreamDefaults: []string{"cache"}},
 	}
 	body, err := json.Marshal(runnerSnapshotListResponseFromControl(control.RunnerSnapshotResponse{
 		Runners: []control.RunnerSnapshot{runnerSnapshot},
@@ -54,7 +59,7 @@ func TestRunnerControlMappingsKeepTransportWireShape(t *testing.T) {
 		t.Fatalf("encode runner response: %v", err)
 	}
 	text := string(body)
-	for _, field := range []string{"modelPath", "modelId", "device", "lastHealthCheck", "restartPolicy"} {
+	for _, field := range []string{"modelPath", "modelId", "device", "lastHealthCheck", "restartPolicy", "litert"} {
 		if !strings.Contains(text, `"`+field+`"`) {
 			t.Fatalf("response missing wire field %q: %s", field, text)
 		}

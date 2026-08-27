@@ -15,7 +15,7 @@ type wizardCommandExtra struct {
 func optionLabel(option wizardCLIOption) string { return apidata.OptionLabel(option) }
 
 func wizardOptionDisplayName(option wizardCLIOption) string {
-	return strings.TrimLeft(optionLabel(option), "-")
+	return fallback(strings.TrimLeft(optionLabel(option), "-"), option.ID)
 }
 
 func wizardOptionButtonText(option wizardCLIOption) string {

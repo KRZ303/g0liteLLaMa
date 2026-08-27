@@ -496,16 +496,22 @@ type Discovery struct {
 
 // Plan is a server-built launch plan. Argv and DisplayCommand are
 // server-provided and rendered verbatim.
+type LaunchLiteRTSettings struct {
+	GPUDecodeStepsPerSync int      `json:"gpuDecodeStepsPerSync"`
+	UpstreamDefaults      []string `json:"upstreamDefaults"`
+}
+
 type Plan struct {
-	ID             string       `json:"id"`
-	ExpiresAt      time.Time    `json:"expiresAt"`
-	Spec           RunnerSpec   `json:"spec"`
-	Argv           []string     `json:"argv"`
-	DisplayCommand string       `json:"displayCommand"`
-	Upstream       string       `json:"upstream"`
-	RequestedPort  int          `json:"requestedPort"`
-	BlockedPort    int          `json:"blockedPort,omitempty"`
-	Warnings       []string     `json:"warnings"`
-	Blockers       []string     `json:"blockers"`
-	Model          CatalogEntry `json:"model"`
+	ID             string                `json:"id"`
+	ExpiresAt      time.Time             `json:"expiresAt"`
+	Spec           RunnerSpec            `json:"spec"`
+	Argv           []string              `json:"argv"`
+	DisplayCommand string                `json:"displayCommand"`
+	Upstream       string                `json:"upstream"`
+	RequestedPort  int                   `json:"requestedPort"`
+	BlockedPort    int                   `json:"blockedPort,omitempty"`
+	Warnings       []string              `json:"warnings"`
+	Blockers       []string              `json:"blockers"`
+	Model          CatalogEntry          `json:"model"`
+	LiteRT         *LaunchLiteRTSettings `json:"litert,omitempty"`
 }

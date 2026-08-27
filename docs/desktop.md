@@ -57,10 +57,10 @@ GTK, a tray implementation, and the selected package backend).
 
 ## Installation, CLI, and application data
 
-The application icon starts `g0litellama-desktop`; the installed
-`g0litellama` beside it is the controller sidecar and the supported TUI,
-`--desktop`, and `--headless` command. Installers do not silently elevate or
-edit `PATH`.
+The application icon starts `g0litellama-desktop`. The installed
+`g0litellama` beside it is the controller sidecar and supports `--desktop` and
+`--headless`. The separate thin CLI release provides `g0litellama-tui` for the
+terminal UI. Installers do not silently elevate or edit `PATH`.
 
 On macOS, use the command inside the installed bundle directly or make an
 explicit user-owned link:

@@ -191,6 +191,68 @@ func TestWizardProfileSaveRoundTripsThroughProfileRoutes(t *testing.T) {
 	}
 }
 
+func TestWizardGPUDecodeStepsRoundTripThroughProfilesAndPlans(t *testing.T) {
+	core := newFakeCore(t)
+	core.plan = map[string]any{
+		"id": "plan-gpu",
+		"spec": map[string]any{
+			"id": "LR-M-1", "runtime": "litert", "backend": "gpu", "role": "main",
+			"modelId": "gemma4-litert", "host": "127.0.0.1", "port": 9482,
+			"litert": map[string]any{"gpuDecodeStepsPerSync": 7, "upstreamDefaults": []string{}},
+		},
+		"argv": []string{"litert-lm", "serve"}, "displayCommand": "litert-lm serve",
+	}
+	model := sized(t, newTestModel(t, core))
+	model.launchWorkspace.state.backend = "gpu"
+	model.launchWorkspace.state.optionOverrides = map[string]string{"gpu-decode-steps-per-sync": "7"}
+
+	(&model).dispatchWizardProfile(model.wizardProfile(), false)
+	if body := core.lastBody("POST /g0litellama/v1/launch/profiles"); !strings.Contains(body, `"gpu-decode-steps-per-sync":"7"`) {
+		t.Fatalf("profile body = %s", body)
+	}
+	profile, ok := model.wizardProfileFor("litert", "gpu", "")
+	if !ok || profile.OptionOverrides["gpu-decode-steps-per-sync"] != "7" {
+		t.Fatalf("canonical profile response = %#v, present %t", profile, ok)
+	}
+	plan, err := model.wizardRunnerPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := core.lastBody("POST /g0litellama/v1/launch/plans"); !strings.Contains(body, `"gpu-decode-steps-per-sync":"7"`) {
+		t.Fatalf("plan body = %s", body)
+	}
+	if plan.LiteRT == nil || plan.LiteRT.GPUDecodeStepsPerSync != 7 {
+		t.Fatalf("plan LiteRT response = %#v", plan.LiteRT)
+	}
+}
+
+func TestWizardGPUDecodeStepsOmissionKeepsUpstreamDefault(t *testing.T) {
+	core := newFakeCore(t)
+	core.plan = map[string]any{
+		"id": "plan-gpu-default",
+		"spec": map[string]any{
+			"id": "LR-M-1", "runtime": "litert", "backend": "gpu", "role": "main",
+			"modelId": "gemma4-litert", "host": "127.0.0.1", "port": 9482,
+			"litert": map[string]any{"gpuDecodeStepsPerSync": 0, "upstreamDefaults": []string{"gpuDecodeStepsPerSync"}},
+		},
+		"argv": []string{"litert-lm", "serve"}, "displayCommand": "litert-lm serve",
+	}
+	model := sized(t, newTestModel(t, core))
+	model.launchWorkspace.state.backend = "gpu"
+	model.launchWorkspace.state.optionOverrides = map[string]string{}
+
+	plan, err := model.wizardRunnerPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := core.lastBody("POST /g0litellama/v1/launch/plans"); strings.Contains(body, "gpu-decode-steps-per-sync") {
+		t.Fatalf("omitted option entered plan request: %s", body)
+	}
+	if plan.LiteRT == nil || plan.LiteRT.GPUDecodeStepsPerSync != 0 || !containsString(plan.LiteRT.UpstreamDefaults, "gpuDecodeStepsPerSync") {
+		t.Fatalf("omitted plan LiteRT response = %#v", plan.LiteRT)
+	}
+}
+
 // TestSetupActionsGoThroughRoutes proves runtime install, model download,
 // backend probe, and backend override all hit their HTTP routes.
 func TestSetupActionsGoThroughRoutes(t *testing.T) {

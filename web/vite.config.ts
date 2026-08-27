@@ -1,6 +1,11 @@
+import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig, type Plugin } from 'vite';
+
+// `$lib` mirrors the SvelteKit convention so shadcn-svelte components resolve
+// the same way in Vite, svelte-check, and the TypeScript compiler.
+const libDirectory = fileURLToPath(new URL('./src/lib', import.meta.url));
 
 const productionDevOriginSentinel = 'http://production-must-not-use-dev-origin.invalid';
 
@@ -29,6 +34,11 @@ export default defineConfig(({ command }) => {
       ? { 'import.meta.env.VITE_G0LITELLAMA_ORIGIN': JSON.stringify(productionDevOriginSentinel) }
       : undefined,
     plugins: [tailwindcss(), svelte(), ...(productionBuild ? [assertProductionSessionBoundary()] : [])],
+    resolve: {
+      alias: {
+        $lib: libDirectory,
+      },
+    },
     build: {
       outDir: 'dist',
       emptyOutDir: true,

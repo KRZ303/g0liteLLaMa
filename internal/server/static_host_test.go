@@ -71,6 +71,19 @@ func TestStaticSPAHostRoutesCacheCSPAndCompression(t *testing.T) {
 	}
 }
 
+func TestStaticSPAHostDevelopmentCSPAllowsMCPHelper(t *testing.T) {
+	handler := New(Options{
+		ServeUI:         true,
+		UIAssets:        fstest.MapFS{"index.html": {Data: []byte("desktop")}},
+		AllowDevScripts: true,
+	}).Handler()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if got := rec.Header().Get("Content-Security-Policy"); got != desktopDevCSP {
+		t.Fatalf("development CSP = %q, want %q", got, desktopDevCSP)
+	}
+}
+
 func TestStaticSPAHostPreservesErrorsAndRejectsTraversal(t *testing.T) {
 	assets := fstest.MapFS{"index.html": {Data: []byte("INDEX")}}
 	upstream := httptest.NewServer(http.NotFoundHandler())

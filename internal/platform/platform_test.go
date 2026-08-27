@@ -1,21 +1,104 @@
 package platform
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
+
+	"g0litellama/internal/runtimeconfig"
 )
 
-func TestBackendEvidenceForRunningRuntimeEnablesLiteRTBackends(t *testing.T) {
+func TestBackendEvidenceFromProbesRequiresCompleteLiveProof(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "backends.json")
+	candidate := "litert-test"
+	generation := filepath.ToSlash(filepath.Join(".generations", candidate, "generation-test"))
+	generationRoot := filepath.Join(root, "litert-runtimes", filepath.FromSlash(generation))
+	executable := filepath.Join(generationRoot, "bin", "litert-lm")
+	model := filepath.Join(root, "gemma.litertlm")
+	receipt := filepath.Join(generationRoot, ".complete.json")
+	engine := filepath.Join(generationRoot, "tool", "litert-lm", "lib", "python3.13", "site-packages", "litert_lm", "engine.py")
+	compatibility := filepath.Join(generationRoot, ".g0litellama-litert-v015-compat.json")
+	runtimeBytes, modelBytes := []byte("runtime"), []byte("model")
+	for name, contents := range map[string][]byte{
+		executable: runtimeBytes, model: modelBytes, receipt: []byte("receipt"),
+		engine: []byte("patched engine"), compatibility: []byte("compatibility receipt"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, contents, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selection := fmt.Sprintf(`{"schemaVersion":1,"candidate":%q,"generation":%q}`, candidate, generation)
+	if err := os.WriteFile(filepath.Join(root, "litert-runtimes", ".selected"), []byte(selection), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtimeSum, modelSum := sha256.Sum256(runtimeBytes), sha256.Sum256(modelBytes)
+	fileIdentity := func(name string) runtimeconfig.FileIdentity {
+		contents, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runtimeconfig.FileIdentity{Path: name, SHA256: fmt.Sprintf("%x", sha256.Sum256(contents))}
+	}
+	if err := runtimeconfig.SetAuthoritativeBackendResult(path, "litert", "cpu", runtimeconfig.BackendResult{
+		Working: true, Command: "litert-lm run gemma4 --backend=cpu --prompt=ok", Model: model,
+		ModelID: "gemma4", ModelSHA256: fmt.Sprintf("%x", modelSum), RuntimeExecutable: executable,
+		RuntimeSHA256: fmt.Sprintf("%x", runtimeSum), Protocol: "litert-run-v1", Tested: time.Now().UTC().Format(time.RFC3339), Output: "generated token",
+		Modalities: []string{"text"},
+		ManagedRuntime: &runtimeconfig.ManagedRuntimeIdentity{
+			Candidate: candidate, Generation: generation,
+			GenerationReceipt: fileIdentity(receipt), PatchedEngine: fileIdentity(engine), CompatibilityReceipt: fileIdentity(compatibility),
+			RuntimeVersion: "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtimeconfig.SetBackendResult(path, "litert", "gpu", runtimeconfig.BackendResult{
+		Working: true, Command: "litert-lm --version", Model: "gemma4",
+		Tested: "2026-08-08T10:00:00Z", Output: "litert-lm 0.15.0",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtimeconfig.SetBackendResult(path, "litert", "npu", runtimeconfig.BackendResult{
+		Working: false, Model: "gemma4", Tested: "2026-08-08T10:00:00Z", Output: "delegate rejected model",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := runtimeconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evidence := BackendEvidenceFromProbes(status)
+	assertBackendEvidence(t, evidence, "cpu", "available")
+	assertBackendEvidence(t, evidence, "gpu", "unavailable")
+	assertBackendEvidence(t, evidence, "npu", "unavailable")
+	assertBackendEvidence(t, evidence, "cuda", "not-a-litert-backend")
+	if detail := backendDetail(t, evidence, "gpu"); !strings.Contains(detail, "0.15.0") {
+		t.Fatalf("gpu detail = %q, want rejected version output", detail)
+	}
+	if detail := backendDetail(t, evidence, "npu"); !strings.Contains(detail, "delegate rejected model") {
+		t.Fatalf("npu detail = %q, want probe failure", detail)
+	}
+}
+
+func TestBackendEvidenceForRunningRuntimeKeepsLiteRTBackendsUnknown(t *testing.T) {
 	t.Parallel()
 
 	evidence := BackendEvidenceForRuntime("running")
 
-	assertBackendEvidence(t, evidence, "cpu", "available")
-	assertBackendEvidence(t, evidence, "gpu", "available")
-	assertBackendEvidence(t, evidence, "npu", "available")
+	assertBackendEvidence(t, evidence, "cpu", "unknown")
+	assertBackendEvidence(t, evidence, "gpu", "unknown")
+	assertBackendEvidence(t, evidence, "npu", "unknown")
 	assertBackendEvidence(t, evidence, "cuda", "not-a-litert-backend")
 }
 
@@ -26,20 +109,6 @@ func TestBackendEvidenceForUnavailableRuntimeDisablesLiteRTBackends(t *testing.T
 
 	assertBackendEvidence(t, evidence, "cpu", "unavailable")
 	assertBackendEvidence(t, evidence, "gpu", "unavailable")
-	assertBackendEvidence(t, evidence, "npu", "unavailable")
-	assertBackendEvidence(t, evidence, "cuda", "not-a-litert-backend")
-}
-
-func TestBackendEvidenceFromModelIDsUsesAdvertisedServerBackends(t *testing.T) {
-	t.Parallel()
-
-	evidence := BackendEvidenceFromModelIDs(
-		"gemma4-e2b",
-		[]string{"gemma4-e2b", "gemma4-e2b,gpu"},
-	)
-
-	assertBackendEvidence(t, evidence, "cpu", "available")
-	assertBackendEvidence(t, evidence, "gpu", "available")
 	assertBackendEvidence(t, evidence, "npu", "unavailable")
 	assertBackendEvidence(t, evidence, "cuda", "not-a-litert-backend")
 }
@@ -265,6 +334,17 @@ func assertBackendEvidence(
 	}
 
 	t.Fatalf("backend %q not found in %#v", backend, evidence)
+}
+
+func backendDetail(t *testing.T, evidence []BackendEvidence, backend string) string {
+	t.Helper()
+	for _, item := range evidence {
+		if item.Backend == backend {
+			return item.Detail
+		}
+	}
+	t.Fatalf("backend %q not found in %#v", backend, evidence)
+	return ""
 }
 
 func writeExecutableFile(t *testing.T, path string) {

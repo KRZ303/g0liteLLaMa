@@ -2,72 +2,73 @@ package server
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"g0litellama/internal/runtimeconfig"
 )
 
-func TestModelsEndpointHandlesBaseAndV1Upstreams(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		upstream string
-		want     string
-	}{
-		{
-			name:     "base upstream",
-			upstream: "http://127.0.0.1:9381",
-			want:     "http://127.0.0.1:9381/v1/models",
-		},
-		{
-			name:     "v1 upstream",
-			upstream: "http://127.0.0.1:9381/v1",
-			want:     "http://127.0.0.1:9381/v1/models",
-		},
-		{
-			name:     "v1 upstream with trailing slash",
-			upstream: "http://127.0.0.1:9381/v1/",
-			want:     "http://127.0.0.1:9381/v1/models",
-		},
-	}
-
-	for _, tt := range tests {
-		tt := tt
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			got, err := modelsEndpoint(tt.upstream)
-			if err != nil {
-				t.Fatalf("modelsEndpoint() error = %v", err)
-			}
-			if got != tt.want {
-				t.Fatalf("modelsEndpoint() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestReportBackendsUsesCurrentModelStatus(t *testing.T) {
-	t.Parallel()
-
-	modelsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/models" {
-			t.Fatalf("path = %q, want /v1/models", r.URL.Path)
+func TestReportBackendsUsesCompleteLiveProbeEvidence(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "backends.json")
+	candidate := "litert-test"
+	generation := filepath.ToSlash(filepath.Join(".generations", candidate, "generation-test"))
+	generationRoot := filepath.Join(root, "litert-runtimes", filepath.FromSlash(generation))
+	executable := filepath.Join(generationRoot, "bin", "litert-lm")
+	model := filepath.Join(root, "model.litertlm")
+	receipt := filepath.Join(generationRoot, ".complete.json")
+	engine := filepath.Join(generationRoot, "tool", "litert-lm", "lib", "python3.13", "site-packages", "litert_lm", "engine.py")
+	compatibility := filepath.Join(generationRoot, ".g0litellama-litert-v015-compat.json")
+	runtimeBytes, modelBytes := []byte("runtime"), []byte("model")
+	for name, contents := range map[string][]byte{
+		executable: runtimeBytes, model: modelBytes, receipt: []byte("receipt"),
+		engine: []byte("patched engine"), compatibility: []byte("compatibility receipt"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		w.Header().Set("content-type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"runtime-model,gpu"}]}`))
-	}))
-	defer modelsServer.Close()
-
-	backends, err := ReportBackends(context.Background(), modelsServer.URL, "runtime-model")
-	if err != nil {
-		t.Fatalf("report backends: %v", err)
+		if err := os.WriteFile(name, contents, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
+	selection := fmt.Sprintf(`{"schemaVersion":1,"candidate":%q,"generation":%q}`, candidate, generation)
+	if err := os.WriteFile(filepath.Join(root, "litert-runtimes", ".selected"), []byte(selection), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtimeSum, modelSum := sha256.Sum256(runtimeBytes), sha256.Sum256(modelBytes)
+	fileIdentity := func(name string) runtimeconfig.FileIdentity {
+		contents, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runtimeconfig.FileIdentity{Path: name, SHA256: fmt.Sprintf("%x", sha256.Sum256(contents))}
+	}
+	err := runtimeconfig.SetAuthoritativeBackendResult(path, "litert", "gpu", runtimeconfig.BackendResult{
+		Working: true, Command: "litert-lm run runtime-model --backend=gpu --prompt=ok",
+		Model: model, ModelID: "runtime-model", ModelSHA256: fmt.Sprintf("%x", modelSum),
+		RuntimeExecutable: executable, RuntimeSHA256: fmt.Sprintf("%x", runtimeSum),
+		Protocol: "litert-run-v1", Tested: time.Now().UTC().Format(time.RFC3339), Output: "generated token",
+		Modalities: []string{"text"},
+		ManagedRuntime: &runtimeconfig.ManagedRuntimeIdentity{
+			Candidate: candidate, Generation: generation,
+			GenerationReceipt: fileIdentity(receipt), PatchedEngine: fileIdentity(engine), CompatibilityReceipt: fileIdentity(compatibility),
+			RuntimeVersion: "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := runtimeconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backends := ReportBackends(status)
 
 	foundGPU := false
 	for _, backend := range backends {
@@ -76,7 +77,15 @@ func TestReportBackendsUsesCurrentModelStatus(t *testing.T) {
 		}
 	}
 	if !foundGPU {
-		t.Fatalf("backend evidence = %#v, want gpu available from current model id", backends)
+		t.Fatalf("backend evidence = %#v, want gpu available from live model probe", backends)
+	}
+}
+
+func TestRunLiteRTMultimodalDoesNotFallBackToPATH(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	_, err := RunLiteRTMultimodal(context.Background(), LiteRTMultimodalConfig{}, MultimodalRunRequest{Prompt: "x"})
+	if err == nil || !strings.Contains(err.Error(), "selected managed LiteRT executable is unavailable") {
+		t.Fatalf("error = %v", err)
 	}
 }
 

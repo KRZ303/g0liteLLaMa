@@ -50,6 +50,31 @@ func TestBackendProbeRouteCompletesTask(t *testing.T) {
 	}
 }
 
+func TestBackendProbeRouteSeparatesManagedAndDiagnosticProbes(t *testing.T) {
+	bus := store.NewCommandBus(store.AppState{})
+	prober := &recordingBackendProber{}
+	handler := New(Options{CommandBus: bus, Operations: backendProbeOperations(bus, prober)}).Handler()
+	body := strings.NewReader(`{
+		"managed":[{"runtime":"litert","backend":"cpu"}],
+		"diagnostics":[{"runtime":"litert","backend":"gpu","command":["litert-lm","--version"]}]
+	}`)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/g0litellama/v1/backend-probes", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var response struct {
+		TaskID string `json:"taskId"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, bus, response.TaskID, store.TaskCompleted)
+	if len(prober.requests) != 1 || len(prober.requests[0].Managed) != 1 || len(prober.requests[0].Diagnostics) != 1 {
+		t.Fatalf("probe requests = %#v", prober.requests)
+	}
+}
+
 func TestBackendProbeRouteReturnsCancellableTask(t *testing.T) {
 	bus := store.NewCommandBus(store.AppState{})
 	prober := newBlockingBackendProber()
@@ -86,6 +111,7 @@ func TestBackendProbeRouteRejectsInvalidAndOversizedBodiesBeforeTaskCreation(t *
 		want int
 	}{
 		{name: "unknown field", body: `{"unknown":true}`, want: http.StatusBadRequest},
+		{name: "caller command in managed probe", body: `{"managed":[{"runtime":"litert","backend":"cpu","command":["litert-lm","run"]}]}`, want: http.StatusBadRequest},
 		{name: "trailing value", body: `{"markFailed":true} {}`, want: http.StatusBadRequest},
 		{name: "oversized", body: `{"markFailed":false,"padding":"` + strings.Repeat("x", maxNativeRequestBytes) + `"}`, want: http.StatusRequestEntityTooLarge},
 	} {

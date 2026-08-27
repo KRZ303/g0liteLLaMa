@@ -61,6 +61,10 @@ test("setup page shows hardware and runtime recommendations", async ({ terminal 
   await scrollUntilVisible(terminal, "Recommended runtimes");
   await expect(terminal.getByText("Recommended runtimes", { strict: false })).toBeVisible();
   await expect(terminal.getByText("CPU fallback", { strict: false })).toBeVisible();
+  await expect(terminal.getByText("backends.json", { strict: false })).toBeVisible();
+  if (findText(terminal, "! API error:")) {
+    throw new Error("fixture setup endpoints must not return an API error");
+  }
 });
 
 test("launch wizard advanced options are explicit", async ({ terminal }) => {
@@ -72,7 +76,49 @@ test("launch wizard advanced options are explicit", async ({ terminal }) => {
 
   terminal.write("a");
   await expect(terminal.getByText("CLI Options", { strict: false })).toBeVisible();
-  await expect(terminal.getByText("host", { strict: false })).toBeVisible();
+  await expect(terminal.getByText("max-num-tokens", { strict: false })).toBeVisible();
+});
+
+test("LiteRT launch booleans preserve explicit off through mouse controls", async ({ terminal }) => {
+	await openWizardByKeyboard(terminal);
+	terminal.write("a");
+	await expect(terminal.getByText("speculative-decoding", { strict: false })).toBeVisible();
+	clickText(terminal, "speculative-decoding");
+	await expect(terminal.getByText("CLI Option speculative-decoding", { strict: false })).toBeVisible();
+	clickText(terminal, "off");
+	await expect(terminal.getByText("speculative-decoding", { strict: false })).toBeVisible();
+	await expect(terminal.getByText("off", { strict: false })).toBeVisible();
+	clickText(terminal, "Next page");
+	await expect(terminal.getByText("thinking", { strict: false })).toBeVisible();
+	clickText(terminal, "thinking");
+	await expect(terminal.getByText("CLI Option thinking", { strict: false })).toBeVisible();
+	clickText(terminal, "off");
+	await expect(terminal.getByText("thinking", { strict: false })).toBeVisible();
+	await expect(terminal.getByText("off", { strict: false })).toBeVisible();
+});
+
+test("LiteRT GPU decode steps validate and save through keyboard and mouse controls", async ({ terminal }) => {
+	await openWizardByKeyboard(terminal);
+	clickText(terminal, "gpu");
+	terminal.write("a");
+	await expect(terminal.getByText("gpu-decode-steps-per-sync", { strict: false })).toBeVisible();
+	clickText(terminal, "gpu-decode-steps-per-sync");
+	terminal.write("0");
+	terminal.keyPress(Key.Enter);
+	await expect(terminal.getByText("GPU decode steps must be at least 1.", { strict: false })).toBeVisible();
+	clickText(terminal, "Reset");
+	await waitForTextGone(terminal, "GPU decode steps must be at least 1.");
+	await expect(terminal.getByText("gpu-decode-steps-per-sync", { strict: false })).toBeVisible();
+
+	clickText(terminal, "gpu-decode-steps-per-sync");
+	await expect(terminal.getByText("CLI Option gpu-decode-steps-per-sync", { strict: false })).toBeVisible();
+	terminal.write("7");
+	terminal.keyPress(Key.Enter);
+	await expect(terminal.getByText("7", { strict: false })).toBeVisible();
+	clickText(terminal, "gpu-decode-steps-per-sync");
+	await expect(terminal.getByText("CLI Option gpu-decode-steps-per-sync", { strict: false })).toBeVisible();
+	clickText(terminal, "Save");
+	await expect(terminal.getByText("7", { strict: false })).toBeVisible();
 });
 
 // These two assert the longest header notice in the suite, which needs more
@@ -218,6 +264,17 @@ await expectRunnerOverview(terminal, "LR-M-1");
   await openChatSettings(terminal, "");
   await expect(terminal.getByText("Settings", { strict: false })).toBeVisible();
   await expect(terminal.getByText("Target: main", { strict: false })).toBeVisible();
+	await expect(terminal.getByText("Reasoning Effort: default", { strict: false })).toBeVisible();
+	await expect(terminal.getByText("Top K: default", { strict: false })).toBeVisible();
+	await expect(terminal.getByText("Seed: default", { strict: false })).toBeVisible();
+	if (findText(terminal, "Thinking:")) {
+		throw new Error("LiteRT chat settings must not show a second Thinking control");
+	}
+	terminal.keyPress(Key.Enter);
+	await expect(terminal.getByText("xhigh", { strict: false })).toBeVisible();
+	terminal.keyDown(3);
+	terminal.keyPress(Key.Enter);
+	await expect(terminal.getByText("Reasoning Effort: low", { strict: false })).toBeVisible();
   await expect(terminal.getByText("Stream: on", { strict: false })).toBeVisible();
   clickText(terminal, "Stream:");
   await expect(terminal.getByText("Settings", { strict: false })).toBeVisible();
@@ -229,10 +286,24 @@ await expectRunnerOverview(terminal, "LR-M-1");
   await expect(terminal.getByText("Stream: off", { strict: false })).toBeVisible();
   clickChatSettingsChoice(terminal, 0);
   await expect(terminal.getByText("Stream: on", { strict: false })).toBeVisible();
-  clickText(terminal, "Thinking:");
-  await expect(terminal.getByText("on", { strict: false })).toBeVisible();
-  await expect(terminal.getByText("off", { strict: false })).toBeVisible();
-  terminal.keyPress(Key.Escape);
+	clickText(terminal, "Reasoning Effort:");
+	await expect(terminal.getByText("minimal", { strict: false })).toBeVisible();
+	await expect(terminal.getByText("xhigh", { strict: false })).toBeVisible();
+	clickChatSettingsChoice(terminal, 2);
+	await expect(terminal.getByText("Reasoning Effort: minimal", { strict: false })).toBeVisible();
+	await waitForTextGone(terminal, "xhigh");
+	clickText(terminal, "Top K:");
+	await expect(terminal.getByText("custom...", { strict: false })).toBeVisible();
+	clickText(terminal, "custom...");
+	terminal.write("37");
+	terminal.keyPress(Key.Enter);
+	await expect(terminal.getByText("Top K: 37", { strict: false })).toBeVisible();
+	clickText(terminal, "Seed:");
+	await expect(terminal.getByText("42", { strict: false })).toBeVisible();
+	clickChatSettingsChoice(terminal, 3);
+	await expect(terminal.getByText("Seed: 42", { strict: false })).toBeVisible();
+	terminal.keyPress(Key.Escape);
+	await waitForTextGone(terminal, "Target: main");
 
   await openChatSettings(terminal);
   clickText(terminal, "Max Tokens:");
@@ -241,6 +312,7 @@ await expectRunnerOverview(terminal, "LR-M-1");
   terminal.write("777");
   await expect(terminal.getByText("777", { strict: false })).toBeVisible();
   terminal.keyPress(Key.Enter);
+	await expect(terminal.getByText("Max Tokens: 777", { strict: false })).toBeVisible();
 
   terminal.write("Hi 12345?! @ []");
   await expect(terminal.getByText("Hi 12345?! @ []", { strict: false })).toBeVisible();
@@ -250,7 +322,7 @@ await expectRunnerOverview(terminal, "LR-M-1");
   await expect(terminal.getByText("Hi 12345?! @ []", { strict: false })).toBeVisible();
 });
 
-test("chat thinking toggle affects sent request", async ({ terminal }) => {
+test("chat LiteRT reasoning effort affects sent request", async ({ terminal }) => {
 await openWizardByKeyboard(terminal);
 terminal.keyPress(Key.Enter);
 await expectRunnerOverview(terminal, "LR-M-1");
@@ -259,10 +331,10 @@ await expectRunnerOverview(terminal, "LR-M-1");
   await expect(terminal.getByText("Settings", { strict: false })).toBeVisible();
   await openChatSettings(terminal);
 	await expect(terminal.getByText("Settings", { strict: false })).toBeVisible();
-  clickText(terminal, "Thinking:");
-  await expect(terminal.getByText("Thinking: off", { strict: false })).toBeVisible();
-  clickChatSettingsChoice(terminal, 0);
-  await expect(terminal.getByText("Thinking: on", { strict: false })).toBeVisible();
+	clickText(terminal, "Reasoning Effort:");
+	clickChatSettingsChoice(terminal, 5);
+	await expect(terminal.getByText("Reasoning Effort: high", { strict: false })).toBeVisible();
+	await waitForTextGone(terminal, "xhigh");
   clickText(terminal, "Show Thinking");
 	clickText(terminal, ">");
 	await waitForTextGone(terminal, "Target: main");
@@ -401,12 +473,15 @@ await expectRunnerOverview(terminal, "LR-M-1");
   await openChatByKeyboard(terminal);
   await expect(terminal.getByText("Show Thinking", { strict: false })).toBeVisible();
   await openChatSettings(terminal);
-  clickText(terminal, "Thinking:");
-  await expect(terminal.getByText("Thinking: off", { strict: false })).toBeVisible();
-  clickChatSettingsChoice(terminal, 0);
-  await expect(terminal.getByText("Thinking: on", { strict: false })).toBeVisible();
+	clickText(terminal, "Reasoning Effort:");
+	clickChatSettingsChoice(terminal, 5);
+	await expect(terminal.getByText("Reasoning Effort: high", { strict: false })).toBeVisible();
+	await waitForTextGone(terminal, "xhigh");
   clickText(terminal, "Show Thinking");
   await expect(terminal.getByText("Thinking stream", { strict: false })).toBeVisible();
+	terminal.keyPress(Key.Escape);
+	await waitForTextGone(terminal, "Target: main");
+	clickText(terminal, "Ready. Input your prompt");
 
   terminal.write("show streamed thinking");
   terminal.keyPress(Key.Enter);
@@ -836,7 +911,7 @@ function clickChatSettingsChoice(terminal, index: number) {
   for (let y = rows.length - 1; y >= 0; y--) {
     const x = rows[y].indexOf("Settings");
     if (x >= 0) {
-      terminal.mousePress(x + 1, y + 11 + index);
+	  terminal.mousePress(x + 1, y + 13 + index);
       return;
     }
   }

@@ -223,6 +223,25 @@ func TestEvaluateRuntimeProbeCanMarkLikelyBackendMissing(t *testing.T) {
 	assertSource(t, record.Sources, "runtime-config:llamacpp/cuda13")
 }
 
+func TestEvaluateWorkingLlamaProbeMarksBackendAvailable(t *testing.T) {
+	t.Parallel()
+
+	status := loadStatus(t, `{
+		"version": 1,
+		"runtimes": {
+			"llamacpp": {
+				"metal": {"working": true, "output": "loaded Metal backend"}
+			}
+		}
+	}`)
+	report := Evaluate(hardware.Inventory{OS: "darwin"}, status)
+
+	record := findRecord(t, report.Backends, "llamacpp", "metal")
+	if record.State != StateAvailable || record.ProbeState != StateAvailable {
+		t.Fatalf("llama probe state = %#v, want available", record)
+	}
+}
+
 func TestEvaluateRuntimeProbeMatchesLegacyCUDAVersionWithoutMetadata(t *testing.T) {
 	t.Parallel()
 

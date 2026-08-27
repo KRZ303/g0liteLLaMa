@@ -3,13 +3,17 @@ package launch
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,17 +23,19 @@ import (
 	"g0litellama/internal/catalog"
 	"g0litellama/internal/control"
 	"g0litellama/internal/hardware"
+	"g0litellama/internal/litert"
 	"g0litellama/internal/platform"
 	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/runtimeinstaller"
 )
 
 var (
-	ErrPlanNotFound = errors.New("launch plan not found")
-	ErrPlanExpired  = errors.New("launch plan expired")
-	ErrPlanStale    = errors.New("launch plan is stale; request a new plan")
-	ErrPlanInUse    = errors.New("launch plan is already being consumed")
-	ErrInvalid      = errors.New("invalid launch selection")
+	ErrPlanNotFound         = errors.New("launch plan not found")
+	ErrPlanExpired          = errors.New("launch plan expired")
+	ErrPlanStale            = errors.New("launch plan is stale; request a new plan")
+	ErrPlanInUse            = errors.New("launch plan is already being consumed")
+	ErrInvalid              = errors.New("invalid launch selection")
+	ErrLiteRTNPUUnavailable = validationError{err: errors.New("LiteRT NPU is unavailable")}
 )
 
 type validationError struct{ err error }
@@ -119,7 +125,7 @@ func (s *Service) Discover(ctx context.Context) (Discovery, error) {
 	}
 	return DiscoverWith(DiscoveryInput{
 		RuntimeCandidates: candidates,
-		LiteRTExecutable:  s.liteRTExecutable(candidates),
+		LiteRTExecutable:  s.liteRTExecutable(),
 		LlamaRuntimeRoot:  s.config.LlamaRuntimeRoot,
 		Variants:          variants,
 		BackendStatus:     status,
@@ -307,6 +313,13 @@ func BuildPlan(input PlanInput) (Plan, error) {
 		return Plan{}, err
 	}
 	executable := strings.TrimSpace(input.LiteRTExecutable)
+	embeddingEngine := ""
+	if selection.Runtime == RuntimeLiteRT && selection.Role == RoleEmbedding {
+		executable, embeddingEngine, err = runtimeinstaller.LiteRTEmbeddingBridge(input.RuntimeCandidates)
+		if err != nil {
+			return Plan{}, err
+		}
+	}
 	backend := selection.Backend
 	deviceID := ""
 	deviceTarget := ""
@@ -358,10 +371,28 @@ func BuildPlan(input PlanInput) (Plan, error) {
 		ModelID: entry.ID, Host: "127.0.0.1", Port: port, Launch: true,
 		Upstream: "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
 	}
+	if selection.Runtime == RuntimeLiteRT && selection.Role == RoleMain {
+		settings, err := buildLiteRTSettings(selection, entry.TargetPath, liteRTRunnerConfigPath(input.RunnerRuntimeDir, id))
+		if err != nil {
+			return Plan{}, err
+		}
+		spec.LiteRT = &settings
+	}
 	if value, ok := selection.OptionOverrides["verbose"]; ok {
 		spec.Verbose = boolEnabled(value)
 	}
 	argv := BuildArgv(spec, selection, deviceID)
+	if selection.Runtime == RuntimeLiteRT && selection.Role == RoleEmbedding {
+		argv = []string{
+			executable,
+			"-host", spec.Host,
+			"-port", strconv.Itoa(spec.Port),
+			"-engine", embeddingEngine,
+			"-model", spec.ModelPath,
+			"-model-id", spec.ModelID,
+			"-backend", spec.Backend,
+		}
+	}
 	spec.Command = append([]string(nil), argv...)
 	plan := Plan{
 		Spec: spec, Argv: append([]string(nil), argv...), DisplayCommand: DisplayCommand(argv),
@@ -379,6 +410,13 @@ func BuildArgv(spec control.RunnerSpec, selection Selection, deviceID string) []
 	var args []string
 	if spec.Runtime == RuntimeLiteRT {
 		args = []string{spec.Executable, "serve", "--host", spec.Host, "--port", strconv.Itoa(spec.Port)}
+		if spec.LiteRT != nil && spec.LiteRT.ConfigPath != "" {
+			args = append(args, "--config", spec.LiteRT.ConfigPath)
+		}
+		if spec.Verbose {
+			args = append(args, "--verbose")
+		}
+		return append(args, selection.CustomArgs...)
 	} else {
 		args = []string{spec.Executable, "-m", spec.ModelPath, "--alias", firstNonEmpty(spec.ModelID, spec.ID), "--host", spec.Host, "--port", strconv.Itoa(spec.Port)}
 		removed := removedSet(selection.RemovedDefaults)
@@ -414,6 +452,100 @@ func BuildArgv(spec control.RunnerSpec, selection Selection, deviceID string) []
 	}
 	args = appendOptionOverrides(args, selection)
 	return append(args, selection.CustomArgs...)
+}
+
+func buildLiteRTSettings(selection Selection, modelPath, configPath string) (control.LiteRTSettings, error) {
+	settings := control.LiteRTSettings{Backend: selection.Backend, ConfigPath: configPath}
+	defaults := []string{"maxNumTokens", "cache", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"}
+	for id, value := range selection.OptionOverrides {
+		value = strings.TrimSpace(value)
+		removeDefault := ""
+		switch id {
+		case "max-num-tokens":
+			settings.MaxNumTokens, _ = strconv.Atoi(value)
+			if settings.MaxNumTokens < 1 {
+				return control.LiteRTSettings{}, errors.New("advanced option \"max-num-tokens\" must be at least 1")
+			}
+			removeDefault = "maxNumTokens"
+		case "cache":
+			settings.Cache = value
+			removeDefault = "cache"
+			if value == "disk" {
+				if !filepath.IsAbs(modelPath) {
+					return control.LiteRTSettings{}, errors.New("LiteRT-LM 0.15 disk cache requires an absolute local model path")
+				}
+				settings.CachePath = litert.DefaultDiskCachePath(modelPath)
+			}
+		case "cpu-thread-count":
+			settings.CPUThreadCount, _ = strconv.Atoi(value)
+			if settings.CPUThreadCount < 1 {
+				return control.LiteRTSettings{}, errors.New("advanced option \"cpu-thread-count\" must be at least 1")
+			}
+			removeDefault = "cpuThreadCount"
+		case "gpu-decode-steps-per-sync":
+			settings.GPUDecodeStepsPerSync, _ = strconv.Atoi(value)
+			if settings.GPUDecodeStepsPerSync < 1 {
+				return control.LiteRTSettings{}, errors.New("advanced option \"gpu-decode-steps-per-sync\" must be at least 1")
+			}
+			removeDefault = "gpuDecodeStepsPerSync"
+		case "speculative-decoding":
+			settings.SpeculativeDecoding = boolEnabled(value)
+			removeDefault = "speculativeDecoding"
+		case "activation-data-type":
+			settings.ActivationDataType = value
+			removeDefault = "activationDataType"
+		case "vision-backend":
+			settings.VisionBackend = value
+			removeDefault = "visionBackend"
+		case "audio-backend":
+			settings.AudioBackend = value
+			removeDefault = "audioBackend"
+		case "thinking":
+			settings.Thinking = boolEnabled(value)
+			removeDefault = "thinking"
+		case "thinking-budget":
+			settings.ThinkingBudget, _ = strconv.Atoi(value)
+			if settings.ThinkingBudget < -1 {
+				return control.LiteRTSettings{}, errors.New("advanced option \"thinking-budget\" must be at least -1")
+			}
+			removeDefault = "thinkingBudget"
+		}
+		if removeDefault != "" {
+			defaults = removeString(defaults, removeDefault)
+		}
+	}
+	if selection.Backend == "npu" {
+		if slices.Contains(defaults, "visionBackend") {
+			settings.VisionBackend = "npu"
+			defaults = removeString(defaults, "visionBackend")
+		}
+		if slices.Contains(defaults, "audioBackend") {
+			settings.AudioBackend = "npu"
+			defaults = removeString(defaults, "audioBackend")
+		}
+	}
+	settings.UpstreamDefaults = defaults
+	if err := litert.ValidateCacheBackend(settings.Cache, settings.Backend); err != nil {
+		return control.LiteRTSettings{}, err
+	}
+	return settings, nil
+}
+
+func liteRTRunnerConfigPath(root, id string) string {
+	if strings.TrimSpace(root) == "" {
+		root = filepath.Join(os.TempDir(), "g0litellama", "runners")
+	}
+	sum := sha256.Sum256([]byte(id))
+	return filepath.Join(root, hex.EncodeToString(sum[:16]), "config.json")
+}
+
+func removeString(values []string, value string) []string {
+	for index, item := range values {
+		if item == value {
+			return append(values[:index], values[index+1:]...)
+		}
+	}
+	return values
 }
 
 func DisplayCommand(args []string) string {
@@ -509,11 +641,17 @@ func (s *Service) currentPlanInput(ctx context.Context, selection Selection) (Pl
 	if err != nil {
 		return PlanInput{}, fmt.Errorf("load backend readiness: %w", err)
 	}
+	inv, err := s.hardwareInventory(ctx)
+	if err != nil {
+		return PlanInput{}, fmt.Errorf("detect hardware readiness: %w", err)
+	}
 	variants := FilterRuntimeVariants(s.cachedVariants(), status)
 	return PlanInput{
 		Selection: selection, Models: s.models(), Variants: variants, BackendStatus: status,
-		RuntimeCandidates: candidates, LiteRTExecutable: s.liteRTExecutable(candidates),
+		BackendReadiness:  backendreadiness.Evaluate(inv, status),
+		RuntimeCandidates: candidates, LiteRTExecutable: s.liteRTExecutable(),
 		ExistingRunners: append([]control.RunnerSnapshot(nil), runners.Runners...), PortBusy: s.config.PortBusy,
+		RunnerRuntimeDir: s.config.RunnerRuntimeDir,
 	}, nil
 }
 
@@ -558,13 +696,11 @@ func (s *Service) runtimeCandidates(ctx context.Context) ([]runtimeinstaller.Can
 	return s.config.RuntimeCandidates(ctx)
 }
 
-func (s *Service) liteRTExecutable(candidates []runtimeinstaller.Candidate) string {
+func (s *Service) liteRTExecutable() string {
 	if s.config.LiteRTExecutable != nil {
-		if executable := strings.TrimSpace(s.config.LiteRTExecutable()); executable != "" {
-			return executable
-		}
+		return strings.TrimSpace(s.config.LiteRTExecutable())
 	}
-	return runtimeinstaller.SelectedLiteRTExecutable(candidates)
+	return ""
 }
 
 func (s *Service) models() []catalog.Entry {
@@ -636,7 +772,7 @@ func validateSelection(selection Selection) error {
 	if !ValidRole(selection.Role) {
 		return fmt.Errorf("unsupported role %q", selection.Role)
 	}
-	if selection.Runtime == RuntimeLiteRT && selection.Role != RoleMain {
+	if selection.Runtime == RuntimeLiteRT && selection.Role == RoleReranking {
 		return fmt.Errorf("LiteRT-LM does not support %s runners", selection.Role)
 	}
 	if selection.Backend == "" {
@@ -658,6 +794,10 @@ func validateRuntimeSelection(input PlanInput, selection Selection) error {
 	if !contains(allowed, selection.Backend) {
 		return fmt.Errorf("unsupported %s backend %q", selection.Runtime, selection.Backend)
 	}
+	if selection.Runtime == RuntimeLiteRT && selection.Backend == "npu" &&
+		BackendReadinessState(input.BackendReadiness, RuntimeLiteRT, "npu", input.Variants) != backendreadiness.StateAvailable {
+		return fmt.Errorf("%w: authoritative Windows NPU evidence is required", ErrLiteRTNPUUnavailable)
+	}
 	if !input.BackendStatus.Visible(selection.Runtime, selection.Backend) {
 		return fmt.Errorf("%s backend %q is unavailable", selection.Runtime, selection.Backend)
 	}
@@ -670,6 +810,14 @@ func validateProfile(input PlanInput, selection Selection) error {
 	}
 	if err := ValidateOptions(selection); err != nil {
 		return err
+	}
+	if selection.Runtime == RuntimeLiteRT && selection.Role == RoleEmbedding {
+		if _, _, err := runtimeinstaller.LiteRTEmbeddingBridge(input.RuntimeCandidates); err != nil {
+			return err
+		}
+		if _, err := selectModel(input.Models, selection); err != nil {
+			return err
+		}
 	}
 	if selection.ModelID != "" {
 		if _, err := selectModel(input.Models, selection); err != nil {
@@ -707,6 +855,11 @@ func validateProfile(input PlanInput, selection Selection) error {
 func selectModel(entries []catalog.Entry, selection Selection) (catalog.Entry, error) {
 	compatible := CompatibleModels(entries, selection.Runtime, selection.Role)
 	if len(compatible) == 0 {
+		for _, entry := range entries {
+			if entry.Runtime == selection.Runtime && entry.Role == selection.Role && entry.UnavailableReason != "" {
+				return catalog.Entry{}, errors.New(entry.UnavailableReason)
+			}
+		}
 		return catalog.Entry{}, fmt.Errorf("no downloaded %s/%s models are available", selection.Runtime, selection.Role)
 	}
 	if selection.ModelID == "" {
@@ -745,6 +898,16 @@ func validateArtifacts(plan Plan) error {
 	if _, err := platform.ResolveExecutablePath(plan.Spec.Executable); err != nil {
 		return fmt.Errorf("runner executable %q is unavailable: %w", plan.Spec.Executable, err)
 	}
+	if plan.Spec.Runtime == RuntimeLiteRT && plan.Spec.Role == RoleEmbedding {
+		for index, argument := range plan.Spec.Command {
+			if argument == "-engine" && index+1 < len(plan.Spec.Command) {
+				if _, err := platform.ResolveExecutablePath(plan.Spec.Command[index+1]); err != nil {
+					return fmt.Errorf("embedding engine executable %q is unavailable: %w", plan.Spec.Command[index+1], err)
+				}
+				break
+			}
+		}
+	}
 	if info, err := os.Stat(plan.Spec.ModelPath); err != nil || info.IsDir() {
 		if err == nil {
 			err = errors.New("path is a directory")
@@ -764,6 +927,11 @@ func randomPlanID() (string, error) {
 
 func clonePlan(plan Plan) Plan {
 	plan.Spec.Command = append([]string(nil), plan.Spec.Command...)
+	if plan.Spec.LiteRT != nil {
+		settings := *plan.Spec.LiteRT
+		settings.UpstreamDefaults = append([]string(nil), settings.UpstreamDefaults...)
+		plan.Spec.LiteRT = &settings
+	}
 	plan.Argv = append([]string(nil), plan.Argv...)
 	plan.Warnings = append([]string(nil), plan.Warnings...)
 	plan.Blockers = append([]string(nil), plan.Blockers...)

@@ -1,0 +1,631 @@
+# g0liteLLaMa UI & Component Analysis Report
+
+This report maps historical captures and current LiteRT-LM 0.15 control evidence.
+Canonical live Tauri screenshots are under `docs/screenshots/current/`. Stable
+LiteRT-LM 0.15 evidence remains under `docs/screenshots/litert-015/`.
+
+---
+
+## Architecture & Global Design System
+
+- **Framework**: Svelte 5 + Vite Desktop App / Web UI (`web/src`)
+- **Layout Shell**: `web/src/App.svelte` (`.app-shell` CSS Grid layout with collapsible `.rail` sidebar navigation, `.topbar` header, dynamic `.workspace` main content area, `.activity-drawer` bottom drawer, and `.inspector` slide-over panel).
+- **UI Component Library**: Custom Radix/shadcn-inspired Svelte primitives (`web/src/lib/components/ui/*`) including `Button`, `Card`, `Dialog`, `Input`, `Select`, `Table`, `Tabs`, `Progress`, `Switch`, `Badge`.
+- **Global Theme & Styling**: Defined in `web/src/app.css` using HSL CSS custom properties:
+  - **Background Colors**: `--bg-app` (`#09090b`), `--bg-card` (`#18181b`), `--bg-subtle` (`#27272a`).
+  - **Text Colors**: Foreground (`#fafafa`), muted (`#a1a1aa`), subtle (`#71717a`).
+  - **Accent Colors**: Primary HSL hue variable `--hue`, success emerald (`#10b981`), warning amber (`#f59e0b`), danger red (`#ef4444`).
+  - **Typography**: Inter/sans-serif (`font-sans`) for interface text; JetBrains Mono (`font-mono`) for API endpoints, code snippets, execution metrics, and logs.
+
+---
+
+## Historical Screenshot Analyses (23 Captures)
+
+### 1. Activity & Logs Panel (`activity-logs.png`)
+
+![Activity & Logs Panel](docs/screenshots/current/activity-logs.png)
+
+* **Visible Elements**:
+  - The drawer contains Local feedback, Durable Activity, and Raw logs columns.
+  - Each column uses one compact header row.
+  - Durable events keep the timestamp, event type, and abbreviated revision on one line.
+  - The Raw logs header contains a right-aligned search and chevron toggle.
+  - The Source, Stream, Level, and Text filters remain hidden until the toggle opens them.
+* **Mapped Project Components & Files**:
+  - [web/src/App.svelte](web/src/App.svelte) owns the drawer markup, filter state, and event rows.
+  - [web/src/app.css](web/src/app.css) owns the compact grid and filter-toggle styles.
+* **Applied Styling Details**:
+  - **Layout**: The drawer uses three desktop columns and reserves the right rail for global drawer actions.
+  - **Density**: Connection pills and repeated transport descriptions no longer consume drawer rows.
+  - **Interaction**: The filter toggle exposes `aria-expanded` and `aria-controls` state.
+
+---
+
+### 2. ML Benchmarks Ready State (`benchmarks-ready.png`)
+
+![ML Benchmarks Ready State](docs/screenshots/current/benchmarks.png)
+
+* **Visible Elements**:
+  - Main ML Benchmarks workspace header with description ("Retrieval and latency evidence").
+  - Configuration card for selecting benchmark suite, query batch size, target runner instance, and concurrency parameters.
+  - Primary CTA button "Run benchmark" in ready state.
+  - Pre-flight benchmark test scenario summary table listing query prompts and evaluation datasets.
+* **Mapped Project Components & Files**:
+  - [web/src/features/benchmarks/Benchmarks.svelte](web/src/features/benchmarks/Benchmarks.svelte) (Main benchmark view).
+  - [web/src/lib/components/ui/card](web/src/lib/components/ui/card) & [button](web/src/lib/components/ui/button).
+* **Applied Styling Details**:
+  - **Layout**: Responsive flex column layout with structured metric cards.
+  - **Card Styling**: `bg-zinc-900/50 border border-zinc-800 rounded-xl p-6 shadow-sm`.
+  - **Button**: Primary accent button (`bg-primary text-primary-foreground font-medium px-4 py-2 hover:opacity-90`).
+
+---
+
+### 3. ML Benchmarks Result State (`benchmarks-result.png`)
+
+
+* **Visible Elements**:
+  - Completed benchmark summary banner with execution status.
+  - KPI Stat Grid: Tokens per second (e.g. `45.2 t/s`), Time to First Token (TTFT `0.917s`), total query latency, memory bandwidth utilization.
+  - Detailed results data table showing per-query metrics, token counts, and accuracy scores.
+  - Export JSON / Copy results action buttons.
+* **Mapped Project Components & Files**:
+  - [web/src/features/benchmarks/Benchmarks.svelte](web/src/features/benchmarks/Benchmarks.svelte) (Results rendering view).
+  - [web/src/lib/components/ui/table](web/src/lib/components/ui/table) & [badge](web/src/lib/components/ui/badge).
+* **Applied Styling Details**:
+  - **Stat Cards**: `grid grid-cols-4 gap-4`, numbers rendered in `text-3xl font-extrabold font-mono text-zinc-100`.
+  - **Metrics Highlights**: Green text highlights (`text-emerald-400`) for high-throughput metrics.
+  - **Table**: Striped rows with `hover:bg-zinc-900/60`, border-b `border-zinc-800/80`.
+
+---
+
+### 4. ML Benchmarks Running State (`benchmarks-running.png`)
+
+
+* **Visible Elements**:
+  - Benchmark in-progress progress bar ("5 of 12 queries complete").
+  - Animated spinner indicator alongside status label "Evaluating queries...".
+  - Live query preview terminal block displaying current prompt input and tokens generated in real time.
+  - Disabled "Run benchmark" button to prevent duplicate triggers.
+* **Mapped Project Components & Files**:
+  - [web/src/features/benchmarks/Benchmarks.svelte](web/src/features/benchmarks/Benchmarks.svelte) (Active progress sub-view).
+  - [web/src/lib/components/ui/progress](web/src/lib/components/ui/progress) (`Progress.svelte`).
+* **Applied Styling Details**:
+  - **Progress Bar**: `w-full bg-zinc-800 rounded-full h-2 overflow-hidden`, inner indicator `bg-primary transition-all duration-300`.
+  - **Active State**: Pulsing status dot (`animate-pulse bg-emerald-500 rounded-full h-2 w-2`).
+  - **Live Terminal**: `bg-zinc-950 font-mono text-zinc-300 p-4 rounded-lg border border-zinc-800`.
+
+---
+
+### 5. Chat Close Confirmation Dialog (`chat-close-dialog.png`)
+
+
+* **Visible Elements**:
+  - Modal overlay background covering the main chat interface.
+  - Alert dialog box titled "Close Chat 3?".
+  - Warning explanation text: "This removes the canonical session after a revision check. Other sessions remain."
+  - Action buttons: "Close chat" (destructive primary button) and "Keep chat" (secondary button).
+* **Mapped Project Components & Files**:
+  - [web/src/features/chat/Chat.svelte](web/src/features/chat/Chat.svelte) (Close session handler).
+  - [web/src/lib/components/ui/dialog](web/src/lib/components/ui/dialog) (`Dialog.svelte`, `DialogContent.svelte`).
+* **Applied Styling Details**:
+  - **Backdrop**: `fixed inset-0 bg-black/80 backdrop-blur-sm z-50`.
+  - **Dialog Box**: Centered modal `bg-zinc-950 border border-zinc-800 rounded-lg p-6 max-w-md w-full shadow-2xl`.
+  - **Buttons**: Destructive action button `bg-red-600 hover:bg-red-700 text-white rounded-md px-4 py-2 text-sm font-medium`.
+
+---
+
+### 6. Chat Rename Dialog (`chat-rename-dialog.png`)
+
+
+* **Visible Elements**:
+  - Modal popup box titled "Rename chat".
+  - Text input field labeled "Session label", pre-filled with active chat name "Chat 3".
+  - Action buttons: "Save name" (primary CTA button) and "Cancel" (secondary outline button).
+* **Mapped Project Components & Files**:
+  - [web/src/features/chat/Chat.svelte](web/src/features/chat/Chat.svelte) (Session rename handler).
+  - [web/src/lib/components/ui/dialog](web/src/lib/components/ui/dialog) & [input](web/src/lib/components/ui/input).
+* **Applied Styling Details**:
+  - **Input Box**: `bg-zinc-900 border border-zinc-700 text-zinc-100 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary`.
+  - **Typography**: Header text `text-lg font-semibold text-zinc-100`.
+
+---
+
+### 7. Main Chat Workspace (`chat.png`)
+
+![Main Chat Workspace](docs/screenshots/current/chat.png)
+
+![Chat tabs and collapsed thinking row](docs/screenshots/current/chat-thinking.png)
+
+![LiteRT Chat controls](docs/screenshots/litert-015/web-chat-litert-controls-1920x1080.png)
+
+![LiteRT TUI Chat controls](docs/screenshots/litert-015/tui-litert-chat-controls.png)
+
+Stable Web artifact: `docs/screenshots/litert-015/web-chat-litert-controls-1920x1080.png`.
+Stable TUI artifact: `docs/screenshots/litert-015/tui-litert-chat-controls.png`.
+Stable chat artifact: `docs/screenshots/current/chat-thinking.png`.
+The chat artifact was captured through Tauri MCP at 1920x1080 logical pixels.
+Both captures show Top K `24`, Seed `0`, and Reasoning Effort `high` for LiteRT.
+
+* **Visible Elements**:
+  - The Web workspace uses a conversation column and a session settings column.
+  - Browser-style tabs place session selection, rename, close, and new-chat actions above the conversation.
+  - The active tab uses `aria-current="page"` and an accent top edge.
+  - Tabs scroll horizontally when their combined width exceeds the conversation width.
+  - The conversation shows the concrete runner, readiness, transcript, composer, and request actions.
+  - Thinking appears as a transparent one-line row between the latest user and assistant messages.
+  - The thinking row is always collapsed by default and expands through its native disclosure control.
+  - The row appears when thinking is enabled or reasoning text exists.
+  - The settings column contains the system prompt, routing, sampling, and runtime-specific reasoning controls.
+  - The TUI settings popup exposes the same runtime-specific settings through keyboard and mouse actions.
+  - Persisted sampling controls for Temperature, Top P, Top K, Seed, Max tokens, and streaming.
+  - LiteRT runners show one Reasoning effort selector with `none`, `minimal`, `low`, `medium`, `high`, and `xhigh` choices.
+  - The default LiteRT effort maps enabled thinking to `high` and disabled thinking to `none` for compatibility.
+  - Top K accepts positive integers. Seed accepts non-negative integers, including zero.
+  - llama.cpp runners retain the Enable thinking toggle instead of the LiteRT selector.
+  - Selecting a llama.cpp runner clears the LiteRT reasoning effort in the same session mutation.
+  - Returning to LiteRT does not restore the stale reasoning effort.
+  - The Web interface no longer has a separate Show reasoning setting.
+* **Mapped Project Components & Files**:
+  - [web/src/features/chat/Chat.svelte](web/src/features/chat/Chat.svelte) (`.chat-tabs`, `.reasoning-row`, `.chat-conversation`, `.chat-settings`).
+  - [web/e2e/shell.spec.ts](web/e2e/shell.spec.ts) verifies tab placement, default collapse, expansion, and message ordering.
+  - [tui/page_chat.go](tui/page_chat.go) (settings popup and runtime switch handling).
+* **Applied Styling Details**:
+  - **Layout**: `.chat-workspace` uses a flexible conversation column and a `276px` maximum settings column at Full HD.
+  - **Tabs**: `.chat-tabs` uses native horizontal overflow and browser-style active tab borders.
+  - **Thinking**: `.reasoning-row` has no bubble background and keeps its collapsed summary one line.
+  - **Transcript**: `.chat-transcript` scrolls independently and keeps the latest messages anchored near the composer.
+  - **Messages**: `.chat-message` uses raised surfaces, with user messages aligned right and accented.
+  - **Settings**: `.setting-pair` groups Temperature with Top P and Top K with Seed.
+
+---
+
+### 8. Command Palette Overlay (`command-palette.png`)
+
+![Command Palette](docs/screenshots/current/command-palette.png)
+
+* **Visible Elements**:
+  - Centered spotlight modal popup "COMMAND PALETTE • Navigate and act".
+  - Top search input bar with search icon and placeholder "Search workspaces, actions, and loaded entities".
+  - Grouped command list categories ("NAVIGATE", "RUNNERS", "BENCHMARKS", "SYSTEM").
+  - Command option items with keyboard shortcut tags (e.g., `⌘K`, `Esc`, `↵`).
+* **Mapped Project Components & Files**:
+  - [web/src/features/command-center/CommandCenter.svelte](web/src/features/command-center/CommandCenter.svelte) (Command palette implementation).
+  - [web/src/App.svelte](web/src/App.svelte#L1183) (Command trigger binding).
+* **Applied Styling Details**:
+  - **Modal**: Floating container `max-w-xl w-full bg-zinc-950 border border-zinc-800 rounded-xl shadow-2xl overflow-hidden`.
+  - **Selection Highlight**: Active item `bg-zinc-800/80 text-zinc-100 font-medium`.
+  - **Keybinding Badges**: `bg-zinc-800 text-zinc-400 text-[10px] px-1.5 py-0.5 rounded font-mono`.
+
+---
+
+### 9. Dashboard and runner workbench (`dashboard.png`)
+
+![Main Dashboard](docs/screenshots/current/dashboard.png)
+
+* **Current visible elements**:
+  - The left rail contains Dashboard, Chat, Benchmarks, Resources, and System.
+  - Two stacked tiles use flat sections divided by thin rules.
+  - The first tile places llama.cpp and LiteRT-LM side by side below the hardware inventory.
+  - The second tile places Main agent, Embeddings, and Reranking in one row above the runner workbench.
+  - The runtime sections list every backend reported by readiness.
+  - Available backends use normal text. Missing evidence is muted. Hardware-inapplicable backends use struck text.
+- The second tile combines role selectors with the runner CRUD table and inspector. It omits filters for the local runner set.
+- The inspector stacks below constrained runner tables. Restart and Delete stay visible in a pinned action column.
+  - Runtime and model selectors constrain each other. Either clear button resets the pair.
+  - Runtime launch buttons open a modal. The standalone Runners page no longer exists.
+* **Mapped components**:
+  - [web/src/features/command-center/CommandCenter.svelte](web/src/features/command-center/CommandCenter.svelte) owns both tiles and role selectors.
+  - [web/src/features/runners/Runners.svelte](web/src/features/runners/Runners.svelte) owns the embedded runner workbench.
+  - [web/src/App.svelte](web/src/App.svelte) owns redirects and the launch modal.
+
+<!-- Superseded dashboard analysis retained for report history.
+
+* **Visible Elements**:
+  - Topbar header with brand title (`g0liteLLaMa`), service status indicator dot ("Connected"), and global action triggers ("Open Activity & Logs", theme toggle).
+  - Left primary rail navigation with destination icons (Dashboard, Chat, Runners, ML Benchmarks, Resources, System).
+  - Central overview card "This machine" with system resource telemetry (CPU core load, RAM usage, active GPU).
+  - Active runners status table (`dashboard-runners`) listing model runners, ports, memory usage, and health state.
+* **Mapped Project Components & Files**:
+  - [web/src/App.svelte](web/src/App.svelte#L1129-L1240) (App shell layout, rail, topbar).
+  - [web/src/features/runners/Runners.svelte](web/src/features/runners/Runners.svelte) (Dashboard runner list widget).
+* **Applied Styling Details**:
+  - **Grid Shell**: `display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto 1fr auto`.
+  - **Nav Rail**: `w-60 bg-zinc-950 border-r border-zinc-800 p-4 flex flex-col gap-2`.
+  - **Status Dot**: Emerald status mark `bg-emerald-500 h-2.5 w-2.5 rounded-full shadow-[0_0_8px_rgba(16,185,129,0.6)]`.
+
+---
+
+-->
+
+### 10. Global System Inspector (`global-inspector.png`)
+
+
+* **Visible Elements**:
+  - Slide-over inspection drawer on the right edge of the window titled "Context".
+  - Key-value detail definition list (`.detail-list`) displaying host architecture, OS platform (`macOS Darwin`), active HTTP port (`9482`), API proxy status, and store paths.
+  - Role definition key list (`Main generation`, `Embedding retrieval`, `Reranking`).
+  - Close button icon (X) at top right corner.
+* **Mapped Project Components & Files**:
+  - [web/src/App.svelte](web/src/App.svelte#L1426-L1500) (Inspector panel `.inspector`, `.inspector-content`, `.detail-list`).
+  - [web/src/app.css](web/src/app.css) (Slide-over panel styles).
+* **Applied Styling Details**:
+  - **Drawer**: `w-96 bg-zinc-950 border-l border-zinc-800 shadow-2xl h-full flex flex-col`.
+  - **Definition List**: `dt` in `text-xs text-zinc-400 font-medium uppercase tracking-wider`, `dd` in `font-mono text-sm text-zinc-200 mb-3`.
+
+---
+
+### 11. Dashboard launch modal (`runners-launch.png`)
+
+![Dashboard launch modal](docs/screenshots/current/runners-launch.png)
+
+* **Visible elements**:
+  - The modal opens from either runtime pill without leaving Dashboard.
+  - Role and local model are dependent dropdowns. Runtime is fixed by the launch pill.
+  - Backend remains unselected in this state.
+  - Advanced options is visible and disabled until backend selection.
+  - Existing profile, port, recovery, planning, and confirmation controls remain available.
+* **Mapped components**:
+  - [web/src/App.svelte](web/src/App.svelte) mounts and prefills the modal.
+  - [web/src/features/launch/Launch.svelte](web/src/features/launch/Launch.svelte) owns launch state and controls.
+
+### 12. Launch modal advanced options (`launch-advanced.png`)
+
+![Launch advanced options](docs/screenshots/current/launch-advanced.png)
+
+* **Visible elements**:
+  - Backend selection activates the Advanced options pill.
+  - The expanded grid preserves every server-discovered option.
+  - Fixed runtime, model, host, port, executable, and safety arguments are not free text.
+
+<!-- Superseded standalone launch analysis retained for report history.
+
+### 11. Launch Runner - Advanced CLI Options (`launch-advanced-cli.png`)
+
+
+![LiteRT advanced launch options](docs/screenshots/litert-015/web-launch-litert-advanced-1920x1080.png)
+
+Stable artifact: `docs/screenshots/litert-015/web-launch-litert-advanced-1920x1080.png`.
+The 1920x1080 capture shows the selected `gpu` backend, the optional GPU decode steps field, and upstream-default controls.
+
+* **Visible Elements**:
+  - Launch Runner workspace form view with "Advanced CLI options" accordion expanded.
+  - Advanced controls come from launch discovery metadata for the selected runtime, backend, and role.
+  - GPU decode steps accept an optional positive integer. An empty field preserves the LiteRT upstream default.
+  - LiteRT discovery exposes every effective 0.15 option, including cache, CPU threads, multimodal backends, thinking, and speculative decoding.
+  - Boolean controls expose Use default, On, and Off without collapsing explicit Off into the default state.
+  - The form renders boolean, enum, integer, and text controls from each discovered option's declared kind.
+  - Switching the runtime, backend, or role filters the option list instead of retaining unrelated backend controls.
+  - Primary "Launch runner" button at form footer.
+* **Mapped Project Components & Files**:
+  - [web/src/features/launch/Launch.svelte](web/src/features/launch/Launch.svelte) (Advanced options form section).
+  - [web/src/lib/components/ui/input](web/src/lib/components/ui/input) & [label](web/src/lib/components/ui/label).
+* **Applied Styling Details**:
+  - **Accordion**: `border border-zinc-800 rounded-lg p-5 bg-zinc-900/40 space-y-4`.
+  - **Inputs**: Number/text input fields `bg-zinc-900 border-zinc-700 text-zinc-200 font-mono text-sm px-3 py-1.5 rounded-md`.
+
+---
+
+### 12. Launch Runner - Default Form (`launch-default.png`)
+
+![Launch Default](docs/screenshots/current/runners-launch.png)
+
+* **Visible Elements**:
+  - Default Launch Runner configuration form.
+  - Model binary file dropdown selector (`gemma-2b-it.gguf`).
+  - Runner alias input field ("main-runner").
+  - Assigned port field (`9482`).
+  - Runtime backend radio selection (llama.cpp vs LiteRT-LM).
+  - Accent green "Launch runner" CTA button.
+* **Mapped Project Components & Files**:
+  - [web/src/features/launch/Launch.svelte](web/src/features/launch/Launch.svelte) (Main launch form).
+  - [web/src/lib/components/ui/select](web/src/lib/components/ui/select).
+* **Applied Styling Details**:
+  - **Form Card**: `max-w-2xl bg-zinc-900/50 border border-zinc-800 rounded-xl p-6 shadow-sm space-y-6`.
+  - **CTA Button**: `w-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2.5 rounded-lg transition-colors`.
+
+---
+
+-->
+
+### 13. Launch Port Recovery Dialog (`launch-port-recovery-dialog.png`)
+
+
+* **Visible Elements**:
+  - Modal warning header "RESTRICTED PORT RECOVERY • Port 9482 is occupied".
+  - Process evidence details box displaying PID (`7331`) and active command string (`llama-server [arguments redacted]`).
+  - Conflict resolution action options: "Terminate process and launch", "Use next available port (9483)", "Cancel".
+* **Mapped Project Components & Files**:
+  - [web/src/features/launch/Launch.svelte](web/src/features/launch/Launch.svelte) (Port conflict detector).
+  - [web/src/lib/components/ui/dialog](web/src/lib/components/ui/dialog).
+* **Applied Styling Details**:
+  - **Alert Accent**: Yellow/amber warning border `border-amber-500/50`.
+  - **Evidence Codebox**: `bg-zinc-950 border border-amber-500/30 p-3 rounded font-mono text-xs text-amber-300 overflow-x-auto`.
+
+---
+
+### 14. Resources & Model Catalog (`resources.png`)
+
+![Resources Page](docs/screenshots/current/resources.png)
+
+
+![Unavailable unpublished runtime](docs/screenshots/resources-unavailable-runtime.png)
+
+Fresh macOS Tauri evidence from 2026-08-23 shows the native folder picker saving `/Users/example/Models` for the next start. The current path remains active until restart, and the page shows the restart-required state without an error alert.
+
+Fresh macOS Tauri evidence from 2026-08-23 shows the unpublished LiteRT-LM embedding bridge as `UNAVAILABLE`. The card keeps the release URL and SHA-256 blocker visible and does not offer an Install action.
+
+* **Visible Elements**:
+  - Resources management workspace overview.
+  - Disk storage utilization bar showing model directory usage.
+  - Installed local models table listing model files (`models/`), quantization tags (`Q4_K_M`, `FP16`), file sizes, and action options ("Delete", "Inspect").
+  - Runtime backend installers status card (LiteRT-LM binary path, llama.cpp release tag).
+* **Mapped Project Components & Files**:
+  - [web/src/features/resources/Resources.svelte](web/src/features/resources/Resources.svelte) (Resources page view).
+  - [web/src/lib/components/ui/table](web/src/lib/components/ui/table) & [progress](web/src/lib/components/ui/progress).
+* **Applied Styling Details**:
+  - **Storage Bar**: `w-full bg-zinc-800 rounded-full h-3 overflow-hidden`, active fill `bg-indigo-500`.
+  - **Badges**: Quantization badges `bg-zinc-800 text-zinc-300 font-mono text-xs px-2 py-0.5 rounded`.
+
+---
+
+### 15. Dashboard runner close confirmation (`runners-delete-confirm.png`)
+
+![Dashboard runner close confirmation](docs/screenshots/current/runners-delete-confirm.png)
+
+* The dialog opens from the embedded runner row or inspector.
+* The message explains route removal and managed-process shutdown.
+* Keep runner retains focus as the safe default.
+
+### 16. Dashboard runner inspector overview (`runner-inspector-overview.png`)
+
+![Dashboard runner inspector overview](docs/screenshots/current/runner-inspector-overview.png)
+
+* The runner table and inspector share the Dashboard Runners section.
+* Overview shows lifecycle controls, endpoint, health, restart, log sequence, detail, and route evidence.
+
+### 17. Dashboard runner inspector configuration (`runner-inspector-configuration.png`)
+
+![Dashboard runner inspector configuration](docs/screenshots/current/runner-inspector-configuration.png)
+
+* Configuration preserves model, redacted command, and endpoint evidence.
+* The screenshot uses temporary DOM redaction for local paths.
+
+### 18. Dashboard runner inspector logs (`runner-inspector-logs.png`)
+
+![Dashboard runner inspector logs](docs/screenshots/current/runner-inspector-logs.png)
+
+* Logs remains a persistent inspector tab inside Dashboard.
+* Empty log state stays explicit instead of showing a blank console.
+
+<!-- Superseded standalone Runners page analysis retained for report history.
+
+### 15. Runner Close Confirmation Dialog (`runners-delete-confirm.png`)
+
+![Runner Close Dialog](docs/screenshots/current/runners-delete-confirm.png)
+
+* **Visible Elements**:
+  - Modal dialog title "Close LM-M-1?".
+  - Warning note: "Closing removes its route and stops its managed process when applicable."
+  - Danger action buttons: "Close runner" (red destructive CTA) and "Keep runner" (cancel).
+* **Mapped Project Components & Files**:
+  - [web/src/features/runners/Runners.svelte](web/src/features/runners/Runners.svelte) (Runner termination modal).
+  - [web/src/lib/components/ui/dialog](web/src/lib/components/ui/dialog).
+* **Applied Styling Details**:
+  - **Backdrop**: Semi-transparent dark overlay `bg-black/80 backdrop-blur-sm`.
+  - **Destructive Button**: `bg-red-600 hover:bg-red-700 text-white font-medium px-4 py-2 rounded-md`.
+
+---
+
+### 16. Runner Inspector - Overview Tab (`runner-inspector-overview.png`)
+
+![Runner Inspector Overview](docs/screenshots/current/runner-inspector-overview.png)
+
+* **Visible Elements**:
+- Right-side Runner Inspector panel with the "Overview" tab highlighted.
+- Endpoint, health, restart, log sequence, detail, and route evidence.
+- Runner controls for start, stop, restart, route, edit, and close actions.
+* **Mapped Project Components & Files**:
+  - [web/src/features/runners/Runners.svelte](web/src/features/runners/Runners.svelte) (Inspector drawer panel).
+  - [web/src/lib/components/ui/tabs](web/src/lib/components/ui/tabs) (`Tabs.svelte`).
+* **Applied Styling Details**:
+  - **Tabs Bar**: `flex border-b border-zinc-800 mb-4`, active tab `border-b-2 border-primary text-primary font-medium`.
+  - **Route Badges**: Endpoint chips in `font-mono bg-zinc-900 border border-zinc-800 text-emerald-400 text-xs px-2 py-1 rounded`.
+
+---
+
+### 17. Runner Inspector - Configuration Tab (`runners-inspector-configuration.png`)
+
+![Runner Inspector Configuration](docs/screenshots/current/runner-inspector-configuration.png)
+
+* **Visible Elements**:
+  - Right-side Runner Inspector panel with "Configuration" tab selected.
+  - Parameter grid detailing model file path (`models/gemma-2b-it.gguf`), context window limit (`8192`), backend engine (`llama.cpp`), port binding (`9482`), thread allocation (`8`).
+  - "Copy launch args" button for CLI command replication.
+* **Mapped Project Components & Files**:
+  - [web/src/features/runners/Runners.svelte](web/src/features/runners/Runners.svelte) (Inspector configuration view).
+* **Applied Styling Details**:
+  - **Key-Value Grid**: `space-y-3`, field label `text-xs text-zinc-400 font-medium`, value block `font-mono text-xs text-zinc-200 bg-zinc-900 p-2 rounded border border-zinc-800`.
+
+---
+
+### 18. Runner Inspector - Logs Tab (`runners-inspector-logs.png`)
+
+![Runner Inspector Logs](docs/screenshots/current/runner-inspector-logs.png)
+
+* **Visible Elements**:
+  - Right-side Runner Inspector panel with "Logs" tab active.
+  - Embedded console terminal displaying stdout/stderr stream from backend runner process (`llama-server` / `litert-lm`).
+  - Log control buttons ("Auto-scroll: ON", "Clear", "Copy logs").
+* **Mapped Project Components & Files**:
+  - [web/src/features/runners/Runners.svelte](web/src/features/runners/Runners.svelte) (Runner process log stream).
+  - [web/src/lib/components/ui/scroll-area](web/src/lib/components/ui/scroll-area).
+* **Applied Styling Details**:
+  - **Console Box**: `bg-zinc-950 font-mono text-xs text-zinc-300 p-4 rounded-md h-[450px] overflow-y-auto border border-zinc-800`.
+  - **Timestamp Prefix**: Muted timestamp styling `text-zinc-500 mr-2`.
+
+---
+
+### 19. Runners Quick Launch View (`runners-launch.png`)
+
+![Runners Quick Launch View](docs/screenshots/current/runners-launch.png)
+
+* **Visible Elements**:
+  - Quick launch runner sub-panel embedded within the Runners management page.
+  - Fast selection inputs for model binary, assigned port, and runner role (Main, Embedding, Reranker).
+  - Quick submit action button.
+* **Mapped Project Components & Files**:
+  - [web/src/features/runners/Runners.svelte](web/src/features/runners/Runners.svelte) (Inline launch component).
+  - [web/src/features/launch/Launch.svelte](web/src/features/launch/Launch.svelte).
+* **Applied Styling Details**:
+  - **Inline Container**: `bg-zinc-900/60 border border-zinc-800 rounded-lg p-4 mb-6 flex items-center justify-between gap-4`.
+
+---
+
+### 20. Runners Management Overview (`runners-manage-overview.png`)
+
+* **Visible Elements**:
+  - Main Runners workspace overview page.
+  - Summary header showing active runner counts and memory consumption.
+  - Data table listing all registered runners (`main-runner`, `embedding-runner`), assigned models, port routes, runtime state (Online / Stopped), and action menus (Inspect, Chat, Stop, Delete).
+* **Mapped Project Components & Files**:
+  - [web/src/features/runners/Runners.svelte](web/src/features/runners/Runners.svelte) (Main runners manager view).
+  - [web/src/lib/components/ui/table](web/src/lib/components/ui/table).
+* **Applied Styling Details**:
+  - **Table**: `w-full text-left border-collapse`, header `text-xs uppercase tracking-wider text-zinc-400 bg-zinc-900/40 border-b border-zinc-800 p-3`.
+  - **Status Badges**: Online runner badge `bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded-full text-xs`.
+
+---
+
+-->
+
+### 21. System Factory Reset Confirmation Dialog (`system-factory-reset-dialog.png`)
+
+![System Factory Reset Dialog](docs/screenshots/current/system-factory-reset.png)
+
+* **Visible Elements**:
+  - High-risk modal dialog titled "Factory Reset confirmation".
+  - Destructive warning notice: "Destructive confirmation: database state and backend probe config are cleared. Models and downloads remain."
+  - Text input requiring manual phrase verification to enable reset button.
+  - Destructive action CTA "Factory Reset" and "Cancel" button.
+* **Mapped Project Components & Files**:
+  - [web/src/features/system/System.svelte](web/src/features/system/System.svelte) (Factory reset handler).
+  - [web/src/lib/components/ui/dialog](web/src/lib/components/ui/dialog).
+* **Applied Styling Details**:
+  - **Critical Alert Header**: Red alert icon & red border accent `border-red-500/40`.
+  - **Danger CTA**: Disabled state `opacity-50 cursor-not-allowed`, active state `bg-red-600 hover:bg-red-700 text-white font-bold`.
+
+---
+
+### 22. System Recovery Dialog (`system-recovery-dialog.png`)
+
+
+* **Visible Elements**:
+  - System recovery popup modal titled "Recover exact stale runner?".
+  - Process detail summary: "Port 9482, PID 7331 • llama-server [arguments redacted]".
+  - Notice text explaining recovery scope and safety implications.
+  - Action buttons: "Recover runner", "Ignore", "Cancel".
+* **Mapped Project Components & Files**:
+  - [web/src/features/system/System.svelte](web/src/features/system/System.svelte) (Stale runner recovery module).
+  - [web/src/lib/components/ui/dialog](web/src/lib/components/ui/dialog).
+* **Applied Styling Details**:
+  - **Dialog Box**: `bg-zinc-950 border border-amber-500/40 rounded-xl p-6 shadow-2xl max-w-md w-full`.
+  - **Code Summary**: `bg-zinc-900 p-3 rounded font-mono text-xs text-zinc-300 border border-zinc-800`.
+
+---
+
+### 23. System Settings View (`system.png`)
+
+![System Settings Page](docs/screenshots/current/system.png)
+
+* **Visible Elements**:
+  - Main System Settings workspace page.
+  - Server Configuration card: HTTP listen port (`9482`), host binding (`127.0.0.1`), CORS allowed origins.
+  - Telemetry & Logging settings: Log verbosity level dropdown, background health check toggle switches.
+  - Security & API keys panel: Proxy routing rules and authentication tokens.
+  - Danger Zone card containing "Factory Reset" trigger button.
+* **Mapped Project Components & Files**:
+  - [web/src/features/system/System.svelte](web/src/features/system/System.svelte) (Main system page).
+  - [web/src/lib/components/ui/card](web/src/lib/components/ui/card) & [switch](web/src/lib/components/ui/switch).
+* **Applied Styling Details**:
+  - **Card Grouping**: `space-y-6 max-w-4xl`, cards styled with `bg-zinc-900/50 border border-zinc-800 rounded-xl p-6`.
+  - **Switches**: Toggle switch element `data-[state=checked]:bg-primary data-[state=unchecked]:bg-zinc-700 w-11 h-6 rounded-full`.
+  - **Danger Card**: `border-red-900/50 bg-red-950/10` with red title highlight.
+
+---
+
+## Current TUI LiteRT Launch Control Evidence
+
+![TUI LiteRT Launch controls](docs/screenshots/litert-015/tui-litert-launch-controls.png)
+
+Stable artifact: `docs/screenshots/litert-015/tui-litert-launch-controls.png`.
+The 1973x996 deterministic render shows the LiteRT GPU advanced catalog with GPU decode steps set to the upstream default.
+
+* **Visible Elements**:
+  - The GPU page includes verbose, max tokens, cache, CPU threads, GPU decode steps, speculative decoding, activation type, and vision.
+  - GPU decode steps display `upstream default` until an operator saves a positive integer.
+  - Page controls expose the remaining thinking and thinking-budget options.
+  - Mouse and keyboard actions use the same option modal and persisted profile path.
+* **Mapped Project Components & Files**:
+  - [tui/page_wizard.go](tui/page_wizard.go) renders and handles the option modal.
+  - [tui/apidata/launch_meta.go](tui/apidata/launch_meta.go) mirrors launch option metadata.
+  - [tui/wizard_profiles.go](tui/wizard_profiles.go) persists profile overrides.
+
+---
+
+## Visual Design Refactoring & Hierarchy Alignment (August 2026 Update)
+
+Following visual analysis across all 23 views, a comprehensive refactoring of typography hierarchy, card framing, and action button alignment was applied across [web/src/app.css](web/src/app.css) and all feature components:
+
+### 1. Typography Hierarchy & Font Weight Refactoring
+- **Telemetry & Hardware Placeholders**: Muted empty/placeholder values (`Not reported`, `None detected`) in [CommandCenter.svelte](web/src/features/command-center/CommandCenter.svelte) using `.hardware-facts dd.fact-muted` (`color: var(--muted-text); font-weight: 400`) to prevent placeholder text from overpowering titles.
+- **Detail-List Balance**: Updated `.detail-list dt` (`font-size: 12px; font-weight: 500; color: var(--secondary-text)`) and `.detail-list dd` (`font-size: 13px; font-weight: 500; color: var(--primary-text)`) in [app.css](web/src/app.css) to eliminate extreme visual contrast in key-value inspectors.
+- **Resource Path Hierarchy**: Standardized `.path-card dt` / `.derived-paths dt` (`12px font-weight: 500`) and `.path-card dd code` (`12px font-weight: 400`) in [app.css](web/src/app.css) for balanced path display.
+- **Table Cell Uniformity**: Set `font-weight: 400` across all `.runner-table td` cells in [app.css](web/src/app.css) to prevent random bolding in data rows.
+- **Chat Settings Sidebar**: Adjusted label font weights to 500 in [Chat.svelte](web/src/features/chat/Chat.svelte) for accessible reading.
+- **System KPI & Matrix Typography**: Balanced KPI titles (`11px font-weight: 500`) and readiness matrix term alignment in [System.svelte](web/src/features/system/System.svelte).
+
+### 2. Framing & Layout Structure Streamlining
+- **Glass Inset Containers**: Refined `.glass-inset` in [app.css](web/src/app.css) to use hairline borders (`border: 1px solid var(--hairline)`) and flat backgrounds, eliminating nested card border clutter.
+- **Cyan Bar Pipe Removal**: Removed `.dashboard-section-heading h2::before` cyan gradient vertical bar pipe and reset padding-left to 0 in [app.css](web/src/app.css).
+- **Bullet Dot Clean Up**: Disabled `.eyebrow + h2::before` floating bullet dot pseudo-elements in [app.css](web/src/app.css).
+- **Detail-List Row Dividers**: Updated `.detail-list > div` padding (`8px 4px`) and hairline inset (`border-top: 1px solid rgba(255, 255, 255, 0.05)`) in [app.css](web/src/app.css).
+
+### 3. Button & Action Alignment Standardisation
+- **Resource Footer Actions**: Standardized `.resource-actions button` and `.selection-actions button` to use `border-radius: var(--radius-control)` (8px) in [Resources.svelte](web/src/features/resources/Resources.svelte).
+- **Card Header Action Triggers**: Standardized `.dashboard-section-heading button` styling with hairline borders, `var(--surface)` backgrounds, and 11px 500-weight text in [app.css](web/src/app.css).
+
+---
+
+## Design Polish (August 2026)
+
+This update improves hierarchy, wide-screen scanning, empty states, and the controls listed below.
+
+### 1. Focused Action Hierarchy
+- **Primary Action** (`.btn-primary`): Highlights the resource path save action.
+- **Secondary Action** (`.btn-secondary`): Styles the runner close cancellation action.
+- **Destructive Action** (`.btn-destructive`): Styles the runner close confirmation with a solid danger surface.
+
+### 2. Status Badge & Chip Modernization
+- **Backend Capability Chips**: In [CommandCenter.svelte](web/src/features/command-center/CommandCenter.svelte) and [app.css](web/src/app.css), replaced strikethrough styling (`<s>cuda</s>`) with clean, modern status chips using color-coded dot tokens (`● Available` in emerald, `○ Muted` in neutral, `— Unsupported` in soft muted text with no harsh strikethrough).
+- **Hardware Telemetry Muting**: Applied `.machine-ledger dd.val-na` to soften `N/A` items (such as `NPUs: N/A`) so missing hardware doesn't visually distract from active CPUs and GPUs.
+
+### 3. System Matrix Border Normalization
+- **Warning Wall Elimination**: `UNKNOWN` and `LIKELY` cards use `var(--border)`. Amber borders remain reserved for `DEGRADED` states.
+
+### 4. Rich Empty State Design (ML Benchmarks)
+- **Elimination of the 70% Empty Void**: In [Benchmarks.svelte](web/src/features/benchmarks/Benchmarks.svelte), replaced the blank empty card with an informative **Benchmark Information & Guide Card** displaying:
+  - 4-card metric definitions (`Hit@1`, `Recall@3`, `MRR`, `nDCG@10`) detailing accuracy thresholds and reciprocal ranking penalties.
+  - Evaluation dataset breakdown (24 synthetic documents, 12 queries with semantic hard negatives).
+  - Service-lifetime persistence explanation.
+
+### 5. Resource KPI Gauges & Path Configuration
+- **Visual KPI Progress Bars**: Runtime and model meters show installed ratios. The storage meter marks a configured location.
+- **Storage Action Hierarchy**: Elevated the `Save next start` button to `.btn-primary` to clearly delineate primary saving from auxiliary `Browse…` actions.
+
+### 6. Launch Workspace & Alerts
+- **Structured Warning Lists**: Discovery, plan warning, and blocker lists use tinted surfaces and inset status accents.
+- **Advanced Options Search Filter**: The keyword filter announces the visible result count to assistive technology.
+
+### 7. Chat Workspace Refinement
+- **Message Bubble Distinction**: In [Chat.svelte](web/src/features/chat/Chat.svelte), differentiated User messages (subtle accent surface tint, accent right-border) from Assistant messages (clean neutral surface with hairline border).
+- **Thinking / Reasoning Pill**: Re-engineered the reasoning disclosure row into an elevated pill badge (`.reasoning-row summary`) with smooth dropdown indentation and monospace preformatted output.

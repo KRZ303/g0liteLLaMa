@@ -22,7 +22,8 @@ var (
 )
 
 // ResolveRunnerInference resolves an exact registered runner without changing
-// any role route. Only launch-managed, running, healthy runners are eligible.
+// any role route. A transient health failure remains eligible until the
+// supervisor's failure threshold changes the runner state.
 func ResolveRunnerInference(snapshot RunnerSnapshotResponse, id string, kind RunnerInferenceKind) (RunnerSnapshot, error) {
 	id = strings.TrimSpace(id)
 	for _, runner := range snapshot.Runners {
@@ -35,7 +36,7 @@ func ResolveRunnerInference(snapshot RunnerSnapshotResponse, id string, kind Run
 		if runner.State != "running" {
 			return RunnerSnapshot{}, fmt.Errorf("%w: %q", ErrRunnerStopped, id)
 		}
-		if runner.Health != "healthy" || strings.TrimSpace(runner.Upstream) == "" {
+		if (runner.Health != "healthy" && runner.Health != "degraded") || strings.TrimSpace(runner.Upstream) == "" {
 			return RunnerSnapshot{}, fmt.Errorf("%w: %q", ErrRunnerUnready, id)
 		}
 		if !runnerSupportsInference(runner.Role, kind) {

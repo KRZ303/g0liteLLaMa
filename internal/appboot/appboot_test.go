@@ -2,6 +2,8 @@ package appboot
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -88,6 +90,48 @@ func TestRunApplicationBindsBeforeStarting(t *testing.T) {
 	}
 }
 
+func TestBootRejectsMissingManagedLiteRTSelection(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := Boot(ctx, Config{
+		Addr:               "127.0.0.1:0",
+		AllowEphemeralPort: true,
+		AppRoot:            t.TempDir(),
+		LaunchRuntime:      true,
+	})
+	if err == nil || !strings.Contains(err.Error(), runtimeinstaller.ErrNoSelectedLiteRT.Error()) {
+		t.Fatalf("Boot error = %v, want missing managed selection", err)
+	}
+}
+
+func TestBootAllowsMissingManagedLiteRTSelectionWhenLaunchDisabled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := Boot(ctx, Config{
+		Addr:               "127.0.0.1:0",
+		AllowEphemeralPort: true,
+		AppRoot:            t.TempDir(),
+		LaunchRuntime:      false,
+	})
+	if err != nil && strings.Contains(err.Error(), runtimeinstaller.ErrNoSelectedLiteRT.Error()) {
+		t.Fatalf("disabled runtime launch required managed selection: %v", err)
+	}
+}
+
+func TestBootPreservesExplicitExternalLiteRTExecutable(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := Boot(ctx, Config{
+		Addr:               "127.0.0.1:0",
+		AllowEphemeralPort: true,
+		AppRoot:            t.TempDir(),
+		RuntimeExe:         filepath.Join(t.TempDir(), "external-litert-lm"),
+	})
+	if err != nil && strings.Contains(err.Error(), runtimeinstaller.ErrNoSelectedLiteRT.Error()) {
+		t.Fatalf("explicit external runtime followed managed selection: %v", err)
+	}
+}
+
 func TestApplicationArtifactsStayUnderReleaseRootFromUnrelatedCWD(t *testing.T) {
 	t.Setenv(platform.ApplicationHomeEnv, "")
 	t.Setenv("LLAMA_RUNTIME_ROOT", "")
@@ -105,6 +149,7 @@ func TestApplicationArtifactsStayUnderReleaseRootFromUnrelatedCWD(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chdir(previous) })
+	compatibility := testLiteRTCompatibility(t)
 
 	artifacts, err := newApplicationArtifacts("", filepath.Join(root, "g0litellama"), runtimeinstaller.Config{
 		GOOS:   runtime.GOOS,
@@ -125,7 +170,14 @@ func TestApplicationArtifactsStayUnderReleaseRootFromUnrelatedCWD(t *testing.T) 
 				PlatformArch: runtime.GOARCH,
 			},
 		},
-		LookupPath: func(string) (string, error) { return "/bin/uv", nil },
+		LookupPath:          func(string) (string, error) { return "/bin/uv", nil },
+		LiteRTCompatibility: compatibility,
+		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			if len(args) == 1 && args[0] == "--version" {
+				return "litert-lm, version 0.15.0\n", nil
+			}
+			return "litert-lm-api=0.15.0\nlitert-lm-builder=0.15.0\n", nil
+		},
 	})
 	if err != nil {
 		t.Fatalf("new application artifacts: %v", err)
@@ -163,6 +215,12 @@ func TestApplicationArtifactsStayUnderReleaseRootFromUnrelatedCWD(t *testing.T) 
 		if !ok || candidate.TargetFolder != want {
 			t.Fatalf("runtime candidate = %#v, want target %q", candidate, want)
 		}
+		if candidate.Kind == runtimeinstaller.KindLiteRT {
+			target := writeLiteRTGenerationFixture(t, root, candidate.Key, "generation-test")
+			writePatchedLiteRTRuntime(t, target, compatibility)
+			writeLiteRTSelectionFixture(t, root, candidate.Key, "generation-test")
+			continue
+		}
 		if err := os.MkdirAll(candidate.TargetFolder, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +241,7 @@ func TestApplicationArtifactsStayUnderReleaseRootFromUnrelatedCWD(t *testing.T) 
 	if err := artifacts.backendProber.Mark(context.Background(), backendprobe.Result{
 		Runtime: "litert",
 		Backend: "cpu",
-		Working: true,
+		Working: false,
 	}); err != nil {
 		t.Fatalf("write backend evidence: %v", err)
 	}
@@ -222,11 +280,12 @@ func TestApplicationArtifactsUseConfiguredModelFolder(t *testing.T) {
 
 func TestSelectedLiteRTExecutableUsesRootedSelectionMarker(t *testing.T) {
 	root := t.TempDir()
+	compatibility := testLiteRTCompatibility(t)
 	executableName := "litert-lm"
 	if runtime.GOOS == "windows" {
 		executableName += ".exe"
 	}
-	target := filepath.Join(root, "litert-runtimes", "test-litert")
+	target := writeLiteRTGenerationFixture(t, root, "test-litert", "generation-test")
 	executable := filepath.Join(target, "bin", executableName)
 	if err := os.MkdirAll(filepath.Dir(executable), 0o755); err != nil {
 		t.Fatal(err)
@@ -234,9 +293,8 @@ func TestSelectedLiteRTExecutableUsesRootedSelectionMarker(t *testing.T) {
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "litert-runtimes", ".selected"), []byte("test-litert\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writePatchedLiteRTRuntime(t, target, compatibility)
+	writeLiteRTSelectionFixture(t, root, "test-litert", "generation-test")
 	installer := runtimeinstaller.New(runtimeinstaller.Config{
 		Root:   root,
 		GOOS:   runtime.GOOS,
@@ -248,7 +306,9 @@ func TestSelectedLiteRTExecutableUsesRootedSelectionMarker(t *testing.T) {
 			PlatformOS:   runtime.GOOS,
 			PlatformArch: runtime.GOARCH,
 		}},
-		LookupPath: func(string) (string, error) { return "/bin/uv", nil },
+		LookupPath:          func(string) (string, error) { return "/bin/uv", nil },
+		InspectCommand:      validLiteRTInspectCommand,
+		LiteRTCompatibility: compatibility,
 	})
 
 	got := selectedLiteRTExecutable(installer)
@@ -257,8 +317,41 @@ func TestSelectedLiteRTExecutableUsesRootedSelectionMarker(t *testing.T) {
 	}
 }
 
+func TestSelectedLiteRTExecutableBoundsHangingInspection(t *testing.T) {
+	root := t.TempDir()
+	writeLiteRTGenerationFixture(t, root, "test-litert", "generation-test")
+	writeLiteRTSelectionFixture(t, root, "test-litert", "generation-test")
+	installer := runtimeinstaller.New(runtimeinstaller.Config{
+		Root: root, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
+		Definitions: []runtimeinstaller.Definition{{
+			Key: "test-litert", Kind: runtimeinstaller.KindLiteRT, Folder: "test-litert",
+			PlatformOS: runtime.GOOS, PlatformArch: runtime.GOARCH,
+		}},
+		LookupPath: func(string) (string, error) { return "/bin/uv", nil },
+		InspectCommand: func(ctx context.Context, _ string, _ []string, _ []string) (string, error) {
+			if _, ok := ctx.Deadline(); !ok {
+				return "", errors.New("inspection context has no deadline")
+			}
+			<-ctx.Done()
+			return "", ctx.Err()
+		},
+	})
+
+	const bound = 25 * time.Millisecond
+	started := time.Now()
+	if got := selectedLiteRTExecutableWithin(installer, bound); got != "" {
+		t.Fatalf("selected LiteRT executable = %q, want none after timed-out inspection", got)
+	}
+	elapsed := time.Since(started)
+	if elapsed > 5*bound {
+		t.Fatalf("hanging inspection elapsed = %s, want at most %s", elapsed, 5*bound)
+	}
+	t.Logf("hanging inspection returned no executable in %s with %s bound", elapsed, bound)
+}
+
 func TestLiteRTDefaultsResolverTracksSelectionUnlessExecutableIsExplicit(t *testing.T) {
 	root := t.TempDir()
+	compatibility := testLiteRTCompatibility(t)
 	name := "litert-lm"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
@@ -268,34 +361,38 @@ func TestLiteRTDefaultsResolverTracksSelectionUnlessExecutableIsExplicit(t *test
 		{Key: "second", Kind: runtimeinstaller.KindLiteRT, Folder: "second", PlatformOS: runtime.GOOS, PlatformArch: runtime.GOARCH},
 	}
 	for _, definition := range definitions {
-		executable := filepath.Join(root, "litert-runtimes", definition.Folder, "bin", name)
+		target := writeLiteRTGenerationFixture(t, root, definition.Folder, "generation-test")
+		executable := filepath.Join(target, "bin", name)
 		if err := os.MkdirAll(filepath.Dir(executable), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		writePatchedLiteRTRuntime(t, filepath.Dir(filepath.Dir(executable)), compatibility)
 	}
-	selectedPath := filepath.Join(root, "litert-runtimes", ".selected")
-	if err := os.WriteFile(selectedPath, []byte("first\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeLiteRTSelectionFixture(t, root, "first", "generation-test")
 	installer := runtimeinstaller.New(runtimeinstaller.Config{
 		Root: root, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Definitions: definitions,
-		LookupPath: func(string) (string, error) { return "/bin/uv", nil },
+		LookupPath:          func(string) (string, error) { return "/bin/uv", nil },
+		InspectCommand:      validLiteRTInspectCommand,
+		LiteRTCompatibility: compatibility,
 	})
 	modelPath := filepath.Join(root, "models", "litert", "main", "model.litertlm")
-	resolve := liteRTDefaultsResolver(installer, true, "", modelPath)
+	staleStartup := filepath.Join(root, "stale-startup", name)
+	resolve := liteRTDefaultsResolver(installer, true, staleStartup, modelPath)
 	first, gotModel := resolve()
-	if first != filepath.Join(root, "litert-runtimes", "first", "bin", name) || gotModel != modelPath {
+	if first != filepath.Join(root, "litert-runtimes", ".generations", "first", "generation-test", "bin", name) || gotModel != modelPath {
 		t.Fatalf("first defaults = %q/%q", first, gotModel)
 	}
-	if err := os.WriteFile(selectedPath, []byte("second\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeLiteRTSelectionFixture(t, root, "second", "generation-test")
 	second, _ := resolve()
-	if second != filepath.Join(root, "litert-runtimes", "second", "bin", name) {
+	if second != filepath.Join(root, "litert-runtimes", ".generations", "second", "generation-test", "bin", name) {
 		t.Fatalf("second executable = %q, want refreshed selection", second)
+	}
+	writeLiteRTSelectionFixture(t, root, "missing", "generation-test")
+	if invalid, _ := resolve(); invalid != "" {
+		t.Fatalf("invalid managed selection resolved %q, want no stale startup fallback", invalid)
 	}
 
 	explicit := filepath.Join(root, "custom", name)
@@ -314,7 +411,8 @@ func TestRootedDefaultsReachCreatedLiteRTRunnerFromUnrelatedCWD(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		executableName += ".exe"
 	}
-	runtimeTarget := filepath.Join(root, "litert-runtimes", "test-litert")
+	runtimeTarget := writeLiteRTGenerationFixture(t, root, "test-litert", "generation-test")
+	compatibility := testLiteRTCompatibility(t)
 	runtimeExecutable := filepath.Join(runtimeTarget, "bin", executableName)
 	if err := os.MkdirAll(filepath.Dir(runtimeExecutable), 0o755); err != nil {
 		t.Fatal(err)
@@ -322,9 +420,8 @@ func TestRootedDefaultsReachCreatedLiteRTRunnerFromUnrelatedCWD(t *testing.T) {
 	if err := os.WriteFile(runtimeExecutable, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "litert-runtimes", ".selected"), []byte("test-litert\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writePatchedLiteRTRuntime(t, runtimeTarget, compatibility)
+	writeLiteRTSelectionFixture(t, root, "test-litert", "generation-test")
 	unrelated := t.TempDir()
 	previous, err := os.Getwd()
 	if err != nil {
@@ -345,7 +442,9 @@ func TestRootedDefaultsReachCreatedLiteRTRunnerFromUnrelatedCWD(t *testing.T) {
 			PlatformOS:   runtime.GOOS,
 			PlatformArch: runtime.GOARCH,
 		}},
-		LookupPath: func(string) (string, error) { return "/bin/uv", nil },
+		LookupPath:          func(string) (string, error) { return "/bin/uv", nil },
+		InspectCommand:      validLiteRTInspectCommand,
+		LiteRTCompatibility: compatibility,
 	})
 	if err != nil {
 		t.Fatalf("new application artifacts: %v", err)
@@ -374,6 +473,132 @@ func TestRootedDefaultsReachCreatedLiteRTRunnerFromUnrelatedCWD(t *testing.T) {
 	}
 	if runner.Executable != runtimeExecutable || runner.ModelPath != artifacts.defaultModelFile {
 		t.Fatalf("runner executable/model = %q/%q, want rooted defaults %q/%q", runner.Executable, runner.ModelPath, runtimeExecutable, artifacts.defaultModelFile)
+	}
+}
+
+func validLiteRTInspectCommand(_ context.Context, _ string, args []string, _ []string) (string, error) {
+	if len(args) == 1 && args[0] == "--version" {
+		return "litert-lm, version 0.15.0\n", nil
+	}
+	return "litert-lm-api=0.15.0\nlitert-lm-builder=0.15.0\n", nil
+}
+
+func writeLiteRTGenerationFixture(t *testing.T, root, candidate, generation string) string {
+	t.Helper()
+	target := filepath.Join(root, "litert-runtimes", ".generations", candidate, generation)
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := json.Marshal(map[string]any{
+		"schemaVersion": 1,
+		"candidate":     candidate,
+		"version":       "0.15.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, ".complete.json"), append(receipt, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return target
+}
+
+func writeLiteRTSelectionFixture(t *testing.T, root, candidate, generation string) {
+	t.Helper()
+	selection, err := json.Marshal(map[string]any{
+		"schemaVersion": 1,
+		"candidate":     candidate,
+		"generation":    filepath.ToSlash(filepath.Join(".generations", candidate, generation)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "litert-runtimes", ".selected"), append(selection, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testLiteRTCompatibility(t *testing.T) []byte {
+	t.Helper()
+	before := sha256.Sum256([]byte("before engine creation\n"))
+	after := sha256.Sum256([]byte("patched engine creation\n"))
+	sourcePaths := []string{
+		"python/litert_lm/engine.py",
+		"python/litert_lm_cli/config_schema.json",
+		"python/litert_lm_cli/config.py",
+		"python/litert_lm_cli/commands/serve_util.py",
+	}
+	installedPaths := []string{
+		"litert_lm/engine.py",
+		"litert_lm_cli/config_schema.json",
+		"litert_lm_cli/config.py",
+		"litert_lm_cli/commands/serve_util.py",
+	}
+	patches := make([]map[string]any, len(sourcePaths))
+	for index := range patches {
+		patches[index] = map[string]any{
+			"sourcePath": sourcePaths[index], "installedModulePath": installedPaths[index],
+			"beforeSha256": hex.EncodeToString(before[:]), "afterSha256": hex.EncodeToString(after[:]),
+			"replacements": []map[string]string{{"old": "before engine creation\n", "new": "patched engine creation\n"}},
+		}
+	}
+	contract := map[string]any{
+		"schemaVersion": 2, "packageVersion": "0.15.0", "upstreamCommit": "2117fc4314670e00047bc8469783f02a68c33f0c",
+		"patches": patches,
+	}
+	data, err := json.Marshal(contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func writePatchedLiteRTRuntime(t *testing.T, target string, contractData []byte) {
+	t.Helper()
+	var contract struct {
+		PackageVersion string `json:"packageVersion"`
+		UpstreamCommit string `json:"upstreamCommit"`
+		Patches        []struct {
+			InstalledModulePath string `json:"installedModulePath"`
+			BeforeSHA256        string `json:"beforeSha256"`
+			AfterSHA256         string `json:"afterSha256"`
+		} `json:"patches"`
+	}
+	if err := json.Unmarshal(contractData, &contract); err != nil {
+		t.Fatal(err)
+	}
+	type receiptPatch struct {
+		ModulePath   string `json:"modulePath"`
+		BeforeSHA256 string `json:"beforeSha256"`
+		AfterSHA256  string `json:"afterSha256"`
+	}
+	receiptPatches := make([]receiptPatch, len(contract.Patches))
+	for index, patch := range contract.Patches {
+		modulePath := filepath.ToSlash(filepath.Join("tool", "litert-lm", "lib", "python3.13", "site-packages", patch.InstalledModulePath))
+		module := filepath.Join(target, filepath.FromSlash(modulePath))
+		if err := os.MkdirAll(filepath.Dir(module), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(module, []byte("patched engine creation\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		receiptPatches[index] = receiptPatch{modulePath, patch.BeforeSHA256, patch.AfterSHA256}
+	}
+	contractSum := sha256.Sum256(contractData)
+	receipt := struct {
+		SchemaVersion  int            `json:"schemaVersion"`
+		PackageVersion string         `json:"packageVersion"`
+		UpstreamCommit string         `json:"upstreamCommit"`
+		ContractSHA256 string         `json:"contractSha256"`
+		Patches        []receiptPatch `json:"patches"`
+	}{2, contract.PackageVersion, contract.UpstreamCommit, hex.EncodeToString(contractSum[:]), receiptPatches}
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(filepath.Join(target, ".g0litellama-litert-v015-compat.json"), data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

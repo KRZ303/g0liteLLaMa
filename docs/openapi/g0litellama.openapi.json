@@ -22,6 +22,27 @@
       "appliesTo": "Native REST, SSE, WebSocket, and /v1 proxy routes. Static UI GET/HEAD and POST /g0litellama/v1/desktop/session are exempt."
     }
   },
+  "x-g0litellama-litert-embedding-bridge": {
+    "productionAvailability": "unavailable",
+    "unavailableReason": "No production bridge artifact or checksum is published, and no compatible production model bundle contains the required graph pair.",
+    "requestModel": "Required and must equal the fixed bridge model ID.",
+    "encodingFormat": "Omitted or float.",
+    "dimensions": "Omitted or equal to the native dimension. Every other value is rejected.",
+    "lifecycle": "GET /v1/models lists the model only while the child is ready. A later embedding request restarts the exact fixed command after cancellation or protocol failure. Clean shutdown disables restart.",
+    "limits": {
+      "requestBytes": 1048576,
+      "inputCount": 128,
+      "inputBytes": 32768,
+      "aggregateInputBytes": 524288,
+      "vectorCount": 128,
+      "vectorDimension": 8192,
+      "vectorValues": 300000,
+      "usageTokens": 1048576,
+      "jsonlResponseBytes": 16777216,
+      "httpResponseBytes": 8388608
+    },
+    "errors": "Request semantics use OpenAI-shaped 400 errors. Request and input limits use 413. Native protocol and output limits use 502."
+  },
   "x-g0litellama-launch-modes": {
     "mutuallyExclusive": true,
     "packaging": "One installation and user-facing app/CLI may contain the g0litellama service executable plus the g0litellama-desktop companion executable.",
@@ -101,12 +122,12 @@
     {
       "path": "/v1/embeddings",
       "role": "embedding",
-      "behavior": "Proxied to the active embedding runner, including subpaths."
+      "behavior": "Proxied to the active embedding runner. Managed LiteRT embedding uses one restartable native 0.15 bridge only when a published artifact and compatible graph-pair bundle are installed. Its fixed model, dimensions, lifecycle readiness, and resource limits are documented in x-g0litellama-litert-embedding-bridge."
     },
     {
       "path": "/v1/rerank",
       "role": "reranking or selected main",
-      "behavior": "Proxied to a dedicated reranking runner. If model names a main runner/model, or no reranking runner is routed, the prompt-backed adapter calls that main runner's /v1/chat/completions and returns positional relevance scores."
+      "behavior": "Proxied to a dedicated reranking runner. If model names a main runner/model, or no reranking runner is routed, the prompt-backed adapter resolves that runner through targeted rerank eligibility, rejects self-routes before dialing, then calls /v1/chat/completions with a two-minute deadline and returns positional relevance scores."
     },
     {
       "path": "/v1/models",
@@ -243,6 +264,7 @@
     "/g0litellama/v1/status": {
       "get": {
         "summary": "Read process and runtime status",
+        "description": "Multimodal availability requires a running, managed LiteRT main runner whose health is healthy or transiently degraded and whose target and exact backend, model, and executable tuple match sealed application-managed evidence. Reaching the supervisor's failure threshold makes the runner unavailable and removes the capability. Runner IDs have no special meaning. Diagnostic or mismatched evidence cannot advertise CPU, GPU, or NPU availability.",
         "responses": {
           "200": {
             "description": "Status snapshot",
@@ -301,7 +323,7 @@
     "/g0litellama/v1/backend-probes": {
       "post": {
         "summary": "Run release-owned backend probes",
-        "description": "Creates a cancellable backendProbe task. Empty requests probe selected installed runtime candidates. Explicit probe commands are accepted except repo setup scripts. Each probe command has a two-minute default deadline.",
+        "description": "Creates a cancellable backendProbe task. Managed LiteRT probes import the exact application-selected model under a digest-derived temporary ID, clean that registration, and can create sealed capability evidence. Evidence expires after 24 hours, rechecks current executable and model digests, and clears after failed authoritative probes. Caller-supplied diagnostics, including the legacy probes alias, never create authoritative evidence. Each command has a two-minute default deadline.",
         "requestBody": {
           "required": false,
           "content": {
@@ -345,7 +367,7 @@
       },
       "post": {
         "summary": "Start the built-in retrieval benchmark",
-        "description": "Validates one exact managed, running, healthy runner and creates one cancellable benchmark task. Only one benchmark runs at a time. Partial rankings are never published as final metrics.",
+        "description": "Validates one exact managed, running runner whose health is healthy or transiently degraded, then creates one cancellable benchmark task. The supervisor remains authoritative: reaching its failure threshold makes the runner unavailable and ineligible. A LiteRT main reranking benchmark uses /v1/chat/completions with LiteRT-LM 0.15 fields. A dedicated reranking benchmark uses /v1/rerank. Only one benchmark runs at a time. Partial rankings are never published as final metrics.",
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BenchmarkStartRequest" } } } },
         "responses": {
           "202": { "description": "Benchmark task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
@@ -499,7 +521,7 @@
     "/g0litellama/v1/models/download": {
       "post": {
         "summary": "Download one catalog model",
-        "description": "Starts one asynchronous shared modelDownload operation. HTTP, desktop, and TUI observe the same task progress, cancellation, and terminal state; hiding or reloading a renderer does not cancel it.",
+        "description": "Starts one asynchronous shared modelDownload operation. HTTP, desktop, and TUI observe the same task progress, cancellation, and terminal state; hiding or reloading a renderer does not cancel it. A permanently unavailable model returns 409 with its exact unavailableReason before task creation or network use. Ordinary failed downloads remain retryable.",
         "requestBody": {
           "required": true,
           "content": {
@@ -626,7 +648,7 @@
       "parameters": [ { "$ref": "#/components/parameters/RuntimeInstallKey" } ],
       "post": {
         "summary": "Install one application-home-local runtime",
-        "description": "Creates a cancellable runtimeInstall task. LiteRT-LM installs through uv with UV_TOOL_DIR and UV_TOOL_BIN_DIR under litert-runtimes. llama.cpp downloads assets, verifies SHA256, extracts through a temporary directory, then moves into llama-runtimes.",
+        "description": "Creates a cancellable runtimeInstall task. LiteRT-LM installs through uv into one immutable generation, validates it, then atomically switches the selection marker. llama.cpp downloads assets, verifies SHA256, extracts through a temporary directory, then moves into llama-runtimes.",
         "responses": {
           "200": { "description": "Runtime install task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
           "400": { "$ref": "#/components/responses/StructuredError" },
@@ -782,7 +804,7 @@
       ],
       "post": {
         "summary": "Run chat against one exact managed main runner",
-        "description": "Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/chat/completions path without consulting or changing global role routes. Renderer-supplied upstream URLs and paths are ignored. The targeted proxy waits at most 30 seconds for response headers. Only this operation honors stream=true; no deadline is imposed on the streaming body and cancellation propagates upstream. An upstream non-success status is discarded and mapped to a safe structured 502 before JSON or SSE reaches the caller.",
+        "description": "Requires one managed, running runner whose health is healthy or transiently degraded; reaching the supervisor's failure threshold makes it unavailable and ineligible. Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/chat/completions path without consulting or changing global role routes. Renderer-supplied upstream URLs and paths are ignored. Listener origins, loopback aliases on the listener port, and recursive native targets return 409 runner_self_route before dialing. For LiteRT, maps thinking to reasoning_effort and max_tokens to max_completion_tokens while preserving sampler, tool, response-format, and other raw fields. llama.cpp requests remain unchanged. The targeted proxy waits at most 30 seconds for response headers. Only this operation honors stream=true; no deadline is imposed on the streaming body and cancellation propagates upstream. An upstream non-success status is discarded and mapped to a safe structured 502 before JSON or SSE reaches the caller.",
         "requestBody": {
           "required": true,
           "content": {
@@ -844,7 +866,7 @@
       ],
       "post": {
         "summary": "Run embeddings against one exact managed embedding runner",
-        "description": "Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/embeddings path without consulting or changing global role routes. The targeted proxy waits at most 30 seconds for response headers. The response is bounded non-stream JSON even if the request contains stream=true. An upstream non-success status is discarded and mapped to a safe structured 502.",
+        "description": "Requires one managed, running runner whose health is healthy or transiently degraded; reaching the supervisor's failure threshold makes it unavailable and ineligible. Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/embeddings path without consulting or changing global role routes. Listener origins, loopback aliases on the listener port, and recursive native targets return 409 runner_self_route before dialing. A managed LiteRT bridge keeps one native 0.15 EmbeddingEngine child alive, supports string and string-array input, and validates every full vector. Production use is unavailable because no bridge artifact or checksum is published and no compatible production model bundle contains the required graph pair. The targeted proxy waits at most 30 seconds for response headers. The response is bounded non-stream JSON even if the request contains stream=true. An upstream non-success status is discarded and mapped to a safe structured 502.",
         "requestBody": {
           "required": true,
           "content": {
@@ -901,7 +923,7 @@
       ],
       "post": {
         "summary": "Run rerank against one exact managed reranking or main runner",
-        "description": "Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/rerank path for a reranking runner or the existing chat-backed adapter for a main runner, without consulting or changing global role routes. Dedicated reranking uses the targeted proxy's 30-second response-header wait; the main-runner adapter has a 30-second request deadline. An upstream non-success status is discarded and mapped to a safe structured 502.",
+        "description": "Requires one managed, running runner whose health is healthy or transiently degraded; reaching the supervisor's failure threshold makes it unavailable and ineligible. Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/rerank path for a dedicated reranking runner or the chat-backed adapter for a selected main runner, without consulting or changing global role routes. Listener origins, loopback aliases on the listener port, and recursive native targets return 409 runner_self_route before dialing. A LiteRT main adapter uses reasoning_effort and max_completion_tokens with a two-minute response-header and whole-call deadline. Dedicated llama.cpp reranking remains a transparent /v1/rerank proxy with a 30-second response-header wait. An upstream non-success status is discarded and mapped to a safe structured 502.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1126,7 +1148,7 @@
     "/g0litellama/v1/multimodal": {
       "post": {
         "summary": "Run a native multimodal prompt",
-        "description": "JSON request body is capped at 10 MiB. Each decoded attachment is capped at 7 MiB, so one maximum-size attachment fits inside the JSON body cap after base64 expansion and normal request overhead. WebSocket api.request uses the same multimodal caps and HTTP statuses.",
+        "description": "When runnerId is present, it selects one exact registered, managed, running LiteRT main runner whose health is healthy or transiently degraded. Reaching the supervisor's failure threshold makes it unavailable and ineligible. The server uses its fixed /v1/chat/completions path; renderer input cannot select an upstream URL or path. Listener origins, loopback aliases on the listener port, and recursive native targets return 409 before dialing. The configured legacy MultimodalRunner receives the request when runnerId is omitted, the runner controller is absent, or the named runner is not found. Every other concrete-runner error is returned without legacy fallback. JSON request body is capped at 10 MiB. Each decoded attachment is capped at 7 MiB. WebSocket api.request uses the same caps and statuses.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1149,7 +1171,7 @@
             }
           },
           "400": {
-            "description": "Malformed JSON, malformed base64, missing prompt, or oversized decoded attachment.",
+            "description": "Malformed JSON, malformed base64, missing prompt, missing runnerId without a configured legacy runner, or oversized decoded attachment.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1168,8 +1190,16 @@
               }
             }
           },
+          "404": {
+            "description": "Selected runner was not found and no legacy MultimodalRunner is configured.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "Selected runner is external, incompatible, self-recursive, or not a LiteRT main runner.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
           "502": {
-            "description": "Configured multimodal runner failed.",
+            "description": "Selected runner inference failed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1179,7 +1209,7 @@
             }
           },
           "503": {
-            "description": "Multimodal runner is not configured.",
+            "description": "Selected runner is non-running, has unknown or failed health, or has an invalid upstream.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1450,7 +1480,7 @@
       },
       "patch": {
         "summary": "Patch a canonical chat session with revision compare-and-swap",
-        "description": "expectedRevision is required. Omitted fields remain unchanged; explicit empty, false, empty-array, and nullable generation values clear those fields. Stale writes return revision_conflict without mutation.",
+        "description": "expectedRevision is required. Omitted fields remain unchanged; explicit empty, false, empty-array, and nullable generation values clear those fields. Empty reasoningEffort preserves thinking. none forces thinking false. minimal, low, medium, high, and xhigh force thinking true. Stale writes return revision_conflict without mutation.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1618,7 +1648,7 @@
     "/v1/rerank": {
       "post": {
         "summary": "Rerank documents with a dedicated reranker or selected main model",
-        "description": "A dedicated reranking route receives the request unchanged. If model matches a main runner/model, or no dedicated reranker is routed, g0liteLLaMa prompts the selected main model through /v1/chat/completions with a minimum 16384-token output allowance. A valid non-empty partial JSON index ranking is completed by appending omitted documents in input order. Returned positional scores are not calibrated probabilities.",
+        "description": "A dedicated reranking route receives the request unchanged. If model matches a main runner/model, or no dedicated reranker is routed, g0liteLLaMa resolves the runner through targeted rerank eligibility and prompts the selected main model through /v1/chat/completions with a minimum 16384-token output allowance. The main-model chat adapter uses temperature 0 and seed 1 for deterministic ranking. A running runner remains eligible while transiently degraded; reaching the supervisor's failure threshold makes it unavailable. Named non-running runners, and runners with unknown or failed health, return 503. Named external, incompatible, or self-recursive runners return 409. These resolution failures do not dial an upstream. The adapter waits 30 seconds for response headers and permits two minutes for the bounded whole generation. A valid non-empty partial JSON index ranking is completed by appending omitted documents in input order. Returned positional scores are not calibrated probabilities.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1644,8 +1674,20 @@
             "description": "Adapter request body exceeded the 1 MiB cap and was rejected without being buffered",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
           },
+          "404": {
+            "description": "Selected active main runner was not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
+          },
+          "409": {
+            "description": "Named runner is external, incompatible, or self-recursive",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
+          },
           "502": {
             "description": "Main upstream failed, timed out, redirected, or returned an invalid or oversized ranking",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
+          },
+          "503": {
+            "description": "Named runner is non-running, has unknown or failed health, or has an invalid upstream",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
           }
         }
@@ -1793,7 +1835,7 @@
           "modelId": { "type": "string" },
           "device": { "type": "string" },
           "offloadMode": { "type": "string", "enum": ["fit-to-memory", "offload-all"] },
-          "optionOverrides": { "type": "object", "additionalProperties": { "type": "string" } },
+          "optionOverrides": { "type": "object", "description": "Validated option values. LiteRT booleans are three-state: omission uses the upstream default, true/on freezes true, and false/off freezes false.", "additionalProperties": { "type": "string" } },
           "customArgs": { "type": "array", "items": { "type": "string" } },
           "removedDefaults": { "type": "array", "items": { "type": "string" } },
           "portAuto": { "type": "boolean" },
@@ -1812,7 +1854,7 @@
           "variant": { "type": "string" },
           "modelId": { "type": "string" },
           "offloadMode": { "type": "string", "enum": ["fit-to-memory", "offload-all"] },
-          "optionOverrides": { "type": "object", "additionalProperties": { "type": "string" } },
+          "optionOverrides": { "type": "object", "description": "Persisted validated option values. Explicit LiteRT false/off values remain present across profile round trips.", "additionalProperties": { "type": "string" } },
           "customArgs": { "type": "array", "items": { "type": "string" } },
           "removedDefaults": { "type": "array", "items": { "type": "string" } }
         }
@@ -1907,6 +1949,32 @@
         "required": ["discovery"],
         "properties": { "discovery": { "$ref": "#/components/schemas/LaunchDiscovery" } }
       },
+      "LiteRTSettings": {
+        "type": "object",
+        "description": "Effective managed LiteRT-LM 0.15 model settings. Fields named by upstreamDefaults remain owned by LiteRT-LM; their zero values are not overrides. Explicit cache=memory requires the CPU backend; GPU and NPU must use disk, no cache, or the upstream default. gpuDecodeStepsPerSync is accepted only for the GPU backend. The exact-hash managed runtime patch makes it effective only for Artisan GPU configuration.",
+        "additionalProperties": false,
+        "required": ["backend", "maxNumTokens", "cache", "cachePath", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget", "upstreamDefaults"],
+        "properties": {
+          "backend": { "type": "string", "enum": ["cpu", "gpu", "npu"] },
+          "maxNumTokens": { "type": "integer", "minimum": 0, "description": "Context and maximum token count. Zero is valid only when upstreamDefaults contains maxNumTokens." },
+          "cache": { "type": "string", "enum": ["", "disk", "memory", "no"], "description": "Compiled artifact cache mode. memory is valid only with backend=cpu. Empty is valid when upstreamDefaults contains cache." },
+          "cachePath": { "type": "string", "description": "Clean absolute cache directory for disk mode; empty for upstream-default, memory, or no cache. Launch planning defaults to <model-directory>/.g0litellama-cache. Managed LiteRT-LM 0.15 receives this value as cache_dir. Missing components are created with mode 0700; symlink components are rejected. Restart preserves the directory and cache files." },
+          "cpuThreadCount": { "type": "integer", "minimum": 0 },
+          "gpuDecodeStepsPerSync": { "type": "integer", "minimum": 0, "description": "Artisan GPU decode steps per host sync. Zero is valid only when upstreamDefaults contains gpuDecodeStepsPerSync; explicit GPU values must be at least 1." },
+          "speculativeDecoding": { "type": "boolean" },
+          "activationDataType": { "type": "string", "enum": ["", "fp32", "fp16", "int16", "int8"] },
+          "visionBackend": { "type": "string", "enum": ["", "cpu", "gpu", "npu"] },
+          "audioBackend": { "type": "string", "enum": ["", "cpu", "gpu", "npu"] },
+          "thinking": { "type": "boolean" },
+          "thinkingBudget": { "type": "integer", "minimum": -1 },
+          "upstreamDefaults": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "enum": ["maxNumTokens", "cache", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"] }
+          },
+          "configPath": { "type": "string", "readOnly": true, "description": "Supervisor-owned private per-runner config path in a plan or live runner." }
+        }
+      },
       "LaunchSafeRunnerSpec": {
         "type": "object",
         "additionalProperties": false,
@@ -1918,7 +1986,8 @@
           "modelId": { "type": "string" },
           "host": { "type": "string", "const": "127.0.0.1" },
           "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-          "device": { "type": "string" }
+          "device": { "type": "string" },
+          "litert": { "$ref": "#/components/schemas/LiteRTSettings" }
         }
       },
       "LaunchRecoveryCandidate": {
@@ -2315,16 +2384,37 @@
       },
       "BackendProbeRequest": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
+          "managed": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ManagedBackendProbe" }
+          },
+          "diagnostics": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/DiagnosticBackendProbe" }
+          },
           "probes": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/BackendProbe" }
+            "deprecated": true,
+            "description": "Legacy alias for diagnostics. Results never create authoritative evidence.",
+            "items": { "$ref": "#/components/schemas/DiagnosticBackendProbe" }
           },
           "markFailed": { "type": "boolean" }
         }
       },
-      "BackendProbe": {
+      "ManagedBackendProbe": {
         "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runtime": { "type": "string", "enum": [ "litert" ] },
+          "backend": { "type": "string", "enum": [ "cpu", "gpu", "npu" ] }
+        },
+        "required": [ "runtime", "backend" ]
+      },
+      "DiagnosticBackendProbe": {
+        "type": "object",
+        "additionalProperties": false,
         "properties": {
           "runtime": { "type": "string" },
           "backend": { "type": "string" },
@@ -2334,7 +2424,7 @@
           },
           "model": { "type": "string" }
         },
-        "required": [ "runtime", "backend" ]
+        "required": [ "runtime", "backend", "command" ]
       },
       "StatusResponse": {
         "type": "object",
@@ -2431,6 +2521,7 @@
       },
       "Capabilities": {
         "type": "object",
+        "description": "Multimodal is available only with live backend evidence and an eligible managed LiteRT main runner or configured legacy runner. Backend arrays contain only proven eligible cpu, gpu, or npu values.",
         "properties": {
           "multimodal": {
             "type": "object",
@@ -2520,6 +2611,7 @@
               "missing",
               "present",
               "downloading",
+              "unavailable",
               "error"
             ]
           },
@@ -2531,6 +2623,10 @@
           },
           "lastError": {
             "type": "string"
+          },
+          "unavailableReason": {
+            "type": "string",
+            "description": "Exact external compatibility gate for an intentionally unavailable catalog entry."
           },
           "sha256": {
             "type": "string",
@@ -2622,11 +2718,11 @@
         "type": "object",
         "properties": {
           "key": { "type": "string" },
-          "kind": { "type": "string", "enum": [ "litert", "llamacpp" ] },
+          "kind": { "type": "string", "enum": [ "litert", "litert-embedding", "llamacpp" ] },
           "backend": { "type": "string" },
           "platform": { "type": "string" },
           "version": { "type": "string" },
-          "updateState": { "type": "string", "enum": [ "current", "not-installed", "check-on-update" ] },
+          "updateState": { "type": "string", "enum": [ "current", "not-installed", "update-needed", "check-on-update" ] },
           "label": { "type": "string" },
           "targetFolder": { "type": "string" },
           "sourceUrl": { "type": "string", "description": "Latest-release endpoint for dynamically resolved llama.cpp assets, or the direct source for pinned packages." },
@@ -2634,7 +2730,9 @@
           "sha256": { "type": "string", "description": "Pinned digest when known before install; latest llama.cpp assets resolve and verify GitHub's release digest at install time." },
           "installed": { "type": "boolean" },
           "selected": { "type": "boolean" },
-          "missingPrerequisites": { "type": "array", "items": { "type": "string" } }
+          "missingPrerequisites": { "type": "array", "items": { "type": "string" } },
+          "unavailableReason": { "type": "string", "description": "Exact external artifact gate when no installable release exists." },
+          "diagnostic": { "type": "string", "description": "Version validation failure or committed-install cleanup warning." }
         },
         "required": [ "key", "kind", "backend", "platform", "version", "updateState", "label", "targetFolder", "installed", "selected" ]
       },
@@ -2770,7 +2868,7 @@
           "health": {
             "type": "string",
             "enum": [ "unknown", "healthy", "degraded", "failed" ],
-            "description": "Bounded OpenAI-compatible readiness probe state."
+            "description": "Bounded OpenAI-compatible readiness probe state. A running runner remains eligible while transiently degraded; unknown and failed health are ineligible."
           },
           "lastHealthCheck": {
             "type": "string",
@@ -2787,7 +2885,8 @@
           "restartAttempts": {
             "type": "integer",
             "minimum": 0
-          }
+          },
+          "litert": { "$ref": "#/components/schemas/LiteRTSettings" }
         }
       },
       "RunnerDefinition": {
@@ -2821,7 +2920,8 @@
             "type": "string",
             "enum": [ "never", "on-failure" ],
             "description": "Managed runner recovery policy. Defaults to never; on-failure has bounded attempts and backoff."
-          }
+          },
+          "litert": { "$ref": "#/components/schemas/LiteRTSettings" }
         },
         "required": [ "id", "runtime", "role", "backend", "launch" ]
       },
@@ -2925,7 +3025,8 @@
             "type": "string",
             "enum": [ "never", "on-failure" ],
             "description": "Managed runner recovery policy. Defaults to never; on-failure has bounded attempts and backoff."
-          }
+          },
+          "litert": { "$ref": "#/components/schemas/LiteRTSettings" }
         }
       },
       "RunnerPatch": {
@@ -2964,8 +3065,12 @@
       },
       "MultimodalRequest": {
         "type": "object",
-        "description": "Native multimodal JSON request. Request body is capped at 10 MiB; each decoded attachment is capped at 7 MiB.",
+        "description": "Native multimodal JSON request. runnerId selects an exact managed runner when present. Omission uses the configured legacy MultimodalRunner. Legacy one-shot runtime options do not replace a selected runner's immutable launch configuration. Request body is capped at 10 MiB; each decoded attachment is capped at 7 MiB.",
         "properties": {
+          "runnerId": {
+            "type": "string",
+            "minLength": 1
+          },
           "prompt": {
             "type": "string"
           },
@@ -3026,7 +3131,8 @@
               "$ref": "#/components/schemas/Attachment"
             }
           }
-        }
+        },
+        "required": ["prompt"]
       },
       "Attachment": {
         "type": "object",
@@ -3225,6 +3331,20 @@
               "null"
             ]
           },
+          "topK": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
           "maxTokens": {
             "type": [
               "integer",
@@ -3238,6 +3358,19 @@
           "thinking": {
             "type": "boolean"
           },
+		  "reasoningEffort": {
+			"description": "Empty preserves thinking. none forces false. minimal, low, medium, high, and xhigh force true.",
+			"type": "string",
+			"enum": [
+			  "",
+			  "none",
+			  "minimal",
+			  "low",
+			  "medium",
+			  "high",
+			  "xhigh"
+			]
+		  },
           "thinkingText": {
             "type": "string"
           },
@@ -3591,7 +3724,7 @@
       },
       "ChatSession": {
         "type": "object",
-        "description": "Canonical persisted session. source is migration provenance, not a visibility boundary; revision is the compare-and-swap token for mutations.",
+        "description": "Canonical persisted session. source is migration provenance, not a visibility boundary; revision is the compare-and-swap token for mutations. Empty reasoningEffort preserves thinking. none forces thinking false. minimal, low, medium, high, and xhigh force thinking true.",
         "properties": {
           "id": {
             "type": "string"
@@ -3641,6 +3774,20 @@
               "null"
             ]
           },
+          "topK": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
           "maxTokens": {
             "type": [
               "integer",
@@ -3654,6 +3801,19 @@
           "thinking": {
             "type": "boolean"
           },
+		  "reasoningEffort": {
+			"description": "Empty preserves thinking. none forces false. minimal, low, medium, high, and xhigh force true.",
+			"type": "string",
+			"enum": [
+			  "",
+			  "none",
+			  "minimal",
+			  "low",
+			  "medium",
+			  "high",
+			  "xhigh"
+			]
+		  },
           "thinkingText": {
             "type": "string"
           },
@@ -3849,7 +4009,7 @@
       },
       "ChatSessionPatchRequest": {
         "type": "object",
-        "description": "Presence-aware session patch. expectedRevision is the session revision, not the app revision.",
+        "description": "Presence-aware session patch. expectedRevision is the session revision, not the app revision. A non-empty reasoningEffort determines the canonical thinking value when both fields are present.",
         "properties": {
           "expectedRevision": {
             "type": "integer",
@@ -3893,6 +4053,20 @@
               "null"
             ]
           },
+          "topK": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
           "maxTokens": {
             "type": [
               "integer",
@@ -3906,6 +4080,19 @@
           "thinking": {
             "type": "boolean"
           },
+		  "reasoningEffort": {
+			"description": "Empty preserves thinking. none forces false. minimal, low, medium, high, and xhigh force true.",
+			"type": "string",
+			"enum": [
+			  "",
+			  "none",
+			  "minimal",
+			  "low",
+			  "medium",
+			  "high",
+			  "xhigh"
+			]
+		  },
           "thinkingText": {
             "type": "string"
           },

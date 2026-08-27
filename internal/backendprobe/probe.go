@@ -2,19 +2,25 @@ package backendprobe
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
+	"g0litellama/internal/litert"
 	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/runtimeinstaller"
 )
 
 const defaultCommandTimeout = 2 * time.Minute
+
+const managedProbeSentinel = "G0LITELLAMA_PROBE_OK"
 
 type RuntimeLister interface {
 	List(context.Context) ([]runtimeinstaller.Candidate, error)
@@ -26,6 +32,7 @@ type Config struct {
 	Root              string
 	BackendConfigPath string
 	RuntimeLister     RuntimeLister
+	ManagedLiteRT     func(context.Context) (ManagedRuntime, error)
 	RunCommand        CommandRunner
 	CommandTimeout    time.Duration
 	Now               func() time.Time
@@ -35,6 +42,7 @@ type Prober struct {
 	root              string
 	backendConfigPath string
 	runtimeLister     RuntimeLister
+	managedLiteRT     func(context.Context) (ManagedRuntime, error)
 	runCommand        CommandRunner
 	commandTimeout    time.Duration
 	now               func() time.Time
@@ -47,9 +55,23 @@ type Probe struct {
 	Model   string   `json:"model,omitempty"`
 }
 
+type ManagedProbe struct {
+	Runtime string `json:"runtime"`
+	Backend string `json:"backend"`
+}
+
+type ManagedRuntime struct {
+	Executable string
+	Model      string
+	ModelID    string
+	Identity   runtimeinstaller.ManagedLiteRTIdentity
+}
+
 type Request struct {
-	Probes     []Probe `json:"probes,omitempty"`
-	MarkFailed bool    `json:"markFailed,omitempty"`
+	Managed     []ManagedProbe `json:"managed,omitempty"`
+	Diagnostics []Probe        `json:"diagnostics,omitempty"`
+	Probes      []Probe        `json:"probes,omitempty"`
+	MarkFailed  bool           `json:"markFailed,omitempty"`
 }
 
 type Result struct {
@@ -86,6 +108,7 @@ func New(config Config) *Prober {
 		root:              root,
 		backendConfigPath: path,
 		runtimeLister:     config.RuntimeLister,
+		managedLiteRT:     config.ManagedLiteRT,
 		runCommand:        runCommand,
 		commandTimeout:    commandTimeout,
 		now:               now,
@@ -96,8 +119,13 @@ func (p *Prober) Run(ctx context.Context, request Request) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	probes := request.Probes
-	if len(probes) == 0 {
+	for _, probe := range request.Managed {
+		if err := p.runManaged(ctx, probe, request.MarkFailed); err != nil {
+			return err
+		}
+	}
+	probes := append(append([]Probe(nil), request.Diagnostics...), request.Probes...)
+	if len(request.Managed) == 0 && len(probes) == 0 {
 		defaults, err := p.defaultProbes(ctx)
 		if err != nil {
 			return err
@@ -112,17 +140,198 @@ func (p *Prober) Run(ctx context.Context, request Request) error {
 	return nil
 }
 
+func (p *Prober) runManaged(ctx context.Context, probe ManagedProbe, markFailed bool) error {
+	runtimeName := strings.ToLower(strings.TrimSpace(probe.Runtime))
+	requestedBackend := strings.ToLower(strings.TrimSpace(probe.Backend))
+	backend := runtimeconfig.CanonicalBackend(requestedBackend)
+	if runtimeName != "litert" || requestedBackend != backend || !runtimeconfig.KnownBackend(runtimeName, backend) {
+		return fmt.Errorf("managed probe does not support %s/%s", runtimeName, backend)
+	}
+	fail := func(err error) error {
+		if clearErr := runtimeconfig.ClearAuthoritativeBackendResult(p.backendConfigPath, runtimeName, backend); clearErr != nil {
+			return errors.Join(err, fmt.Errorf("clear failed managed probe evidence: %w", clearErr))
+		}
+		return err
+	}
+	if p.managedLiteRT == nil {
+		return fail(fmt.Errorf("managed LiteRT runtime is not configured"))
+	}
+	managed, err := p.managedLiteRT(ctx)
+	if err != nil {
+		return fail(fmt.Errorf("resolve managed LiteRT runtime: %w", err))
+	}
+	executable, err := exactFile(managed.Executable)
+	if err != nil {
+		return fail(fmt.Errorf("resolve managed LiteRT executable: %w", err))
+	}
+	model, err := exactFile(managed.Model)
+	if err != nil {
+		return fail(fmt.Errorf("resolve managed LiteRT model: %w", err))
+	}
+	modelID := strings.TrimSpace(managed.ModelID)
+	if modelID == "" {
+		return fail(fmt.Errorf("managed LiteRT model ID is empty"))
+	}
+	if err := litert.ValidateModelID(modelID); err != nil {
+		return fail(err)
+	}
+	runtimeDigest, err := fileSHA256(executable)
+	if err != nil {
+		return fail(err)
+	}
+	modelDigest, err := fileSHA256(model)
+	if err != nil {
+		return fail(err)
+	}
+	command := []string{
+		executable, "run", modelID, "--backend=" + backend,
+		"--max-num-tokens=1024", "--prompt=Reply with exactly " + managedProbeSentinel,
+	}
+	commandCtx, cancel := p.commandContext(ctx)
+	defer cancel()
+	list, listErr := p.runCommand(commandCtx, executable, []string{"list"})
+	if listErr != nil {
+		if ctxErr := commandCtx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return fail(fmt.Errorf("list managed LiteRT models: %w: %s", listErr, strings.TrimSpace(list)))
+	}
+	modelMatches := false
+	if litert.ModelIDInList(list, modelID) {
+		modelMatches, err = litert.RegistryModelMatches(list, model, modelID)
+		if err != nil {
+			return fail(fmt.Errorf("verify managed LiteRT registry model: %w", err))
+		}
+		if !modelMatches {
+			output, deleteErr := p.runCommand(commandCtx, executable, []string{"delete", modelID})
+			if deleteErr != nil {
+				return fail(fmt.Errorf("remove stale managed LiteRT model: %w: %s", deleteErr, strings.TrimSpace(output)))
+			}
+		}
+	}
+	if !modelMatches {
+		importOutput, importErr := p.runCommand(commandCtx, executable, []string{"import", model, modelID})
+		if importErr != nil {
+			cleanupErr := p.cleanupProbeModel(executable, modelID)
+			if ctxErr := commandCtx.Err(); ctxErr != nil {
+				return errors.Join(ctxErr, cleanupErr)
+			}
+			return fail(errors.Join(fmt.Errorf("import managed LiteRT model: %w: %s", importErr, strings.TrimSpace(importOutput)), cleanupErr))
+		}
+		list, listErr = p.runCommand(commandCtx, executable, []string{"list"})
+		if listErr != nil {
+			return fail(fmt.Errorf("verify imported managed LiteRT model: %w: %s", listErr, strings.TrimSpace(list)))
+		}
+		modelMatches, err = litert.RegistryModelMatches(list, model, modelID)
+		if err != nil || !litert.ModelIDInList(list, modelID) || !modelMatches {
+			return fail(errors.Join(errors.New("imported managed LiteRT model does not match the requested file"), err))
+		}
+	}
+	output, runErr := p.runCommand(commandCtx, executable, command[1:])
+	if runErr == nil && strings.TrimSpace(output) != managedProbeSentinel {
+		runErr = errors.New("managed LiteRT inference did not return the exact success sentinel")
+	}
+	result := runtimeconfig.BackendResult{
+		Working:           runErr == nil,
+		Command:           strings.Join(command, " "),
+		Model:             model,
+		ModelID:           modelID,
+		ModelSHA256:       modelDigest,
+		RuntimeExecutable: executable,
+		RuntimeSHA256:     runtimeDigest,
+		Protocol:          "litert-run-v1",
+		Tested:            p.now().UTC().Format(time.RFC3339),
+		Output:            strings.TrimSpace(output),
+		Modalities:        []string{"text"},
+		ManagedRuntime: &runtimeconfig.ManagedRuntimeIdentity{
+			Candidate: managed.Identity.Candidate, Generation: managed.Identity.Generation,
+			GenerationReceipt:    runtimeconfig.FileIdentity(managed.Identity.GenerationReceipt),
+			PatchedEngine:        runtimeconfig.FileIdentity(managed.Identity.PatchedEngine),
+			CompatibilityReceipt: runtimeconfig.FileIdentity(managed.Identity.CompatibilityReceipt),
+			RuntimeVersion:       managed.Identity.RuntimeVersion, APIVersion: managed.Identity.APIVersion,
+			BuilderVersion: managed.Identity.BuilderVersion,
+		},
+	}
+	if runErr != nil {
+		if ctxErr := commandCtx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if !markFailed {
+			return fail(runErr)
+		}
+		result.Output = strings.TrimSpace(output + "\n" + runErr.Error())
+	}
+	if result.Output == "" {
+		return fail(fmt.Errorf("managed LiteRT inference returned no output"))
+	}
+	if err := runtimeconfig.SetAuthoritativeBackendResult(p.backendConfigPath, runtimeName, backend, result); err != nil {
+		return fail(err)
+	}
+	return nil
+}
+
+func (p *Prober) cleanupProbeModel(executable, modelID string) error {
+	timeout := p.commandTimeout
+	if timeout <= 0 || timeout > 30*time.Second {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	output, err := p.runCommand(ctx, executable, []string{"delete", modelID})
+	if err != nil {
+		return fmt.Errorf("clean managed LiteRT probe model: %w: %s", err, strings.TrimSpace(output))
+	}
+	return nil
+}
+
+func exactFile(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", fmt.Errorf("path is empty")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", resolved)
+	}
+	return resolved, nil
+}
+
+func fileSHA256(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
 func (p *Prober) Mark(ctx context.Context, result Result) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return runtimeconfig.SetBackendResult(p.backendConfigPath, result.Runtime, result.Backend, runtimeconfig.BackendResult{
+	stored := runtimeconfig.BackendResult{
 		Working: result.Working,
 		Command: result.Command,
 		Model:   result.Model,
 		Tested:  p.now().UTC().Format(time.RFC3339),
 		Output:  result.Output,
-	})
+	}
+	return runtimeconfig.SetBackendResult(p.backendConfigPath, result.Runtime, result.Backend, stored)
 }
 
 func (p *Prober) runOne(ctx context.Context, probe Probe, markFailed bool) error {
@@ -176,51 +385,13 @@ func (p *Prober) defaultProbes(ctx context.Context) ([]Probe, error) {
 	if err != nil {
 		return nil, err
 	}
-	var probes []Probe
 	for _, candidate := range candidates {
 		if !candidate.Installed || !candidate.Selected || len(candidate.MissingPrerequisites) > 0 {
 			continue
 		}
-		command, ok := candidateProbeCommand(candidate)
-		if !ok {
-			continue
-		}
-		probes = append(probes, Probe{
-			Runtime: string(candidate.Kind),
-			Backend: candidate.Backend,
-			Command: command,
-		})
+		return nil, fmt.Errorf("selected runtime %q requires an explicit model-bearing live inference probe", candidate.Key)
 	}
-	if len(probes) == 0 {
-		return nil, fmt.Errorf("no selected runtime backends to probe")
-	}
-	return probes, nil
-}
-
-func candidateProbeCommand(candidate runtimeinstaller.Candidate) ([]string, bool) {
-	base := strings.TrimSpace(candidate.TargetFolder)
-	if base == "" {
-		return nil, false
-	}
-	switch candidate.Kind {
-	case runtimeinstaller.KindLiteRT:
-		return []string{filepath.Join(base, "bin", executableName("litert-lm")), "--version"}, true
-	case runtimeinstaller.KindLlamaCPP:
-		executable := runtimeinstaller.FindLlamaServerExecutable(base)
-		if executable == "" {
-			return nil, false
-		}
-		return []string{executable, "--version"}, true
-	default:
-		return nil, false
-	}
-}
-
-func executableName(name string) string {
-	if runtime.GOOS == "windows" {
-		return name + ".exe"
-	}
-	return name
+	return nil, fmt.Errorf("no selected runtime backends to probe")
 }
 
 func rejectSetupScript(command []string) error {

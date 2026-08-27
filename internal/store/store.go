@@ -80,9 +80,12 @@ type UpdateChatSessionPayload struct {
 	TargetRole       string        `json:"targetRole"`
 	Temperature      *float64      `json:"temperature"`
 	TopP             *float64      `json:"topP"`
+	TopK             *int          `json:"topK"`
+	Seed             *int          `json:"seed"`
 	MaxTokens        *int          `json:"maxTokens"`
 	Stream           bool          `json:"stream"`
 	Thinking         bool          `json:"thinking"`
+	ReasoningEffort  string        `json:"reasoningEffort"`
 	ThinkingText     string        `json:"thinkingText"`
 	ShowThinking     bool          `json:"showThinking"`
 	ScrollOffset     int           `json:"scrollOffset"`
@@ -191,6 +194,7 @@ type RunnerSnapshot struct {
 	HealthFailures  int               `json:"healthFailures,omitempty"`
 	RestartPolicy   string            `json:"restartPolicy"`
 	RestartAttempts int               `json:"restartAttempts,omitempty"`
+	LiteRT          *LiteRTSettings   `json:"litert,omitempty"`
 }
 
 // RunnersState holds runner snapshots and active role routes.
@@ -230,29 +234,32 @@ const ChatStateVersion = 1
 // clients. Source is retained as migration provenance, not as a visibility
 // boundary.
 type ChatSession struct {
-	ID             string        `json:"id"`
-	Revision       uint64        `json:"revision"`
-	Label          string        `json:"label,omitempty"`
-	Source         ActionSource  `json:"source"`
-	RunnerID       string        `json:"runnerId,omitempty"`
-	Messages       []ChatMessage `json:"messages,omitempty"`
-	Draft          string        `json:"draft,omitempty"`
-	SystemPrompt   string        `json:"systemPrompt,omitempty"`
-	TargetRole     string        `json:"targetRole"`
-	Temperature    *float64      `json:"temperature,omitempty"`
-	TopP           *float64      `json:"topP,omitempty"`
-	MaxTokens      *int          `json:"maxTokens,omitempty"`
-	Stream         bool          `json:"stream"`
-	Thinking       bool          `json:"thinking,omitempty"`
-	ThinkingText   string        `json:"thinkingText,omitempty"`
-	ShowThinking   bool          `json:"showThinking,omitempty"`
-	ScrollOffset   int           `json:"scrollOffset,omitempty"`
-	ScrollPinned   bool          `json:"scrollPinned,omitempty"`
-	Busy           bool          `json:"busy,omitempty"`
-	Status         string        `json:"status,omitempty"`
-	AssistantIndex int           `json:"assistantIndex,omitempty"`
-	CreatedAt      time.Time     `json:"createdAt"`
-	UpdatedAt      time.Time     `json:"updatedAt"`
+	ID              string        `json:"id"`
+	Revision        uint64        `json:"revision"`
+	Label           string        `json:"label,omitempty"`
+	Source          ActionSource  `json:"source"`
+	RunnerID        string        `json:"runnerId,omitempty"`
+	Messages        []ChatMessage `json:"messages,omitempty"`
+	Draft           string        `json:"draft,omitempty"`
+	SystemPrompt    string        `json:"systemPrompt,omitempty"`
+	TargetRole      string        `json:"targetRole"`
+	Temperature     *float64      `json:"temperature,omitempty"`
+	TopP            *float64      `json:"topP,omitempty"`
+	TopK            *int          `json:"topK,omitempty"`
+	Seed            *int          `json:"seed,omitempty"`
+	MaxTokens       *int          `json:"maxTokens,omitempty"`
+	Stream          bool          `json:"stream"`
+	Thinking        bool          `json:"thinking,omitempty"`
+	ReasoningEffort string        `json:"reasoningEffort,omitempty"`
+	ThinkingText    string        `json:"thinkingText,omitempty"`
+	ShowThinking    bool          `json:"showThinking,omitempty"`
+	ScrollOffset    int           `json:"scrollOffset,omitempty"`
+	ScrollPinned    bool          `json:"scrollPinned,omitempty"`
+	Busy            bool          `json:"busy,omitempty"`
+	Status          string        `json:"status,omitempty"`
+	AssistantIndex  int           `json:"assistantIndex,omitempty"`
+	CreatedAt       time.Time     `json:"createdAt"`
+	UpdatedAt       time.Time     `json:"updatedAt"`
 }
 
 // ChatMessage is a single message within a chat session.
@@ -335,6 +342,7 @@ func cloneAppState(state AppState) AppState {
 	for i := range state.Runners.Runners {
 		state.Runners.Runners[i].Command = append([]string(nil), state.Runners.Runners[i].Command...)
 		state.Runners.Runners[i].Capabilities = cloneStringMap(state.Runners.Runners[i].Capabilities)
+		state.Runners.Runners[i].LiteRT = cloneLiteRTSettings(state.Runners.Runners[i].LiteRT)
 	}
 	state.Runners.Routes = cloneStringMap(state.Runners.Routes)
 	state.RunnerRegistry = cloneRunnerRegistry(state.RunnerRegistry)
@@ -346,6 +354,8 @@ func cloneAppState(state AppState) AppState {
 			session.Messages = append([]ChatMessage(nil), session.Messages...)
 			session.Temperature = cloneFloat64Pointer(session.Temperature)
 			session.TopP = cloneFloat64Pointer(session.TopP)
+			session.TopK = cloneIntPointer(session.TopK)
+			session.Seed = cloneIntPointer(session.Seed)
 			session.MaxTokens = cloneIntPointer(session.MaxTokens)
 			sessions[id] = session
 		}

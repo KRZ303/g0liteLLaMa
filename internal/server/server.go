@@ -81,11 +81,13 @@ type Options struct {
 	DesktopSession     *DesktopSession
 	ServeUI            bool
 	UIAssets           fs.FS
+	AllowDevScripts    bool
 	LaunchService      *launch.Service
 	LaunchRecovery     *launchrecovery.Manager
 	Benchmark          *benchmark.Service
 	HostConfiguration  *platform.HostConfigurationService
 	BackendOverrides   control.BackendOverrides
+	ListenerAddr       string
 }
 
 type Server struct {
@@ -120,11 +122,13 @@ type Server struct {
 	desktopSession     *DesktopSession
 	serveUI            bool
 	uiAssets           fs.FS
+	allowDevScripts    bool
 	launchService      *launch.Service
 	launchRecovery     *launchrecovery.Manager
 	benchmark          *benchmark.Service
 	hostConfiguration  *platform.HostConfigurationService
 	backendOverrides   control.BackendOverrides
+	listenerAddr       string
 }
 
 func New(options Options) *Server {
@@ -196,11 +200,13 @@ func New(options Options) *Server {
 		desktopSession:    options.DesktopSession,
 		serveUI:           options.ServeUI || options.UIAssets != nil,
 		uiAssets:          options.UIAssets,
+		allowDevScripts:   options.AllowDevScripts,
 		launchService:     options.LaunchService,
 		launchRecovery:    options.LaunchRecovery,
 		benchmark:         options.Benchmark,
 		hostConfiguration: options.HostConfiguration,
 		backendOverrides:  options.BackendOverrides,
+		listenerAddr:      strings.TrimSpace(options.ListenerAddr),
 	}
 	if s.operations == nil {
 		s.operations = control.NewOperations(control.OperationsOptions{
@@ -250,7 +256,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/", s.handleProxy)
 	mux.HandleFunc("/v1", s.handleProxy)
 	if s.serveUI {
-		mux.Handle("/", spaHandler{assets: s.uiAssets})
+		mux.Handle("/", spaHandler{assets: s.uiAssets, allowDevScripts: s.allowDevScripts})
 	}
 
 	var handler http.Handler = mux
@@ -712,7 +718,7 @@ func (s *Server) statusResponse(ctx context.Context) StatusResponse {
 		Persistence:      persistence,
 		PersistenceError: persistenceError,
 		Runtime:          runtimeStatus,
-		Capabilities:     s.capabilities(runtimeState),
+		Capabilities:     s.capabilities(runtimeState, backends),
 	}
 }
 
@@ -751,6 +757,15 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no routed runner for "+r.URL.Path, http.StatusNotImplemented)
 		return
 	}
+	target, err := s.proxy.TargetForPathURL(r.URL.Path)
+	if err != nil {
+		http.Error(w, "invalid upstream target", http.StatusBadGateway)
+		return
+	}
+	if runnerInferenceTargetIsSelf(r, s.listenerAddr, target.String()) {
+		http.Error(w, errRunnerSelfRoute.Error(), http.StatusLoopDetected)
+		return
+	}
 
 	s.proxy.ServeHTTP(w, r)
 }
@@ -782,20 +797,13 @@ func (s *Server) handleModelDownload(w http.ResponseWriter, r *http.Request) {
 		WriteActionAPIError(w, actionAPIError(http.StatusBadRequest, err.Error()))
 		return
 	}
-	found := false
-	for _, entry := range s.modelCatalog.Entries() {
-		if entry.ID != request.ID {
-			continue
+	entry, err := s.modelCatalog.PreflightDownload(request.ID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if entry.State == catalog.StateDownloading || entry.State == catalog.StateUnavailable {
+			status = http.StatusConflict
 		}
-		found = true
-		if entry.State == catalog.StateDownloading {
-			WriteActionAPIError(w, actionAPIError(http.StatusConflict, "model "+request.ID+" is already downloading"))
-			return
-		}
-		break
-	}
-	if !found {
-		WriteActionAPIError(w, actionAPIError(http.StatusBadRequest, "model catalog entry "+request.ID+" not found"))
+		WriteActionAPIError(w, actionAPIError(status, err.Error()))
 		return
 	}
 

@@ -12,10 +12,14 @@ import (
 	"strings"
 )
 
-const desktopCSP = "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'"
+const (
+	desktopCSP    = "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'"
+	desktopDevCSP = "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self' data:; connect-src 'self'"
+)
 
 type spaHandler struct {
-	assets fs.FS
+	assets          fs.FS
+	allowDevScripts bool
 }
 
 func (h spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +87,11 @@ func (h spaHandler) serveFile(w http.ResponseWriter, r *http.Request, name strin
 	switch {
 	case name == "index.html":
 		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Content-Security-Policy", desktopCSP)
+		if h.allowDevScripts {
+			w.Header().Set("Content-Security-Policy", desktopDevCSP)
+		} else {
+			w.Header().Set("Content-Security-Policy", desktopCSP)
+		}
 	case strings.HasPrefix(name, "assets/"):
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	default:

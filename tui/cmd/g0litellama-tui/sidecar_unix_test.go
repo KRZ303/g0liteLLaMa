@@ -111,7 +111,7 @@ func waitForRuntimePID(t *testing.T, pidFile string) int {
 	}
 }
 
-// TestSpawnHeadlessSidecarLifecycleWithRuntime covers the production default
+// TestSpawnHeadlessSidecarLifecycleWithRuntime covers explicit runtime launch
 // (-launch-runtime=true, F1): the child must reach readiness and serve HTTP even
 // when the managed runtime is noisy on stdout and slower than the readiness
 // budget.

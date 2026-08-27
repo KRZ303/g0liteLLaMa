@@ -4,7 +4,7 @@ param(
   [string]$LlamaModel = $env:LLAMA_TEST_MODEL,
   [string]$LitertBin = $env:LITERT_LM_BIN,
   [string]$LlamaBin = $env:LLAMA_SERVER_BIN,
-  [string]$LitertModelId = $(if ($env:LITERT_TEST_MODEL_ID) { $env:LITERT_TEST_MODEL_ID } else { "gemma4-e2b" }),
+  [string]$LitertModelId = $(if ($env:LITERT_TEST_MODEL_ID) { $env:LITERT_TEST_MODEL_ID } else { "gemma4-litert" }),
   [string]$LlamaPrompt = $(if ($env:LLAMA_TEST_PROMPT) { $env:LLAMA_TEST_PROMPT } else { "Say ok." })
 )
 

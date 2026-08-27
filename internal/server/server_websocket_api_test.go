@@ -93,6 +93,75 @@ func TestWebSocketAPIRequestControlsRunner(t *testing.T) {
 	}
 }
 
+func TestWebSocketOpenAIProxyRejectsLocalAddressSelfRouteBeforeDial(t *testing.T) {
+	httpServer := httptest.NewUnstartedServer(nil)
+	target := "http://" + httpServer.Listener.Addr().String()
+	upstreamProxy, err := proxy.New(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &sentinelRoundTripper{}
+	upstreamProxy.SetTransport(transport)
+	httpServer.Config.Handler = New(Options{Proxy: upstreamProxy, ListenerAddr: "attacker.invalid:1"}).Handler()
+	httpServer.Start()
+	t.Cleanup(httpServer.Close)
+
+	client := dialTestWebSocket(t, httpServer.URL, "/g0litellama/v1/ws")
+	defer client.Close()
+	client.WriteJSON(t, map[string]any{
+		"type": "api.request", "id": "request-1", "method": "POST", "path": "/v1/chat/completions",
+		"bodyBase64": base64.StdEncoding.EncodeToString([]byte(`{"model":"m"}`)),
+	})
+
+	response := readAPIResponse(t, client, "request-1")
+	if response.status != http.StatusLoopDetected || transport.calls != 0 {
+		t.Fatalf("self-route response = %d, transport calls = %d", response.status, transport.calls)
+	}
+}
+
+func TestWebSocketRerankMatchesHTTPAdapterSelection(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		dedicated     bool
+		wantPath      string
+		wantModel     string
+		upstreamReply string
+	}{
+		{name: "main model adapter", wantPath: "/v1/chat/completions", wantModel: "gemma-main", upstreamReply: `{"choices":[{"message":{"content":"[1,0]"}}]}`},
+		{name: "dedicated reranker", dedicated: true, wantPath: "/v1/rerank", wantModel: "qwen-rerank", upstreamReply: `{"model":"qwen-rerank","results":[{"index":1,"relevance_score":0.9}]}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var seenPath string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seenPath = r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, test.upstreamReply)
+			}))
+			defer upstream.Close()
+			rerankURL := ""
+			if test.dedicated {
+				rerankURL = upstream.URL
+			}
+			handler := rerankTestHandler(t, upstream.URL, rerankURL)
+			httpServer := httptest.NewServer(handler)
+			defer httpServer.Close()
+			client := dialTestWebSocket(t, httpServer.URL, "/g0litellama/v1/ws")
+			defer client.Close()
+			client.WriteJSON(t, map[string]any{
+				"type": "api.request", "id": "request-1", "method": "POST", "path": "/v1/rerank",
+				"headers":    map[string]string{"content-type": "application/json"},
+				"bodyBase64": base64.StdEncoding.EncodeToString([]byte(`{"query":"q","documents":["a","b"]}`)),
+			})
+
+			response := readAPIResponse(t, client, "request-1")
+			var decoded rerankResponse
+			if response.status != http.StatusOK || json.Unmarshal(response.body, &decoded) != nil || decoded.Model != test.wantModel || seenPath != test.wantPath {
+				t.Fatalf("rerank response = %d %#v, upstream path = %q", response.status, decoded, seenPath)
+			}
+		})
+	}
+}
+
 func TestWebSocketAPICancelCancelsRunnerControlRequest(t *testing.T) {
 	t.Parallel()
 
@@ -1232,8 +1301,8 @@ func TestWebSocketAPIRequestListsModelCatalog(t *testing.T) {
 	if err := json.Unmarshal(body, &response); err != nil {
 		t.Fatalf("decode models response: %v", err)
 	}
-	if len(response.Models) != 7 {
-		t.Fatalf("models = %d, want 7", len(response.Models))
+	if len(response.Models) != 8 {
+		t.Fatalf("models = %d, want 8", len(response.Models))
 	}
 }
 

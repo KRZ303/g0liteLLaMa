@@ -196,6 +196,94 @@ func TestEnsureModelImportedBoundsImportErrorOutput(t *testing.T) {
 	}
 }
 
+func TestEnsureModelImportedReplacesMismatchedRegistryModel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell helper is unix-specific")
+	}
+
+	root := t.TempDir()
+	registry := filepath.Join(root, "registry")
+	modelID := "gemma4-e2b"
+	registeredModel := filepath.Join(registry, modelID, "model.litertlm")
+	if err := os.MkdirAll(filepath.Dir(registeredModel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registeredModel, []byte("stale model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantedModel := filepath.Join(root, "wanted.litertlm")
+	if err := os.WriteFile(wantedModel, []byte("wanted model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("LITERT_TEST_REGISTRY", registry)
+	exe := filepath.Join(root, "litert-lm")
+	script := `#!/bin/sh
+if [ "$1" = "list" ]; then
+  printf 'Listing models in: %s\nID SIZE MODIFIED\n%s 1 MB now\n' "$LITERT_TEST_REGISTRY" "gemma4-e2b"
+  exit 0
+fi
+if [ "$1" = "import" ]; then
+  cp "$2" "$LITERT_TEST_REGISTRY/$3/model.litertlm"
+  exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := EnsureModelImported(context.Background(), exe, wantedModel, modelID); err != nil {
+		t.Fatalf("ensure model imported: %v", err)
+	}
+	contents, err := os.ReadFile(registeredModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(contents) != "wanted model" {
+		t.Fatalf("registered model = %q, want exact requested model", contents)
+	}
+}
+
+func TestEnsureModelImportedRejectsUnsafeModelIDBeforeImport(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell helper is unix-specific")
+	}
+
+	root := t.TempDir()
+	modelFile := filepath.Join(root, "model.litertlm")
+	if err := os.WriteFile(modelFile, []byte("model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(root, "imported")
+	t.Setenv("LITERT_TEST_SENTINEL", sentinel)
+	exe := filepath.Join(root, "litert-lm")
+	script := `#!/bin/sh
+if [ "$1" = "list" ]; then
+  exit 0
+fi
+printf invoked > "$LITERT_TEST_SENTINEL"
+exit 0
+`
+	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, modelID := range []string{"/absolute", "../traversal", "org/../traversal", `org\model`, "C:/model", "org//model"} {
+		t.Run(modelID, func(t *testing.T) {
+			if err := os.Remove(sentinel); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if err := EnsureModelImported(context.Background(), exe, modelFile, modelID); err == nil {
+				t.Fatal("unsafe model ID was accepted")
+			}
+			if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+				t.Fatalf("unsafe model ID reached import: %v", err)
+			}
+		})
+	}
+}
+
 func TestBuildRunCommandIncludesMultimodalAttachments(t *testing.T) {
 	t.Parallel()
 
@@ -203,7 +291,7 @@ func TestBuildRunCommandIncludesMultimodalAttachments(t *testing.T) {
 		ModelID:         "gemma4-e2b",
 		Backend:         "gpu",
 		VisionBackend:   "gpu",
-		AudioBackend:    "cpu",
+		AudioBackend:    "npu",
 		Prompt:          "Describe this image.",
 		AttachmentPaths: []string{"/tmp/sample.png", "/tmp/audio.wav"},
 	})
@@ -214,7 +302,7 @@ func TestBuildRunCommandIncludesMultimodalAttachments(t *testing.T) {
 		"gemma4-e2b",
 		"--backend=gpu",
 		"--vision-backend=gpu",
-		"--audio-backend=cpu",
+		"--audio-backend=npu",
 		"--attachment=/tmp/sample.png",
 		"--attachment=/tmp/audio.wav",
 		"--prompt=Describe this image.",
@@ -299,6 +387,25 @@ func TestRunOnceRedactsHuggingFaceTokenFromFailedOutput(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "[redacted]") {
 		t.Fatalf("run error = %q, want redaction marker", err.Error())
+	}
+}
+
+func TestRunOnceRejectsUnsafeModelIDBeforeExecution(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell helper is unix-specific")
+	}
+	root := t.TempDir()
+	sentinel := filepath.Join(root, "invoked")
+	t.Setenv("LITERT_TEST_SENTINEL", sentinel)
+	exe := filepath.Join(root, "litert-lm")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\nprintf invoked > \"$LITERT_TEST_SENTINEL\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunOnce(context.Background(), exe, RunRequest{ModelID: "../unsafe", Prompt: "hello"}); err == nil {
+		t.Fatal("unsafe model ID was accepted")
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("unsafe model ID reached execution: %v", err)
 	}
 }
 

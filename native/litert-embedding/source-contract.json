@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 1,
+  "upstream": {
+    "repository": "https://github.com/google-ai-edge/LiteRT-LM",
+    "tag": "v0.15.0",
+    "commit": "2117fc4314670e00047bc8469783f02a68c33f0c"
+  },
+  "consumer": {
+    "overlayRoot": "bazel-overlay",
+    "buildFile": "bazel-overlay/python/g0litellama_embedding/BUILD",
+    "sourceFile": "bazel-overlay/python/g0litellama_embedding/main.cc",
+    "target": "//python/g0litellama_embedding:litert-embedding-engine",
+    "sourceContains": [
+      "batch.emplace_back();",
+      "batch.back().emplace_back(InputText(input));"
+    ],
+    "sourceAbsent": [
+      "batch.push_back({InputText(input)});"
+    ]
+  },
+  "labels": [
+    "//runtime/components:model_resources",
+    "//runtime/components:model_resources_litert_lm",
+    "//runtime/core:embedding_engine_impl",
+    "//runtime/engine:embedding_engine",
+    "//runtime/engine:embedding_engine_settings",
+    "//runtime/engine:io_types",
+    "//runtime/executor:executor_settings_base",
+    "//runtime/util:litert_lm_loader",
+    "//runtime/util:litert_status_util",
+    "//runtime/util:litert_util"
+  ],
+  "headers": [
+    "runtime/components/model_resources.h",
+    "runtime/components/model_resources_litert_lm.h",
+    "runtime/core/embedding_engine_impl.h",
+    "runtime/engine/embedding_engine.h",
+    "runtime/engine/embedding_engine_settings.h",
+    "runtime/engine/io_types.h",
+    "runtime/executor/executor_settings_base.h",
+    "runtime/util/litert_lm_loader.h",
+    "runtime/util/litert_util.h",
+    "runtime/util/status_macros.h"
+  ],
+  "repositories": [
+    "com_google_absl",
+    "litert",
+    "nlohmann_json"
+  ],
+  "absentPaths": [
+    "NOTICE"
+  ],
+  "capabilities": {
+    "gpuDecodeStepsPerSync": {
+      "status": "managed-exact-hash-patch",
+      "managedExposure": "artisan-gpu-effective-only",
+      "effectivePath": "normal-engine-before-create",
+      "patchContract": "internal/runtimeinstaller/litert-v015-gpu-decode-compat.json"
+    },
+    "diskCacheDir": {
+      "status": "managed-exact-hash-patch",
+      "managedExposure": "explicit-model-config",
+      "effectivePath": "serve-engine-cache-dir",
+      "patchContract": "internal/runtimeinstaller/litert-v015-gpu-decode-compat.json"
+    }
+  },
+  "compatibilityPatchContracts": [
+    "../../internal/runtimeinstaller/litert-v015-gpu-decode-compat.json"
+  ],
+  "proofs": [
+    {
+      "path": "runtime/core/BUILD",
+      "contains": [
+        "//python/...",
+        "name = \"embedding_engine_impl\""
+      ]
+    },
+    {
+      "path": "python/litert_lm_cli/config.py",
+      "contains": [
+        "gpu_decode_steps_per_sync=data.get(KEY_GPU_DECODE_STEPS_PER_SYNC)"
+      ],
+      "absent": [
+        "KEY_CACHE_DIR",
+        "cache_dir=data.get(KEY_CACHE_DIR)"
+      ]
+    },
+    {
+      "path": "python/litert_lm_cli/config_schema.json",
+      "contains": [
+        "\"cache\": {",
+        "\"enum\": [\"disk\", \"memory\", \"no\"]"
+      ],
+      "absent": [
+        "\"cache_dir\": {"
+      ]
+    },
+    {
+      "path": "python/litert_lm_cli/model.py",
+      "contains": [
+        "resolved_gpu_decode_steps_per_sync = gpu_decode_steps_per_sync",
+        "resolved_gpu_decode_steps_per_sync,"
+      ]
+    },
+    {
+      "path": "python/litert_lm/engine.py",
+      "contains": [
+        "settings = self._lib.litert_lm_engine_settings_create(",
+        "self._engine_ptr = self._lib.litert_lm_engine_create(settings)"
+      ],
+      "absent": [
+        "litert_lm_engine_settings_set_gpu_decode_steps_per_sync"
+      ]
+    },
+    {
+      "path": "python/litert_lm_cli/common.py",
+      "sha256": "34b5af8a24ac0f9678575e0f510f93f9e73855e736e1b74713cafd64494584f3",
+      "contains": [
+        "def cache_dir_value_from_cache_mode(cache: str | None) -> str:",
+        "if cache == \"disk\":",
+        "return \"\""
+      ]
+    },
+    {
+      "path": "python/litert_lm_cli/commands/serve_util.py",
+      "contains": [
+        "cache_dir_val = common.cache_dir_value_from_cache_mode(cache)",
+        "cache_dir=cache_dir_val"
+      ],
+      "absent": [
+        "model.resolve_config_option(None, m, \"cache_dir\")",
+        "server.cache_dir"
+      ]
+    },
+    {
+      "path": "python/litert_lm/benchmark.py",
+      "contains": [
+        "litert_lm_engine_settings_set_gpu_decode_steps_per_sync"
+      ]
+    },
+    {
+      "path": "c/engine.cc",
+      "contains": [
+        "MutableBackendConfig<litert::lm::GpuArtisanConfig>()",
+        "if (backend_config.ok())",
+        "config.num_decode_steps_per_sync = num_decode_steps_per_sync",
+        "SetBackendConfig(\n          config);"
+      ]
+    },
+    {
+      "path": "runtime/engine/engine_settings.cc",
+      "contains": [
+        "ModelType::kArtisanTextDecoder",
+        "backend = Backend::GPU_ARTISAN"
+      ]
+    },
+    {
+      "path": "runtime/executor/llm_executor_settings.h",
+      "contains": [
+        "uint32_t num_decode_steps_per_sync = 1;"
+      ]
+    },
+    {
+      "path": "LICENSE",
+      "contains": [
+        "Apache License",
+        "Version 2.0"
+      ]
+    }
+  ]
+}

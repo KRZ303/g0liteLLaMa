@@ -23,8 +23,9 @@ TUI/headless/API executables without the `webassets` build tag.
 
 - CSP defaults to self, allows only exact loopback HTTP/WebSocket connection
   targets, and contains no remote HTTPS source or `unsafe-eval`.
-- The only renderer capability is `core:default` for the main window. The typed
-  bridge exposes directory selection, retry, Quit, and bootstrap status only;
+- The main window has `core:default` and the application-owned `desktop-bridge`
+  capability. The bridge permits directory selection, retry, and Quit only;
+  bootstrap status remains an emitted event;
   no generic shell, filesystem, process, or HTTP command is available.
 - Tauri launches only the target-named Go sidecar. The builder rejects an
   unsupported target or wrong executable format, so Cargo's test placeholder
@@ -56,7 +57,7 @@ hashes.
 | Keyboard and shortcuts | every workspace is keyboard reachable; command palette arrows/Enter/Escape work; focus returns to the trigger; no tested global shortcut conflict |
 | Modal focus | command, recovery, reset, delete, runner-close, and chat rename/close dialogs use native modal focus containment and restore their trigger; destructive defaults focus the safe action |
 | Names/order/live state | landmarks, workspace headings, controls, runner tables/tabs, progress, logs, service/task status, errors, and destructive confirmations have explicit names/roles/live regions |
-| Contrast/non-color | light/dark primary text exceeds 4.5:1; state labels pair words/icons with color; focus rings remain visible in both themes |
+| Contrast/non-color | light/dark primary text exceeds 4.5:1; all three accents (Bone, Iris, Peony) exceed 4.5:1 against the canvas in both themes; state labels pair words/icons with color; focus rings remain visible in both themes |
 | Motion | `prefers-reduced-motion` collapses animation and transition duration without changing behavior |
 | Reflow/text scaling | exact 1440x900 and 1280x800 viewports plus an effective 200% 640x400 CSS viewport keep page-wide overflow absent; Windows Chromium DPR 1.5 repeated the seven-workspace/reflow screenshot slice; rail compacts and inspector/logs become drawers before text shrinks |
 | Targets | primary controls use 44 CSS-pixel targets; compact icon actions retain at least the WCAG 2.2 AA 24 CSS-pixel target or sufficient spacing; native title/tray controls retain platform sizing |
@@ -78,9 +79,9 @@ below is one fresh build/run and is not presented as a benchmark distribution.
 
 | Measurement | Raw result | Soft target / interpretation |
 | --- | ---: | --- |
-| production JS+CSS | 322,816 B raw; 91,843 B gzip | below 180-300 KB compressed |
-| JS | 250,357 B raw; 76,404 B gzip | measured from all emitted JS chunks |
-| CSS | 72,459 B raw; 15,439 B gzip | measured from emitted CSS |
+| production JS+CSS | 365,256 B raw; 99,041 B gzip | below 180-300 KB compressed |
+| JS | 260,738 B raw; 78,855 B gzip | measured from all emitted JS chunks |
+| CSS | 104,518 B raw; 20,186 B gzip | measured from emitted CSS |
 | frontend synchronous mount | 21.900 ms | better than the 25-60 ms soft range; Playwright/Chromium production code path |
 | cold process start to Go loopback listener | 502 ms | inside 0.30-0.65 s proxy target; authenticated WebView interactive time was not separately observable by CLI and is not claimed |
 | stabilized controller RSS | 93,536 KiB | release Tauri controller after five seconds |

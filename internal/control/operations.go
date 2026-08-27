@@ -172,7 +172,7 @@ func (s *operationsService) StartBenchmark(ctx context.Context, request Operatio
 	s.mu.Unlock()
 	op, err := s.start(ctx, taskID, request.ID, taskCreateEnvelope(request, store.TaskKindBenchmark, "benchmarks.current", "benchmark "+runnerID, "benchmark accepted"), func(taskCtx context.Context) OperationResult {
 		report, runErr := s.benchmark.Run(taskCtx, string(taskID), benchmark.Request{
-			Runner: benchmark.Runner{ID: runner.ID, Role: runner.Role, ModelID: runner.ModelID, Upstream: runner.Upstream},
+			Runner: benchmark.Runner{ID: runner.ID, Runtime: runner.Runtime, Role: runner.Role, ModelID: runner.ModelID, Upstream: runner.Upstream},
 			Role:   role,
 		}, func(progress benchmark.Progress) {
 			percent := 0.0
@@ -323,6 +323,12 @@ func (s *operationsService) DownloadModel(ctx context.Context, request Operation
 	}
 	if strings.TrimSpace(download.ID) == "" {
 		return Operation{}, errors.New("model id is required")
+	}
+	if err := catalog.ValidateDownloadSource(download.Source); err != nil {
+		return Operation{}, err
+	}
+	if entry, err := s.modelCatalog.PreflightDownload(download.ID); err != nil && entry.State == catalog.StateUnavailable {
+		return Operation{}, err
 	}
 	request, err := normalizeOperationRequest(request)
 	if err != nil {
@@ -510,6 +516,7 @@ func (s *operationsService) startWithContext(ctx context.Context, cancelOnReques
 	state, err := s.commandBus.Dispatch(ctx, create)
 	if err != nil {
 		s.unregister(taskID)
+		s.wg.Done()
 		stopRequestCancel()
 		cancel()
 		return Operation{}, err
@@ -533,7 +540,7 @@ func (s *operationsService) startWithContext(ctx context.Context, cancelOnReques
 		finishOnce.Do(func() { s.finish(taskID, result.Err, terminal) })
 	}
 	go func() {
-		defer s.unregister(taskID)
+		defer s.wg.Done()
 		defer stopRequestCancel()
 		select {
 		case <-begin:
@@ -544,6 +551,7 @@ func (s *operationsService) startWithContext(ctx context.Context, cancelOnReques
 			result.Err = taskCtx.Err()
 		}
 		close(completed)
+		s.unregister(taskID)
 		done <- result
 		close(done)
 		if errors.Is(result.Err, context.Canceled) {
@@ -660,7 +668,6 @@ func (s *operationsService) unregister(taskID store.TaskID) {
 		delete(s.activeStatePaths, statePath)
 	}
 	s.mu.Unlock()
-	s.wg.Done()
 }
 
 func taskStatePath(create store.ActionEnvelope) store.StatePath {

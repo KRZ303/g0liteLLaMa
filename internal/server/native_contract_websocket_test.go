@@ -122,7 +122,7 @@ func TestWebSocketNativeAPIRequestUsesHTTPRouteMap(t *testing.T) {
 			name:       "multimodal",
 			method:     http.MethodPost,
 			path:       "/g0litellama/v1/multimodal",
-			body:       `{"prompt":"Describe","modelId":"gemma4-e2b"}`,
+			body:       `{"runnerId":"selected","prompt":"Describe","modelId":"gemma4-e2b"}`,
 			wantStatus: http.StatusOK,
 			wantBody:   "image summary",
 		},

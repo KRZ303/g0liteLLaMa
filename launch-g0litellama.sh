@@ -15,6 +15,18 @@ if [[ "${1:-}" == "--litert-launch-inline" ]]; then
   shift
 fi
 
+launch_tui=1
+for argument in "$@"; do
+  case "$argument" in
+    --headless|--headless=*|-headless|-headless=*|--desktop|--desktop=*|-desktop|-desktop=*|--desktop-service|--desktop-service=*|-desktop-service|-desktop-service=*)
+      launch_tui=0
+      ;;
+  esac
+done
+case "${G0LITELLAMA_HEADLESS:-}" in
+  1|true|TRUE|yes|YES) launch_tui=0 ;;
+esac
+
 shell_join() {
   local arg
   local quoted
@@ -76,6 +88,7 @@ launcher_env_assignments() {
   for name in \
     G0LITELLAMA_BIN \
 	G0LITELLAMA_HOME \
+    G0LITELLAMA_HEADLESS \
     G0LITELLAMA_ADDR \
     G0LITELLAMA_UPSTREAM \
     LITERT_LM_BIN \
@@ -102,7 +115,7 @@ launch_terminal() {
   shift
   local command
 
-  command="cd $(shell_join "$repo_root") && $(launcher_env_assignments)G0LITELLAMA_TUI=1 $(shell_join "$@")"
+  command="cd $(shell_join "$repo_root") && $(launcher_env_assignments)G0LITELLAMA_TUI=$launch_tui $(shell_join "$@")"
 
   if [[ "$(uname -s)" == "Darwin" ]] && command -v osascript >/dev/null 2>&1; then
     case "$(macos_terminal_app)" in
@@ -161,6 +174,7 @@ default_g0liteLLaMa_bin() {
   local arch_name
   local os_suffix
   local arch_suffix
+  local binary_name="g0litellama"
 
   os_name="$(uname -s)"
   arch_name="$(uname -m)"
@@ -177,8 +191,12 @@ default_g0liteLLaMa_bin() {
     *) return 1 ;;
   esac
 
-  printf '%s/dist/g0litellama-%s-%s/g0litellama\n' \
-    "$repo_root" "$os_suffix" "$arch_suffix"
+  if [[ "${G0LITELLAMA_TUI:-}" == "1" ]]; then
+    binary_name="g0litellama-tui"
+  fi
+
+  printf '%s/dist/g0litellama-%s-%s/%s\n' \
+    "$repo_root" "$os_suffix" "$arch_suffix" "$binary_name"
 }
 
 llama_executable_name() {
@@ -321,6 +339,14 @@ fi
 
 if [[ -n "$g0liteLLaMa_bin" && -x "$g0liteLLaMa_bin" ]]; then
   exec_g0liteLLaMa "$g0liteLLaMa_bin" "$@"
+fi
+
+if [[ "${G0LITELLAMA_TUI:-}" == "1" ]]; then
+  cd "$repo_root/tui"
+  if [[ "${#g0liteLLaMa_args[@]}" -gt 0 ]]; then
+    exec go run ./cmd/g0litellama-tui "${g0liteLLaMa_args[@]}" "$@"
+  fi
+  exec go run ./cmd/g0litellama-tui "$@"
 fi
 
 cd "$repo_root"

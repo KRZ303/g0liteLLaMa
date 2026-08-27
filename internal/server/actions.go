@@ -295,6 +295,15 @@ func validateChatUpdate(payload store.UpdateChatSessionPayload) error {
 	if payload.MaxTokens != nil && *payload.MaxTokens <= 0 {
 		return badActionRequest("maxTokens must be positive")
 	}
+	if payload.TopK != nil && *payload.TopK <= 0 {
+		return badActionRequest("topK must be positive")
+	}
+	if payload.Seed != nil && *payload.Seed < 0 {
+		return badActionRequest("seed must be non-negative")
+	}
+	if !validChatReasoningEffort(payload.ReasoningEffort) {
+		return badActionRequest("reasoningEffort must be empty, none, minimal, low, medium, high, or xhigh")
+	}
 	if payload.ScrollOffset < 0 {
 		return badActionRequest("scrollOffset must be non-negative")
 	}
@@ -318,6 +327,15 @@ func validateChatUpdate(payload store.UpdateChatSessionPayload) error {
 		return nil
 	default:
 		return badActionRequest("status is not supported")
+	}
+}
+
+func validChatReasoningEffort(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -1093,9 +1111,24 @@ func storeRunnerSnapshots(runners []control.RunnerSnapshot) []store.RunnerSnapsh
 			HealthFailures:  runner.HealthFailures,
 			RestartPolicy:   runner.RestartPolicy,
 			RestartAttempts: runner.RestartAttempts,
+			LiteRT:          storeLiteRTSettings(runner.LiteRT),
 		}
 	}
 	return out
+}
+
+func storeLiteRTSettings(settings *control.LiteRTSettings) *store.LiteRTSettings {
+	if settings == nil {
+		return nil
+	}
+	return &store.LiteRTSettings{
+		Backend: settings.Backend, MaxNumTokens: settings.MaxNumTokens, Cache: settings.Cache,
+		CachePath: settings.CachePath, CPUThreadCount: settings.CPUThreadCount,
+		GPUDecodeStepsPerSync: settings.GPUDecodeStepsPerSync,
+		SpeculativeDecoding:   settings.SpeculativeDecoding, ActivationDataType: settings.ActivationDataType,
+		VisionBackend: settings.VisionBackend, AudioBackend: settings.AudioBackend, Thinking: settings.Thinking,
+		ThinkingBudget: settings.ThinkingBudget, UpstreamDefaults: append([]string(nil), settings.UpstreamDefaults...),
+	}
 }
 
 func cloneStringMap(in map[string]string) map[string]string {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,9 @@ func TestLaunchPlanAndLaunchUseExactCachedSpec(t *testing.T) {
 	plan := planEnvelope.Plan
 	if plan.ID == "" || len(plan.Argv) == 0 || plan.Upstream != "http://127.0.0.1:9482" {
 		t.Fatalf("plan = %#v", plan)
+	}
+	if plan.Spec.LiteRT == nil || plan.Spec.LiteRT.Backend != "cpu" || !slices.Contains(plan.Spec.LiteRT.UpstreamDefaults, "maxNumTokens") {
+		t.Fatalf("public effective LiteRT settings = %#v", plan.Spec.LiteRT)
 	}
 	var raw map[string]any
 	if err := json.Unmarshal(planBody, &raw); err != nil {
@@ -164,7 +168,7 @@ func TestLaunchBlockedCustomPortAttachesRecoverableServerCandidate(t *testing.T)
 	}
 }
 
-func TestLaunchAutoFallbackRemainsLaunchableWithOptionalRecovery(t *testing.T) {
+func TestLaunchAutoFallbackAttachesRecoveryForUnmanagedPort(t *testing.T) {
 	service, selection := launchServiceFixtureWithBusy(t, func(_ string, port int) bool { return port == 9482 })
 	evidence := launchrecovery.Evidence{Port: 9482, PID: 41, Command: "/opt/g0/llama-server --port 9482", ProcessGroup: 41, Busy: true}
 	strategy := &serverRecoveryStrategy{inspections: []launchrecovery.Evidence{evidence}}
@@ -178,6 +182,27 @@ func TestLaunchAutoFallbackRemainsLaunchableWithOptionalRecovery(t *testing.T) {
 	decodeResponse(t, recorder, &envelope)
 	if envelope.Plan.ID == "" || envelope.Plan.Spec.Port != 9483 || envelope.Plan.BlockedPort != 9482 || len(envelope.Plan.Blockers) != 0 || envelope.Plan.Recovery == nil {
 		t.Fatalf("fallback plan = %#v", envelope.Plan)
+	}
+}
+
+func TestLaunchAutoFallbackSkipsRecoveryForManagedRunnerPort(t *testing.T) {
+	service, selection := launchServiceFixtureWithBusy(t, func(_ string, port int) bool { return port == 9482 })
+	evidence := launchrecovery.Evidence{Port: 9482, PID: 41, Command: "/opt/g0/llama-server --port 9482", ProcessGroup: 41, Busy: true}
+	strategy := &serverRecoveryStrategy{inspections: []launchrecovery.Evidence{evidence}}
+	recovery := launchrecovery.New(launchrecovery.Options{Ports: []int{9482}, AllowedExecutables: []string{"/opt/g0/llama-server"}, Strategy: strategy})
+	controller := staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{{ID: "LM-M-1", Port: 9482, Launch: true, State: "running"}}}}
+	handler := New(Options{LaunchService: service, LaunchRecovery: recovery, RunnerController: controller}).Handler()
+
+	recorder := requestJSON(t, handler, http.MethodPost, "/g0litellama/v1/launch/plans", selection)
+	var envelope struct {
+		Plan launchPlanResponse `json:"plan"`
+	}
+	decodeResponse(t, recorder, &envelope)
+	if envelope.Plan.ID == "" || envelope.Plan.Spec.Port != 9483 || envelope.Plan.BlockedPort != 9482 || len(envelope.Plan.Blockers) != 0 || envelope.Plan.Recovery != nil {
+		t.Fatalf("managed fallback plan = %#v", envelope.Plan)
+	}
+	if len(strategy.ports) != 0 {
+		t.Fatalf("managed runner port inspected for recovery: %#v", strategy.ports)
 	}
 }
 

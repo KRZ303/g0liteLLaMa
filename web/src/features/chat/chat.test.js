@@ -94,6 +94,40 @@ describe('chat workspace contracts', () => {
     expect(JSON.stringify(body)).not.toContain('example.test');
   });
 
+  test('builds LiteRT 0.15 generation fields without llama.cpp compatibility fields', () => {
+    const body = buildChatCompletionRequest(session({
+      thinking: false,
+	  reasoningEffort: 'xhigh',
+      temperature: 0.1,
+      topP: 0.7,
+      topK: 12,
+      seed: 42,
+      maxTokens: 128,
+      messages: [{ role: 'user', content: 'Hello', status: 'final' }],
+    }), { ...runner, runtime: 'litert' });
+    expect(body).toEqual({
+      model: 'qwen-main',
+      messages: [{ role: 'user', content: 'Hello' }],
+      stream: true,
+	  reasoning_effort: 'xhigh',
+      temperature: 0.1,
+      top_p: 0.7,
+      top_k: 12,
+      seed: 42,
+      max_completion_tokens: 128,
+    });
+  });
+
+	 test('restores persisted LiteRT controls and rejects invalid numeric projections', () => {
+	   const parsed = parseChatState({ sessions: [{ ...session(), topK: 20, seed: 0, reasoningEffort: 'medium' }] });
+	   expect(parsed.sessions['chat-1']).toMatchObject({ topK: 20, seed: 0, reasoningEffort: 'medium', thinking: true });
+
+	   const invalid = parseChatState({ sessions: [{ ...session(), topK: 0, seed: -1, reasoningEffort: 'extreme' }] });
+	   expect(invalid.sessions['chat-1'].topK).toBeUndefined();
+	   expect(invalid.sessions['chat-1'].seed).toBeUndefined();
+	   expect(invalid.sessions['chat-1'].reasoningEffort).toBe('');
+	 });
+
   test('parses streamed and non-streamed content plus reasoning', () => {
     expect(parseOpenAIStreamLine('event: message')).toBeUndefined();
     expect(parseOpenAIStreamLine('data: {"choices":[{"delta":{"content":"Hi","reasoning_content":"think"}}]}')).toEqual({ content: 'Hi', reasoning: 'think', done: false });

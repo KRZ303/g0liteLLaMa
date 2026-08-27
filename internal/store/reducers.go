@@ -324,6 +324,12 @@ func reduceChatUpdateSession(state AppState, action ActionEnvelope) AppState {
 	if _, present := fields["topP"]; present {
 		session.TopP = cloneFloat64Pointer(p.TopP)
 	}
+	if _, present := fields["topK"]; present {
+		session.TopK = cloneIntPointer(p.TopK)
+	}
+	if _, present := fields["seed"]; present {
+		session.Seed = cloneIntPointer(p.Seed)
+	}
 	if _, present := fields["maxTokens"]; present {
 		session.MaxTokens = cloneIntPointer(p.MaxTokens)
 	}
@@ -332,6 +338,9 @@ func reduceChatUpdateSession(state AppState, action ActionEnvelope) AppState {
 	}
 	if _, present := fields["thinking"]; present {
 		session.Thinking = p.Thinking
+	}
+	if _, present := fields["reasoningEffort"]; present {
+		session.ReasoningEffort, session.Thinking = canonicalChatReasoning(p.ReasoningEffort, session.Thinking)
 	}
 	if _, present := fields["thinkingText"]; present {
 		session.ThinkingText = p.ThinkingText

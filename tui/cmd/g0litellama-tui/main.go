@@ -59,7 +59,7 @@ func main() {
 	// Sidecar-side flags forwarded to the headless binary.
 	addr := flag.String("addr", "127.0.0.1:0", "sidecar listen address (ephemeral port)")
 	upstream := flag.String("upstream", "", "litert-lm server URL")
-	launchRuntime := flag.Bool("launch-runtime", true, "start litert-lm in sidecar")
+	launchRuntime := flag.Bool("launch-runtime", false, "start litert-lm in sidecar")
 	runtimeExe := flag.String("runtime-exe", "", "path to litert-lm")
 	runtimeHost := flag.String("runtime-host", "127.0.0.1", "litert-lm host")
 	runtimePort := flag.Int("runtime-port", 0, "litert-lm port")
@@ -70,6 +70,11 @@ func main() {
 	allowUnsafeBind := flag.Bool("allow-unsafe-bind", false, "allow non-loopback listen address")
 	showVersion := flag.Bool("version", false, "print the build version and exit")
 	flag.Parse()
+	launchRuntimeExplicit := false
+	flag.Visit(func(current *flag.Flag) {
+		launchRuntimeExplicit = launchRuntimeExplicit || current.Name == "launch-runtime"
+	})
+	effectiveLaunchRuntime := resolveLaunchRuntime(*headless, *launchRuntime, launchRuntimeExplicit)
 
 	if *showVersion {
 		fmt.Printf("g0litellama-tui %s\n", version)
@@ -88,7 +93,7 @@ func main() {
 			AppRoot:         *appRoot,
 			AllowUnsafeBind: *allowUnsafeBind,
 			Upstream:        *upstream,
-			LaunchRuntime:   *launchRuntime,
+			LaunchRuntime:   effectiveLaunchRuntime,
 			RuntimeExe:      *runtimeExe,
 			RuntimeHost:     *runtimeHost,
 			RuntimePort:     *runtimePort,
@@ -119,7 +124,7 @@ func main() {
 			appRoot:        *appRoot,
 			addr:           *addr,
 			upstream:       *upstream,
-			launchRuntime:  *launchRuntime,
+			launchRuntime:  effectiveLaunchRuntime,
 			runtimeExe:     *runtimeExe,
 			runtimeHost:    *runtimeHost,
 			runtimePort:    *runtimePort,
@@ -191,6 +196,13 @@ func main() {
 	if tuiErr != nil {
 		log.Fatal(tuiErr)
 	}
+}
+
+func resolveLaunchRuntime(headless bool, configured bool, explicitlySet bool) bool {
+	if headless && !explicitlySet {
+		return true
+	}
+	return configured
 }
 
 func resolveSidecarExecutable(explicitPath string) string {

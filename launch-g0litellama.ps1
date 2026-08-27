@@ -16,6 +16,12 @@ $LiteRtSelectedFile = Join-Path $LiteRtRuntimeRoot ".selected"
 $LlamaRuntimeRoot = Join-Path $RepoRoot "llama-runtimes"
 $LlamaSelectedFile = Join-Path $LlamaRuntimeRoot ".selected"
 $g0liteLLaMaArgs = @()
+$UseTuiBinary = $Tui
+foreach ($Argument in $ExtraArgs) {
+  if ($Argument -match '^--?(headless|desktop|desktop-service)(=|$)') {
+    $UseTuiBinary = $false
+  }
+}
 
 function Get-PowerShellExe {
   if (Get-Command pwsh -ErrorAction SilentlyContinue) {
@@ -314,7 +320,8 @@ function Get-Defaultg0liteLLaMaBin {
     return ""
   }
 
-  return Join-Path $RepoRoot "dist\g0litellama-windows-$ArchSuffix\g0litellama.exe"
+  $BinaryName = if ($UseTuiBinary) { "g0litellama-tui.exe" } else { "g0litellama.exe" }
+  return Join-Path $RepoRoot "dist\g0litellama-windows-$ArchSuffix\$BinaryName"
 }
 
 function Get-LiteRtExecutableNames {
@@ -462,9 +469,16 @@ if (($g0liteLLaMaBin -ne "") -and (Test-Path $g0liteLLaMaBin)) {
   exit $LASTEXITCODE
 }
 
-Push-Location $RepoRoot
+$SourceRoot = $RepoRoot
+$SourceCommand = ".\cmd\g0litellama"
+if ($UseTuiBinary) {
+  $SourceRoot = Join-Path $RepoRoot "tui"
+  $SourceCommand = ".\cmd\g0litellama-tui"
+}
+
+Push-Location $SourceRoot
 try {
-  & go run .\cmd\g0litellama @g0liteLLaMaArgs @ExtraArgs
+  & go run $SourceCommand @g0liteLLaMaArgs @ExtraArgs
   exit $LASTEXITCODE
 } finally {
   Pop-Location

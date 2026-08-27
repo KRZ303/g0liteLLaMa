@@ -19,8 +19,9 @@ func TestRunnerRegistryRestoreActionKeepsChatRunnerSelection(t *testing.T) {
 	registry := RunnerRegistry{
 		Version: RunnerRegistryVersion,
 		Runners: []RunnerDefinition{{
-			ID: "external-main", Runtime: "llamacpp", Role: "main", Backend: "cpu",
+			ID: "external-main", Runtime: "litert", Role: "main", Backend: "gpu",
 			Host: "127.0.0.1", Port: 9704, Upstream: "http://127.0.0.1:9704", RestartPolicy: "on-failure",
+			LiteRT: &LiteRTSettings{Backend: "gpu", GPUDecodeStepsPerSync: 7},
 		}},
 		Routes: map[string]string{"main": "external-main"},
 	}
@@ -43,6 +44,9 @@ func TestRunnerRegistryRestoreActionKeepsChatRunnerSelection(t *testing.T) {
 	}
 	if got := state.RunnerRegistry.Runners[0].RestartPolicy; got != "on-failure" {
 		t.Fatalf("persisted restart policy = %q", got)
+	}
+	if got := state.RunnerRegistry.Runners[0].LiteRT.GPUDecodeStepsPerSync; got != 7 {
+		t.Fatalf("persisted GPU decode steps = %d", got)
 	}
 	if got := state.RunnerRegistry.Routes["main"]; got != "external-main" {
 		t.Fatalf("persisted route = %q", got)

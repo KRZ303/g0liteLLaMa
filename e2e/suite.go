@@ -1,9 +1,9 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -11,18 +11,21 @@ import (
 
 	"g0litellama/internal/catalog"
 	"g0litellama/internal/runtimeconfig"
+	"g0litellama/internal/runtimeinstaller"
 )
 
 type SuiteOptions struct {
-	RepoRoot          string
-	BackendConfigPath string
-	ModelRoot         string
-	ModelCatalog      *catalog.Catalog
-	LiteRTExecutable  string
-	LlamaExecutable   string
-	LiteRTRuntimeRoot string
-	LlamaRuntimeRoot  string
-	ForceReal         bool
+	RepoRoot           string
+	RepositoryRevision string
+	BackendConfigPath  string
+	ModelRoot          string
+	ModelCatalog       *catalog.Catalog
+	LiteRTExecutable   string
+	LlamaExecutable    string
+	LiteRTRuntimeRoot  string
+	LlamaRuntimeRoot   string
+	ForceReal          bool
+	liteRTInstaller    *runtimeinstaller.Installer
 }
 
 type RuntimeBackendPlan struct {
@@ -33,16 +36,17 @@ type RuntimeBackendPlan struct {
 }
 
 type RuntimeBackendCombo struct {
-	Runtime       string
-	ConfigBackend string
-	RunnerBackend string
-	Role          string
-	ModelID       string
-	ModelPath     string
-	Executable    string
-	LlamaVariant  string
-	ConfigResult  runtimeconfig.BackendResult
-	SkipReason    string
+	Runtime            string
+	RepositoryRevision string
+	ConfigBackend      string
+	RunnerBackend      string
+	Role               string
+	ModelID            string
+	ModelPath          string
+	Executable         string
+	LlamaVariant       string
+	ConfigResult       runtimeconfig.BackendResult
+	SkipReason         string
 }
 
 func (p RuntimeBackendPlan) ReadyCount() int {
@@ -155,20 +159,27 @@ func PlanRuntimeBackendCombos(options SuiteOptions) (RuntimeBackendPlan, error) 
 		}
 		for _, role := range roles {
 			combo := RuntimeBackendCombo{
-				Runtime:       item.Runtime,
-				ConfigBackend: item.Backend,
-				RunnerBackend: runnerBackend(item.Runtime, item.Backend),
-				Role:          role,
-				ConfigResult:  item.Result,
+				Runtime:            item.Runtime,
+				RepositoryRevision: options.RepositoryRevision,
+				ConfigBackend:      item.Backend,
+				RunnerBackend:      runnerBackend(item.Runtime, item.Backend),
+				Role:               role,
+				ConfigResult:       item.Result,
 			}
 			switch item.Runtime {
 			case "litert":
-				combo.Executable = litertExecutable
+				var configuredExecutableError string
+				combo.Executable, configuredExecutableError = runtimeExecutableForCombo(item.Runtime, item.Result, litertExecutable)
 				combo = attachCatalogModel(combo, modelCatalog)
 				combo = preferConfiguredModel(combo, modelCatalog, repoRoot)
-				combo.SkipReason = litertSkipReason(combo)
+				if configuredExecutableError != "" {
+					combo.SkipReason = configuredExecutableError
+				} else {
+					combo.SkipReason = litertSkipReason(combo)
+				}
 			case "llamacpp":
-				combo.Executable = llamaExecutable
+				var configuredExecutableError string
+				combo.Executable, configuredExecutableError = runtimeExecutableForCombo(item.Runtime, item.Result, llamaExecutable)
 				if combo.Executable == "" {
 					if variant, ok := llamaVariants[item.Backend]; ok {
 						combo.Executable = variant.Executable
@@ -178,7 +189,11 @@ func PlanRuntimeBackendCombos(options SuiteOptions) (RuntimeBackendPlan, error) 
 				}
 				combo = attachCatalogModel(combo, modelCatalog)
 				combo = preferConfiguredModel(combo, modelCatalog, repoRoot)
-				combo.SkipReason = llamaSkipReason(combo)
+				if configuredExecutableError != "" {
+					combo.SkipReason = configuredExecutableError
+				} else {
+					combo.SkipReason = llamaSkipReason(combo)
+				}
 			default:
 				combo.SkipReason = "unsupported runtime " + item.Runtime
 			}
@@ -189,6 +204,52 @@ func PlanRuntimeBackendCombos(options SuiteOptions) (RuntimeBackendPlan, error) 
 		return plan.Combos[left].Name() < plan.Combos[right].Name()
 	})
 	return plan, nil
+}
+
+func runtimeExecutableForCombo(runtimeName string, result runtimeconfig.BackendResult, fallback string) (string, string) {
+	configured, reason, present := configuredRuntimeExecutable(runtimeName, result)
+	if present {
+		return configured, reason
+	}
+	return fallback, ""
+}
+
+func configuredRuntimeExecutable(runtimeName string, result runtimeconfig.BackendResult) (string, string, bool) {
+	if runtimeName != "litert" {
+		return "", "", false
+	}
+	configured := strings.TrimSpace(result.RuntimeExecutable)
+	if configured == "" {
+		return "", "", false
+	}
+	if !filepath.IsAbs(configured) {
+		return "", "configured runtime executable must use an absolute path", true
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Clean(configured))
+	if err != nil {
+		return "", "configured runtime executable is unavailable: " + err.Error(), true
+	}
+	stat, err := os.Stat(resolved)
+	if err != nil || !stat.Mode().IsRegular() || !executableUsable(resolved) {
+		return "", "configured runtime executable is not an executable regular file", true
+	}
+
+	wantName := "litert-lm"
+	if runtime.GOOS == "windows" {
+		wantName += ".exe"
+	}
+	identity := result.ManagedRuntime
+	if identity == nil || identity.RuntimeVersion != "0.15.0" || identity.APIVersion != "0.15.0" || identity.BuilderVersion != "0.15.0" {
+		return "", "configured LiteRT executable does not have validated 0.15.0 runtime, API, and builder versions", true
+	}
+	nameMatches := filepath.Base(resolved) == wantName
+	if runtime.GOOS == "windows" {
+		nameMatches = strings.EqualFold(filepath.Base(resolved), wantName)
+	}
+	if !nameMatches {
+		return "", "configured runtime executable does not match this platform's " + wantName, true
+	}
+	return configured, "", true
 }
 
 type llamaRuntimeVariant struct {
@@ -271,21 +332,19 @@ func resolveLiteRTExecutable(repoRoot string, options SuiteOptions) string {
 	if strings.TrimSpace(root) == "" {
 		root = filepath.Join(repoRoot, "litert-runtimes")
 	}
-	if selected := os.Getenv("LITERT_RUNTIME"); strings.TrimSpace(selected) != "" {
-		if executable := findNamedExecutable(filepath.Join(root, selected), litertExecutableNames()); executable != "" {
-			return executable
-		}
+	root = filepath.Clean(root)
+	if filepath.Base(root) != "litert-runtimes" {
+		return ""
 	}
-	if selected := selectedRuntimeName(filepath.Join(root, ".selected")); selected != "" {
-		if executable := findNamedExecutable(filepath.Join(root, selected), litertExecutableNames()); executable != "" {
-			return executable
-		}
+	installer := options.liteRTInstaller
+	if installer == nil {
+		installer = runtimeinstaller.New(runtimeinstaller.Config{
+			Root: filepath.Dir(root), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
+		})
 	}
-	if executable := findNamedExecutable(root, litertExecutableNames()); executable != "" {
-		return executable
-	}
-	if path, err := exec.LookPath(litertExecutableNames()[0]); err == nil {
-		return path
+	selected, err := installer.SelectedLiteRT(context.Background())
+	if err == nil {
+		return selected.Executable
 	}
 	return ""
 }
@@ -403,13 +462,6 @@ func selectedRuntimeName(path string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
-}
-
-func litertExecutableNames() []string {
-	if runtime.GOOS == "windows" {
-		return []string{"litert-lm.exe", "litert-lm"}
-	}
-	return []string{"litert-lm", "litert-lm.exe"}
 }
 
 func llamaExecutableNames() []string {

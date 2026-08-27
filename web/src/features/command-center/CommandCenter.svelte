@@ -1,130 +1,303 @@
 <script lang="ts">
-  import type { WorkspaceSnapshot } from '../../lib/workspace';
-  import { healthSummary } from '../../lib/workspace';
+  import { X } from 'lucide-svelte';
 
-  interface RecentEvent {
-    id: string;
-    revision: number;
-    type: string;
-    source?: string;
-    time: string;
+  import type { ApiClient, LogEntry } from '../../lib/api';
+  import type { BackendReadinessRecord, Runner, WorkspaceSnapshot } from '../../lib/workspace';
+  import Runners from '../runners/Runners.svelte';
+  import {
+    createLaunchAPI,
+    type LaunchDiscovery,
+    type LaunchModel,
+    type LaunchPreset,
+  } from '../launch/launch';
+
+  type Role = 'main' | 'embedding' | 'reranking';
+  type RunnerAction = 'start' | 'stop' | 'restart' | 'route' | 'close' | 'patch';
+  type Tone = 'neutral' | 'success' | 'warning' | 'danger';
+
+  interface RoleSelection {
+    runtime: string;
+    modelId: string;
   }
 
   let {
+    api,
     snapshot,
-    recentEvents,
-    onNavigate,
+    selectedRunnerID,
+    logs,
+    busyByRunner,
+    actionErrors,
+    taskBusy,
+    onSelectRunner,
+    onRunnerAction,
     onCancelTask,
+    onLaunch,
+    onInstall,
+    onActivity,
   }: {
+    api?: ApiClient;
     snapshot?: WorkspaceSnapshot;
-    recentEvents: readonly RecentEvent[];
-    onNavigate: (path: '/' | '/runners' | '/launch' | '/resources' | '/system') => void;
+    selectedRunnerID: string;
+    logs: readonly LogEntry[];
+    busyByRunner: Readonly<Record<string, string>>;
+    actionErrors: Readonly<Record<string, string>>;
+    taskBusy: Readonly<Record<string, boolean>>;
+    onSelectRunner: (id: string) => void;
+    onRunnerAction: (action: RunnerAction, id: string, body?: Record<string, unknown>) => void;
     onCancelTask: (id: string) => void;
+    onLaunch: (preset: LaunchPreset) => void;
+    onInstall: (runtime: string) => void;
+    onActivity: (message: string, tone: Tone) => void;
   } = $props();
 
-  const roleNames = { main: 'Main', embedding: 'Embedding', reranking: 'Reranking' } as const;
-  type NavigationPath = '/' | '/runners' | '/launch' | '/resources' | '/system';
-  interface RecoveryAction {
-    label: string;
-    reason: string;
-    path: NavigationPath;
+  const roles: Role[] = ['main', 'embedding', 'reranking'];
+  const runtimeOrder = [
+    { id: 'llamacpp', label: 'llama.cpp' },
+    { id: 'litert', label: 'LiteRT-LM' },
+  ];
+
+  let discovery = $state<LaunchDiscovery>();
+  let discoveryError = $state('');
+  let discoveryAPI: ApiClient | undefined;
+  let selections = $state<Record<Role, RoleSelection>>({
+    main: { runtime: '', modelId: '' },
+    embedding: { runtime: '', modelId: '' },
+    reranking: { runtime: '', modelId: '' },
+  });
+  let initializedRoles = $state<Record<Role, boolean>>({ main: false, embedding: false, reranking: false });
+
+  $effect(() => {
+    if (api !== undefined && api !== discoveryAPI) {
+      discoveryAPI = api;
+      void loadDiscovery(api);
+    }
+  });
+
+  $effect(() => {
+    if (snapshot === undefined || (discovery === undefined && !discoveryError)) return;
+    for (const role of roles) {
+      if (initializedRoles[role]) continue;
+      const runner = snapshot.runners.find((candidate) => candidate.id === snapshot.routes[role]);
+      if (runner?.modelId) selections[role] = { runtime: runner.runtime, modelId: runner.modelId };
+      initializedRoles[role] = true;
+    }
+  });
+
+  async function loadDiscovery(client: ApiClient): Promise<void> {
+    discoveryError = '';
+    try {
+      discovery = await createLaunchAPI(client).discover();
+    } catch (error) {
+      discoveryError = error instanceof Error ? error.message : 'Runtime discovery failed.';
+      onActivity(`Dashboard runtime discovery failed: ${discoveryError}`, 'warning');
+    }
   }
 
-  const activeTask = (status: string) => status === 'pending' || status === 'running';
-  const roleRunner = (role: keyof typeof roleNames) => snapshot?.runners.find((runner) => runner.id === snapshot?.routes[role]);
-  const endpointEvidence = (port: number | undefined, managed: boolean) => !managed
-    ? 'External endpoint hidden'
-    : port !== undefined
-      ? `Managed port ${port}`
-      : 'Managed port not reported';
-  const readinessBackend = (backend: string) => /^cuda\d+$/i.test(backend) ? 'cuda' : backend;
-  const backendFor = (runtime: string, backend: string) => snapshot?.readiness.backends.find((record) => record.runtime === runtime && record.backend === readinessBackend(backend));
-  const backendNeedsRecovery = () => Object.values(snapshot?.routes ?? {}).some((runnerID) => {
-    const runner = snapshot?.runners.find((candidate) => candidate.id === runnerID);
-    if (runner === undefined || !runner.launch) return false;
-    const record = backendFor(runner.runtime, runner.backend);
-    return record === undefined || record.state === 'missing' || record.state === 'unsupported' || record.state === 'unknown';
-  });
-  const modelsNeedRecovery = () => snapshot?.models.some((model) => model.required && model.state !== 'present') === true;
-  const recoveryActions = (healthChecks: readonly string[]): RecoveryAction[] => [
-    ...(healthChecks.some((check) => check.includes('route'))
-      ? [{ label: 'Launch a missing route', reason: 'A required role route is not ready.', path: '/launch' as const }]
-      : []),
-    ...(snapshot?.status.persistenceError
-      ? [{ label: 'Review persistence health', reason: 'The service reported a persistence error.', path: '/system' as const }]
-      : []),
-    ...(backendNeedsRecovery()
-      ? [{ label: 'Review backend readiness', reason: 'A measured backend is missing, unsupported, or unknown.', path: '/system' as const }]
-      : []),
-    ...(modelsNeedRecovery()
-      ? [{ label: 'Restore required models', reason: 'A required model is not present.', path: '/resources' as const }]
-      : []),
-  ].slice(0, 3);
+  const record = (value: unknown): Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const text = (value: unknown) => typeof value === 'string' && value.trim() !== '' ? value : '';
+  const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  const records = (value: unknown) => Array.isArray(value) ? value.map(record) : [];
+  const roleLabel = (role: Role) => role === 'main' ? 'Main agent' : role === 'embedding' ? 'Embeddings' : 'Reranking';
+  const live = (runner: Runner) => ['running', 'external', 'starting'].includes(runner.state);
+
+  function hardwareFacts(): Array<{ label: string; value: string; detail: string }> {
+    const hardware = snapshot?.hardware ?? {};
+    const cpu = record(hardware.cpu);
+    const cores = number(cpu.logicalCores);
+    const gpus = records(hardware.gpus);
+    const accelerators = records(hardware.accelerators);
+    const npus = accelerators.filter((item) => {
+      const value = `${text(item.id)} ${text(item.name)} ${text(item.kind)}`.toLowerCase();
+      return value.includes('npu') || value.includes('neural') || value.includes('ane');
+    });
+    return [
+      {
+        label: 'OS',
+        value: [text(hardware.os), text(hardware.osVersion)].filter(Boolean).join(' ') || 'N/A',
+        detail: text(hardware.architecture),
+      },
+      {
+        label: 'CPU',
+        value: text(cpu.model) || 'N/A',
+        detail: cores === undefined ? '' : `${cores} logical cores`,
+      },
+      {
+        label: 'GPUs',
+        value: gpus.length ? gpus.map((gpu) => text(gpu.name) || text(gpu.id)).filter(Boolean).join(' · ') || 'N/A' : 'N/A',
+        detail: gpus.map((gpu) => text(gpu.vendor)).filter(Boolean).join(' · '),
+      },
+      {
+        label: 'NPUs',
+        value: npus.length ? npus.map((npu) => text(npu.name) || text(npu.id)).filter(Boolean).join(' · ') || 'N/A' : 'N/A',
+        detail: npus.map((npu) => text(npu.state)).filter(Boolean).join(' · '),
+      },
+    ];
+  }
+
+  const runtime = (id: string) => discovery?.runtimes.find((candidate) => candidate.id === id);
+  const runtimeBackends = (id: string) => snapshot?.readiness.backends.filter((backend) => backend.runtime === id) ?? [];
+  const installed = (id: string) => runtime(id)?.installed ?? runtimeBackends(id).some((backend) =>
+    ['available', 'likely', 'degraded'].includes(backend.state));
+  const backendClass = (backend: BackendReadinessRecord) => {
+    const unprobed = backend.reason.toLowerCase().includes('requires a live');
+    if (backend.state === 'unsupported' || (backend.state === 'unknown' && !unprobed)) return 'unsupported';
+    return backend.state === 'available' || backend.state === 'likely' ? 'available' : 'muted';
+  };
+
+  function localModels(role: Role, runtimeID = ''): LaunchModel[] {
+    if (discovery !== undefined) {
+      return discovery.models.filter((model) =>
+        model.role === role && model.state === 'present' && (runtimeID === '' || model.runtime === runtimeID));
+    }
+    return (snapshot?.models ?? [])
+      .filter((model) => model.role === role && model.state === 'present' && (runtimeID === '' || model.runtime === runtimeID))
+      .map((model) => ({ ...model, role: model.role as Role, filename: model.id, targetPath: '' }));
+  }
+
+  const roleRuntimes = (role: Role) => discovery === undefined
+    ? runtimeOrder.filter((candidate) => installed(candidate.id) && localModels(role, candidate.id).length > 0)
+    : discovery.runtimes.filter((candidate) => candidate.installed && candidate.supportedRoles.includes(role));
+  const runtimeLabel = (id: string) => runtimeOrder.find((candidate) => candidate.id === id)?.label ?? id;
+
+  function chooseRuntime(role: Role, runtimeID: string): void {
+    const models = localModels(role, runtimeID);
+    selections[role] = { runtime: runtimeID, modelId: models.length === 1 ? models[0].id : '' };
+  }
+
+  function chooseModel(role: Role, modelID: string): void {
+    const model = localModels(role).find((candidate) => candidate.id === modelID);
+    selections[role] = model === undefined
+      ? { runtime: '', modelId: '' }
+      : { runtime: model.runtime, modelId: model.id };
+  }
+
+  function clearSelection(role: Role): void {
+    selections[role] = { runtime: '', modelId: '' };
+  }
+
+  const matchingRunner = (role: Role) => {
+    const selected = selections[role];
+    return snapshot?.runners.find((runner) =>
+      runner.role === role && runner.runtime === selected.runtime && runner.modelId === selected.modelId && live(runner));
+  };
+
+  function runRoleAction(role: Role): void {
+    const runner = matchingRunner(role);
+    if (runner !== undefined) {
+      onRunnerAction('route', runner.id, { role });
+      return;
+    }
+    onLaunch({ role, runtime: selections[role].runtime, modelId: selections[role].modelId });
+  }
+
+  const roleAction = (role: Role) => {
+    const runner = matchingRunner(role);
+    if (runner === undefined) return 'Start';
+    return snapshot?.routes[role] === runner.id ? 'Active' : 'Use';
+  };
 </script>
 
 {#if snapshot === undefined}
-  <section class="workspace-empty" aria-live="polite"><p>Loading operational state…</p></section>
+  <section class="workspace-empty" aria-live="polite"><p>Loading dashboard evidence…</p></section>
 {:else}
-  {@const health = healthSummary(snapshot)}
-  <section class={`overview-health health-${health.state}`} aria-labelledby="overall-health-title">
-    <p class="eyebrow">Overall health</p>
-    <h2 id="overall-health-title">{health.state}</h2>
-    <ul>{#each health.checks as check}<li>{check}</li>{/each}</ul>
-  </section>
+  <div class="dashboard-workspace">
+    <section class="dashboard-tile system-tile" aria-label="System and runtime readiness">
+      <section class="dashboard-ledger-section" aria-labelledby="machine-title">
+        <header><h2 id="machine-title">This machine</h2><span>Local hardware inventory</span></header>
+        <dl class="machine-ledger">
+          {#each hardwareFacts() as fact}
+            <div><dt>{fact.label}</dt><dd class:val-na={fact.value === 'N/A'}>{fact.value}{#if fact.detail}<small>{fact.detail}</small>{/if}</dd></div>
+          {/each}
+        </dl>
+      </section>
 
-  <section class="metric-grid" aria-label="Measured service state">
-    <article><span>Service</span><strong>{String(snapshot.status.state ?? 'unknown')}</strong><small>{String(snapshot.status.detail ?? 'No detail supplied.')}</small></article>
-    <article><span>Persistence</span><strong>{String(snapshot.status.persistence ?? 'unknown')}</strong><small>{String(snapshot.status.persistenceError ?? 'No persistence error reported.')}</small></article>
-    <article><span>Hardware</span><strong>{String(snapshot.hardware.os ?? 'unknown')}</strong><small>{String(snapshot.hardware.architecture ?? 'No architecture supplied.')}</small></article>
-    <article><span>Backend readiness</span><strong>{snapshot.readiness.backends.filter((record) => record.state === 'available' || record.state === 'likely').length}/{snapshot.readiness.backends.length} viable</strong><small>{snapshot.readiness.doctorMessages[0] || 'No backend doctor message.'}</small></article>
-    <article><span>Models</span><strong>{snapshot.models.filter((model) => model.state === 'present').length}/{snapshot.models.length} present</strong><small>Required models are evaluated in overall health.</small></article>
-  </section>
-
-  <section class="role-lanes" aria-labelledby="role-lanes-title">
-    <div class="section-heading"><div><p class="eyebrow">Routes</p><h2 id="role-lanes-title">Independent role lanes</h2></div><button type="button" onclick={() => onNavigate('/runners')}>Open runners</button></div>
-    <div class="role-lane-grid">
-      {#each Object.entries(roleNames) as [role, label]}
-        {@const runner = roleRunner(role as keyof typeof roleNames)}
-        <article class={`role-card role-${role}`}>
-          <p>{label}</p>
-          {#if runner}
-            {@const backend = backendFor(runner.runtime, runner.backend)}
-            <h3>{runner.id}</h3>
-            <dl class="detail-list">
-              <div><dt>Endpoint</dt><dd>{endpointEvidence(runner.port, runner.launch)}</dd></div>
-              <div><dt>Runtime</dt><dd>{runner.runtime || 'unknown'}</dd></div><div><dt>Model</dt><dd>{runner.modelId || 'unknown'}</dd></div>
-              <div><dt>State</dt><dd>{runner.state}</dd></div><div><dt>Health</dt><dd>{runner.health || 'unknown'}</dd></div>
-              <div><dt>Backend</dt><dd>{runner.backend} · {backend?.state || 'unknown'}</dd></div>
-            </dl>
-            <button type="button" onclick={() => onNavigate('/runners')}>Inspect runner</button>
-          {:else}
-            <h3>Not routed</h3><p>No measured route is available.</p><button type="button" onclick={() => onNavigate('/launch')}>Launch runner</button>
-          {/if}
-        </article>
-      {/each}
-    </div>
-  </section>
-
-  <section class="task-panel" aria-labelledby="tasks-title">
-    <div class="section-heading"><div><p class="eyebrow">Tasks</p><h2 id="tasks-title">Active and recent work</h2></div></div>
-    {#if snapshot.tasks.length === 0}<p class="workspace-muted">No task projection is active.</p>
-    {:else}<ul class="task-list">{#each snapshot.tasks as task (task.id)}<li><div><strong>{task.kind || 'task'} · {task.status}</strong><small>{task.progress?.message || task.summary || task.error || task.events?.at(-1)?.message || task.id}</small>{#if task.progress?.percent !== undefined}<progress max="100" value={task.progress.percent}>{task.progress.percent}%</progress>{/if}</div>{#if activeTask(task.status)}<button type="button" onclick={() => onCancelTask(task.id)}>Cancel task</button>{/if}</li>{/each}</ul>{/if}
-  </section>
-
-  <section class="recent-events" aria-labelledby="recent-events-title">
-    <div class="section-heading"><div><p class="eyebrow">Durable activity</p><h2 id="recent-events-title">Recent events</h2></div></div>
-    {#if recentEvents.length === 0}<p class="workspace-muted">No replayed events in this session.</p>
-    {:else}<ol>{#each recentEvents as event (event.revision)}<li><time>{new Date(event.time).toLocaleTimeString()}</time><strong>{event.type}</strong><small>{event.source || 'unknown source'} · revision {event.revision}</small></li>{/each}</ol>{/if}
-  </section>
-
-  {#if health.state !== 'ready'}
-    <section class="next-actions" aria-labelledby="next-actions-title">
-      <p class="eyebrow">Recovery</p><h2 id="next-actions-title">Next actions</h2>
-      <div>
-        {#each recoveryActions(health.checks) as action (action.label)}
-          <button type="button" onclick={() => onNavigate(action.path)}><strong>{action.label}</strong><small>Why? {action.reason}</small></button>
+      <div class="runtime-grid">
+        {#each runtimeOrder as item}
+          <section class="dashboard-ledger-section runtime-ledger" aria-labelledby={`runtime-${item.id}-title`}>
+            <header>
+              <h2 id={`runtime-${item.id}-title`}>{item.label}</h2>
+              <strong class:installed={installed(item.id)}>{discovery === undefined && !discoveryError && !installed(item.id) ? 'Checking' : installed(item.id) ? 'Installed' : 'Missing'}</strong>
+            </header>
+            <ul aria-label={`${item.label} backends`}>
+              {#each runtimeBackends(item.id) as backend (backend.key)}
+                <li class={backendClass(backend)} title={backend.reason}>
+                  <span>{backend.backend}</span><small>{backend.state}</small>
+                </li>
+              {:else}
+                <li class="muted"><span>No backend evidence</span><small>unknown</small></li>
+              {/each}
+            </ul>
+          </section>
         {/each}
       </div>
     </section>
-  {/if}
+
+    <section class="dashboard-tile workbench-tile" aria-label="Routes and runners">
+      <div class="role-grid">
+        {#each roles as role}
+          {@const selection = selections[role]}
+          {@const action = roleAction(role)}
+          <section class="dashboard-ledger-section role-ledger" data-role={role} aria-labelledby={`role-${role}-title`}>
+            <header><h2 id={`role-${role}-title`}>{roleLabel(role)}</h2><span>{snapshot.routes[role] ? `Route: ${snapshot.routes[role]}` : 'No active route'}</span></header>
+            <div class="role-pair">
+              <label>
+                <span>Runtime</span>
+                <span class="clearable-select">
+                  <select aria-label={`${roleLabel(role)} runtime`} bind:value={selection.runtime} onchange={(event) => chooseRuntime(role, event.currentTarget.value)}>
+                    <option value="">Choose runtime</option>
+                    {#if selection.runtime && !roleRuntimes(role).some((candidate) => candidate.id === selection.runtime)}<option value={selection.runtime}>{runtimeLabel(selection.runtime)}</option>{/if}
+                    {#each roleRuntimes(role) as candidate}<option value={candidate.id}>{candidate.label}</option>{/each}
+                  </select>
+                  <span class="clearable-select-value" class:placeholder={!selection.runtime} aria-hidden="true">{selection.runtime ? runtimeLabel(selection.runtime) : 'Choose runtime'}</span>
+                  {#if selection.runtime}<button type="button" aria-label={`Clear ${roleLabel(role)} selection`} onclick={() => clearSelection(role)}><X size={13} /></button>{/if}
+                </span>
+              </label>
+              <label>
+                <span>Model</span>
+                <span class="clearable-select">
+                  <select aria-label={`${roleLabel(role)} model`} bind:value={selection.modelId} onchange={(event) => chooseModel(role, event.currentTarget.value)}>
+                    <option value="">Choose model</option>
+                    {#if selection.modelId && !localModels(role, selection.runtime).some((model) => model.id === selection.modelId)}<option value={selection.modelId}>{selection.modelId}</option>{/if}
+                    {#each localModels(role, selection.runtime) as model}<option value={model.id}>{model.filename || model.id}</option>{/each}
+                  </select>
+                  <span class="clearable-select-value" class:placeholder={!selection.modelId} aria-hidden="true">{selection.modelId || 'Choose model'}</span>
+                  {#if selection.modelId}<button type="button" aria-label={`Clear ${roleLabel(role)} selection`} onclick={() => clearSelection(role)}><X size={13} /></button>{/if}
+                </span>
+              </label>
+              {#if selection.runtime && selection.modelId}
+                <button class="role-action" type="button" disabled={action === 'Active'} onclick={() => runRoleAction(role)}>{action}</button>
+              {/if}
+            </div>
+          </section>
+        {/each}
+      </div>
+
+      <section class="dashboard-ledger-section runners-ledger" aria-labelledby="runners-title">
+        <header>
+          <h2 id="runners-title">Runners</h2>
+          <div class="runtime-actions">
+            {#each runtimeOrder as item}
+              <button
+                type="button"
+                disabled={discovery === undefined && !discoveryError}
+                onclick={() => installed(item.id) ? onLaunch({ runtime: item.id }) : onInstall(item.id)}
+              >{installed(item.id) ? `Launch ${item.label}` : `Install ${item.label}`}</button>
+            {/each}
+          </div>
+        </header>
+        <Runners
+          {snapshot}
+          selectedID={selectedRunnerID}
+          {logs}
+          {busyByRunner}
+          {actionErrors}
+          {taskBusy}
+          onSelect={onSelectRunner}
+          onAction={onRunnerAction}
+          {onCancelTask}
+        />
+      </section>
+    </section>
+  </div>
 {/if}

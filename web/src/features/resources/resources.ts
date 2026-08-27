@@ -38,6 +38,7 @@ export interface RuntimeCandidate {
   installed: boolean;
   selected: boolean;
   missingPrerequisites?: string[];
+  unavailableReason?: string;
 }
 
 export interface ModelResource {

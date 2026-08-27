@@ -60,8 +60,92 @@ it:
 ./dist/g0litellama-linux-"$(go env GOARCH)"/g0litellama-tui -version
 ```
 
-Desktop companion bundles are a separate matrix owned by
-`scripts/build-desktop.*`; packaging (deb, rpm, AUR) is not provided.
+CLI/TUI builders create raw directories, not archives or system packages. They
+do not create checksum manifests or signatures. Desktop packaging is separate
+and native. Linux stages Tauri-generated AppImage, deb, and rpm files when the
+required package backends exist. Windows stages native x64 NSIS and MSI
+installers. AUR packaging, signing, an updater, and store publication are not
+configured. Generated artifacts are ignored and are not part of a checkout.
+
+## Fresh Windows or Linux Checkout
+
+No binary release is currently published in
+[GitHub Releases](https://github.com/krzkraw/g0liteLLaMa/releases). Build from
+an authenticated source checkout, or copy a trusted host artifact from another
+builder. A local `dist/` directory does not prove remote publication.
+
+The CLI/TUI path needs Git and Go 1.26.4 or newer. It does not need Bun, Rust,
+or the desktop prerequisites. The helpers build all six raw target directories
+under `dist/`. They do not install g0liteLLaMa into `PATH` or download a runtime
+or model.
+
+Linux:
+
+```bash
+git clone https://github.com/krzkraw/g0liteLLaMa.git
+cd g0liteLLaMa
+./install.sh
+./dist/g0litellama-linux-"$(go env GOARCH)"/g0litellama-tui
+```
+
+Windows PowerShell:
+
+```powershell
+git clone https://github.com/krzkraw/g0liteLLaMa.git
+Set-Location .\g0liteLLaMa
+.\install.ps1
+.\launch-g0litellama.ps1
+```
+
+The application ships without models or inference runtimes. Managed LiteRT-LM
+installation also requires
+[`uv`](https://docs.astral.sh/uv/getting-started/installation/). Install it
+before opening the application-managed Install flow:
+
+```bash
+# Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+uv --version
+```
+
+```powershell
+# Windows PowerShell
+winget install --exact --id astral-sh.uv
+uv --version
+```
+
+Runtime availability differs by host:
+
+| Host | Managed LiteRT-LM 0.15 | Managed llama.cpp | First main-model choice |
+| --- | --- | --- | --- |
+| Linux amd64 or arm64 with glibc 2.27+ | Yes | No | Use LiteRT, or provide an external `llama-server`. |
+| Windows amd64 | Yes | Yes | Use LiteRT or a GGUF model with llama.cpp. |
+| Windows arm64 | No | Yes | Use a GGUF model with the Windows arm64 llama.cpp runtime. |
+
+The default embedding and reranking models use llama.cpp. Linux therefore
+needs an external `llama-server` for those roles. The production LiteRT
+embedding artifact is unpublished on every platform.
+
+The LiteRT-LM 0.15 API publishes `manylinux_2_27` wheels, but no musl wheel.
+Managed LiteRT therefore does not support Alpine or another musl-based Linux.
+This boundary does not restrict the pure-Go CLI/TUI binaries. See the
+[0.15.0 release files](https://pypi.org/project/litert-lm-api/0.15.0/#files).
+
+Complete the first inference setup inside the application:
+
+1. Open Install.
+2. Choose the application home and model folder.
+3. Install one compatible runtime.
+4. Download one compatible main model.
+5. Open Setup and run the application-managed backend probe.
+6. Open Launch and start the runner.
+
+Desktop packages require the complete native toolchain described below.
+Windows builds unsigned x64 NSIS and MSI installers, including for x64
+emulation on Windows ARM. Linux builds unsigned AppImage, deb, and rpm outputs
+when Tauri emits them. Linux native bundle acceptance remains incomplete.
+Installers do not add the CLI to `PATH`.
 
 ## Developer Quickstart
 
@@ -111,8 +195,7 @@ another Linux distribution, use its package names from the
 ./build-debug.sh
 
 # Desktop sidecar and native development app
-bun run desktop:prepare
-bun run desktop:dev
+./desktop.sh
 ```
 
 `desktop:dev` stays attached and runs the desktop app. Stop it with `Ctrl+C`.
@@ -120,18 +203,14 @@ bun run desktop:dev
 3. Build release:
 
 ```bash
-# Thin CLI/TUI release for this Linux host
-CLI_DIR="dist/g0litellama-linux-$(go env GOARCH)"
-mkdir -p "$CLI_DIR"
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
-  -o "$CLI_DIR/g0litellama" ./cmd/g0litellama
+# Thin CLI/TUI release artifacts
+./build-release.sh
 
 # Unsigned native desktop packages for this Linux host
-TARGET="$(rustc -vV | awk '/^host:/ { print $2 }')"
-scripts/build-desktop.sh dist "$TARGET"
+./desktop-build.sh
 ```
 
-Desktop output is under `dist/desktop-$TARGET/`. Build Linux packages on the
+Desktop output is under `dist/desktop-<target>/`. Build Linux packages on the
 oldest supported distribution because newer glibc builds may not run on older
 systems.
 
@@ -154,7 +233,7 @@ git clean -ndx -e models/
 ./g0litellama.sh
 
 # Release CLI/TUI
-./dist/g0litellama-linux-"$(go env GOARCH)"/g0litellama
+./launch-g0litellama.sh
 
 # Release desktop AppImage
 TARGET="$(rustc -vV | awk '/^host:/ { print $2 }')"
@@ -210,8 +289,7 @@ the [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#wind
 .\build-debug.ps1
 
 # Desktop sidecar and native development app
-bun run desktop:prepare
-bun run desktop:dev
+.\desktop.ps1
 ```
 
 `desktop:dev` stays attached and runs the desktop app. Stop it with `Ctrl+C`.
@@ -223,9 +301,7 @@ bun run desktop:dev
 .\build-release.ps1
 
 # Native x64 NSIS/MSI desktop installers
-.\scripts\build-desktop.ps1 `
-  -OutDir dist `
-  -Target x86_64-pc-windows-msvc
+.\desktop-build.ps1
 ```
 
 Desktop installers are under
@@ -252,15 +328,12 @@ git clean -ndx -e models/
 # Release CLI/TUI
 .\launch-g0litellama.ps1
 
-# Run the generated desktop installer
-$Installer = Get-ChildItem `
-  .\dist\desktop-x86_64-pc-windows-msvc\ `
-  -Filter *.exe |
-  Select-Object -First 1
-Start-Process -FilePath $Installer.FullName -Wait
-```
+# Build and install the desktop app
+.\desktop-install.ps1
 
-Launch the installed desktop app from the Start menu.
+# Build, install, and run the desktop app
+.\desktop-release.ps1
+```
 
 6. Useful checks:
 
@@ -303,8 +376,7 @@ The commands assume [Homebrew](https://brew.sh/) is installed. Persist
 ./build-debug.sh
 
 # Desktop sidecar and native development app
-bun run desktop:prepare
-bun run desktop:dev
+./desktop.sh
 ```
 
 `desktop:dev` stays attached and runs the desktop app. Stop it with `Ctrl+C`.
@@ -316,11 +388,10 @@ bun run desktop:dev
 ./build-release.sh
 
 # Unsigned native .app and development .dmg for this Mac
-TARGET="$(rustc -vV | awk '/^host:/ { print $2 }')"
-scripts/build-desktop.sh dist "$TARGET"
+./desktop-build.sh
 ```
 
-Desktop output is under `dist/desktop-$TARGET/`.
+Desktop output is under `dist/desktop-<target>/`.
 
 4. Clean:
 
@@ -343,12 +414,11 @@ git clean -ndx -e models/
 # Release CLI/TUI
 ./launch-g0litellama.sh
 
-# Open the generated development DMG
-TARGET="$(rustc -vV | awk '/^host:/ { print $2 }')"
-open "dist/desktop-$TARGET/"*.dmg
+# Build and install the desktop app
+./desktop-install.sh
 
-# After copying the app to Applications
-open /Applications/g0liteLLaMa.app
+# Build, install, and run the desktop app
+./desktop-release.sh
 ```
 
 6. Useful checks:
@@ -379,13 +449,17 @@ Windows:
 .\launch-g0litellama.ps1
 ```
 
-The launcher uses a built binary from `dist/` when present and falls back to:
+The launcher uses the interactive TUI binary from `dist/` when present. It
+falls back to the TUI source module:
 
 ```bash
-go run ./cmd/g0litellama
+cd tui
+go run ./cmd/g0litellama-tui
 ```
 
 Use `--headless` or `-Headless` for scripts, CI, or any process without a TTY.
+These modes select the standalone core binary. `--desktop` and
+`--desktop-service` also select the core binary.
 Interactive TUI starts lazy: it does not start a default runtime runner until
 one is launched from the wizard. Headless mode preserves default LiteRT runner
 startup for automation.
@@ -397,7 +471,7 @@ Useful flags:
 -app-root /path/to/g0litellama-home
 -runtime-exe /path/to/litert-lm
 -model-file /path/to/gemma-4-E2B-it.litertlm
--model-id gemma4-e2b
+-model-id gemma4-litert
 -launch-runtime=false
 -import-model=false
 -runtime-verbose
@@ -408,11 +482,12 @@ Useful flags:
 -allow-unsafe-bind  # unsafe: do not expose this project to LAN clients
 ```
 
-The executable has four mutually exclusive launch modes. No mode flag preserves
-the interactive TUI. `--headless` preserves automation startup, including the
-legacy default runner. `--desktop` finds `g0litellama-desktop` beside the Go
-executable, in its application-bundle/release locations, then `PATH`, starts it,
-and exits. `--desktop-service` is the internal companion-owned mode: it binds
+The `g0litellama-tui` binary starts the interactive TUI without a mode flag.
+Its `--headless` mode runs the embedded core. The standalone `g0litellama`
+binary runs headless by default and preserves default-runner startup for
+automation. `--desktop` finds `g0litellama-desktop` beside the core executable,
+in its application-bundle/release locations, then `PATH`, starts it, and exits.
+`--desktop-service` is the internal companion-owned mode: it binds
 loopback on an ephemeral port by default, restores persisted state without
 starting managed runners, never initializes Bubble Tea, and stops gracefully on
 stdin EOF or a line containing `quit`. It fails before readiness if its SQLite
@@ -466,11 +541,18 @@ The release builders run a fresh `web:build` and compile Go with the
 `webassets` build tag. Plain `go test` and Go-only development builds use no
 generated frontend, so stale `web/dist` output cannot enter them.
 
-The phase-10 production JS+CSS measurement is 322,816 bytes uncompressed and
-91,843 bytes gzip (89.7 KiB): JS is 250,357 / 76,404 bytes and CSS is 72,459 /
-15,439 bytes. This remains below the 180-300 KB compressed soft target; locally
+The current production JS+CSS measurement is 365,256 bytes uncompressed and
+99,041 bytes gzip (96.7 KiB): JS is 260,738 / 78,855 bytes and CSS is 104,518 /
+20,186 bytes. This remains below the 180-300 KB compressed soft target; locally
 bundled font files are separate assets selected by Unicode range. Exact
 methodology and process measurements are in `docs/desktop-acceptance.md`.
+
+The shell has two independent appearance axes. The Theme control selects
+`system`, `dark`, or `light` and writes `data-theme` on the root element. The
+Accent control selects `bone`, `iris`, or `peony` and writes `data-accent`. Only
+the accent, its hover/selection washes, and its ambient bloom change with the
+accent; the ground, role, and status colours stay fixed. Both choices persist in
+`localStorage`. The shell also steps its type, rail width, control height, and workspace padding up at 1700, 2100, 2600, and 3200 CSS pixels, so a larger desktop panel shows a larger interface instead of the same interface further away.
 
 ### Tauri desktop companion
 
@@ -482,6 +564,9 @@ bun run web:build
 scripts/build-desktop-sidecar.sh
 bun run desktop:dev
 ```
+
+Use [the Tauri MCP debugging guide](docs/tauri-mcp-debugging.md) for live
+desktop inspection and screenshot regeneration.
 
 The Tauri process starts only that packaged sidecar with `--desktop-service`,
 validates its one-record readiness handshake, exchanges the capability, checks
@@ -523,11 +608,12 @@ native, accessibility, security, and performance evidence is in
 
 ## Install And Setup
 
-CLI-only release users run the `g0litellama` executable; desktop bundles may
-also contain the internal companion described above. Use Install for the
-application home, runtime installs/updates, runtime selection, and model
-downloads. Use Setup for hardware readiness, backend probes, and maintenance.
-These flows are owned by the executable and do not call source-checkout scripts.
+CLI release users run `g0litellama-tui` for the interactive application or
+`g0litellama` for the headless API. Desktop bundles contain the internal core
+companion described above. Use Install for the application home, runtime
+installs/updates, runtime selection, and model downloads. Use Setup for hardware
+readiness, backend probes, and maintenance. These flows do not call
+source-checkout scripts.
 
 Application home defaults to `~/.g0liteLLaMa` on every platform and contains
 `g0litellama.db`, `litert-runtimes/`, `llama-runtimes/`, runtime selection
@@ -579,19 +665,36 @@ and `Reset Profile` resets only the selected combination. Setup lists devices
 detected for every ready backend. Bracketed paste works in focused editors;
 multiline editors keep newlines while single-line editors collapse them. Use
 the terminal-native `Shift+drag` gesture to select TUI text for copying.
+LiteRT boolean launch controls preserve three states: upstream default, on,
+and off. Explicit off values survive profile saves and enter the frozen plan.
 
 The Benchmark workspace runs any configured main, embedding, or reranking
 runner against the built-in 24-document/12-query synthetic retrieval dataset.
 It reports Hit@1, Recall@3, MRR, nDCG@10, throughput, p50/p95 latency, and every
 query's relevant-document rank. Embedding runs use the documented asymmetric
 retrieval prefixes; main runners use the `/v1/rerank` chat adapter.
-The default embedding model is Qwen3 Embedding IQ4 on llama.cpp; LiteRT-LM's
-OpenAI-compatible server does not expose `/v1/embeddings`.
+The default embedding model is Qwen3 Embedding IQ4 on llama.cpp. LiteRT-LM's
+OpenAI server does not expose `/v1/embeddings`. A native 0.15 bridge exists as
+a fixture-gated sidecar, but it is not production-ready or a default. Its
+artifact has no published URL or checksum. The official production
+EmbeddingGemma bundle also lacks the `TF_LITE_EMBEDDER` and
+`TF_LITE_TEXT_ENCODER` graph pair required by `EmbeddingEngine`.
+Any future bridge archive must include the LiteRT-LM license, source and overlay
+provenance, complete third-party accounting, and verified payload checksums.
+Managed LiteRT-LM 0.15 installs apply one exact-hash, four-file compatibility
+transaction before the runtime becomes selectable. The transaction retains the
+normal-engine Artisan GPU decode patch. It also forwards an explicit disk cache
+directory through the CLI schema, model config, and persistent server engine.
+The native engine and cache-mode helper remain unchanged. The installer rejects
+unexpected source bytes and rolls back the complete transaction on failure. It
+validates an immutable generation before atomically selecting it. Failure
+preserves the previous generation and selection. External executables are never
+patched.
 The desktop Benchmarks workspace uses the same Go benchmark service and task
 engine as the TUI. Results survive renderer hide, reload, and reconnect for the
 life of the Go service, but are intentionally cleared by a full service restart.
 
-Source checkouts can use the helper installer:
+Source checkouts can use the [fresh-checkout helpers](#fresh-windows-or-linux-checkout):
 
 ```bash
 ./install.sh
@@ -603,9 +706,10 @@ Windows:
 .\install.ps1
 ```
 
-The helper installs Go when needed and builds release artifacts. Runtime/model
-downloads, backend probes, and tests remain separate application or developer
-actions.
+The helper offers Go installation when needed and builds release artifacts.
+Install `uv` separately before installing a managed LiteRT-LM runtime.
+Runtime/model downloads, backend probes, and tests remain separate application
+or developer actions.
 
 Source-checkout backend probes can still be run directly:
 
@@ -620,6 +724,9 @@ Windows:
 ```
 
 Probe results are written to `runtime-config/backends.json` and ignored by Git.
+Source-checkout commands are diagnostics and never prove backend readiness.
+Only the application-managed probe API can write sealed capability evidence.
+Version, alias, executable, and runtime presence checks do not prove readiness.
 LiteRT commands launched by `configure.ps1` default to 180 seconds; set
 `LITERT_TEST_COMMAND_TIMEOUT_SECONDS` to override them.
 
@@ -651,7 +758,7 @@ Windows release build:
 Root script syntax check:
 
 ```bash
-bash -n configure.sh install.sh build-release.sh build-debug.sh g0litellama.sh launch-g0litellama.sh debug-g0litellama.sh clean.sh
+bash -n configure.sh install.sh build-release.sh build-debug.sh g0litellama.sh launch-g0litellama.sh debug-g0litellama.sh desktop.sh desktop-build.sh desktop-install.sh desktop-release.sh clean.sh
 ```
 
 Rendered terminal E2E uses Bun and `@microsoft/tui-test`:
@@ -680,6 +787,8 @@ and the renderer cannot supply an upstream URL or arbitrary path. Streaming
 chat remains renderer-owned: fetch carries OpenAI-compatible SSE tokens,
 AbortController cancels the request, and durable events invalidate the shared
 session projection.
+Invalid Top K and Seed edits stay local and show field errors. Clear a valid
+field to request the persisted default.
 
 ## Security / Trust Boundary
 
@@ -730,6 +839,11 @@ models/llamacpp/reranking/Qwen3-Reranker-0.6B-Q4_K_M.gguf
 Install can download catalog models from Hugging Face or a configured Nextcloud
 public share. The default set is Gemma 4 LiteRT-LM for main chat, Qwen3
 Embedding IQ4 on llama.cpp, and Qwen3 Reranker Q4_K_M on llama.cpp.
+
+Developers with the exact LiteRT-LM `v0.15.0` source and a compatible private
+fixture bundle can run `bash scripts/verify-litert-embedding-fixture.sh`.
+The script skips until all required paths are configured. Missing Bazel then
+fails the configured build instead of reporting a successful fixture check.
 
 ## License
 

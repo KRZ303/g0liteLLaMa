@@ -123,6 +123,46 @@ Upstream error responses preserve the upstream status, headers, and body.
 Connection failures, invalid selected runner targets, and missing proxy
 configuration return `502`; paths without a routed runner return `501`.
 
+### Native LiteRT embedding bridge
+
+The managed LiteRT embedding path uses a Go HTTP sidecar and one persistent
+native LiteRT-LM 0.15 `EmbeddingEngine` JSONL child. It accepts OpenAI string
+or string-array `input`, batches each array in one engine request, and reports
+tokenizer usage. `model` must equal the bridge model ID. Missing or different
+values return `400 invalid_request_error` with `param=model`.
+
+`encoding_format` may be omitted or set to `float`. `dimensions` may be omitted
+or equal the native vector dimension. The bridge rejects every other value.
+Invalid values return
+`400 invalid_request_error` with `param=dimensions`.
+
+The bridge enforces these limits:
+
+- The HTTP request body is at most 1 MiB.
+- One request contains at most 128 inputs.
+- Each decoded input is at most 32 KiB.
+- All decoded inputs contain at most 512 KiB.
+- Native output contains at most 128 vectors.
+- Each native vector contains at most 8192 dimensions.
+- One native response contains at most 300000 vector values.
+- Each native token usage value is between 0 and 1048576.
+- One native JSONL response is at most 16 MiB, excluding its newline.
+- One final HTTP JSON response is at most 8 MiB.
+
+Request and input limit violations return an OpenAI-shaped `413` error. Native
+protocol, vector, and response limit violations return an OpenAI-shaped `502`
+error. Practical batches of 128 vectors with 768 dimensions remain valid.
+
+`GET /v1/models` returns the model only while the child is ready. A canceled or
+broken request stops that child, so the route returns `503` until the next
+embedding request restarts the fixed engine command and reaches readiness.
+Clean bridge shutdown disables restart.
+
+This path is unavailable in the production catalog. The bridge artifact has
+no published URL or SHA-256. The official production EmbeddingGemma bundle
+also lacks the required `TF_LITE_EMBEDDER` and `TF_LITE_TEXT_ENCODER` graph
+pair. The default embedding runner remains llama.cpp.
+
 ### Main-model rerank adapter
 
 LiteRT-LM's OpenAI-compatible server exposes chat completions but no native
@@ -137,14 +177,31 @@ main runners while preserving the dedicated reranker route:
   is used.
 - Unknown models and non-POST requests retain normal proxy routing.
 
+Every named registered runner passes through the targeted rerank resolver
+before adapter selection. Non-running runners, and runners with
+`unknown` or `failed` health, return `503`. External,
+incompatible, or self-recursive runners return `409`. Missing active main
+runners return `404`. These failures use OpenAI error envelopes and do not dial
+an upstream. A running runner remains eligible during transient `degraded`
+health until the supervisor's failure threshold makes it unavailable. An
+eligible dedicated llama.cpp reranker keeps the normal proxy path.
+
 The adapter buffers the request body in the process rather than streaming it,
 so it is capped at 1 MiB like native control requests; an oversized body
 returns an OpenAI-shaped `413` without buffering the request. The upstream
 chat completion uses the same bounded client as targeted runner rerank: a
-30-second request deadline, no redirect following, and a 1 MiB response cap.
+two-minute response-header and whole-generation deadline, no redirect
+following, and a 1 MiB response cap.
 Timeouts, redirects, and oversized upstream responses return an OpenAI-shaped
 `502`. Requests that fall through to the dedicated reranking runner keep normal
 proxy transport.
+
+For a LiteRT main runner, the adapter sends LiteRT-LM 0.15 fields:
+`reasoning_effort: "low"`, `max_completion_tokens`, and a strict JSON schema.
+The schema bounds the index count and range. The adapter parser enforces
+uniqueness. The adapter does not send the legacy `thinking`, `max_tokens`, or
+`chat_template_kwargs` fields. The llama.cpp main-runner request shape remains
+unchanged.
 
 Request:
 
@@ -161,8 +218,9 @@ Request:
 optional; `0` or omission returns all documents, otherwise it must be between
 `1` and the document count.
 
-The adapter sends a non-streaming, temperature-zero chat completion. The
-system prompt defines a retrieval-ranker role. The user prompt JSON-encodes the
+The adapter sends a non-streaming chat completion with temperature `0` and seed
+`1` for deterministic ranking. The system prompt defines a retrieval-ranker
+role. The user prompt JSON-encodes the
 query and documents, marks document text as untrusted data, requests one JSON
 array containing every zero-based document index in best-to-worst order, and
 allows at least 16,384 output tokens. Markdown fences around an otherwise valid
@@ -175,7 +233,7 @@ Response:
 
 ```json
 {
-  "model": "gemma4-e2b",
+  "model": "gemma4-litert",
   "results": [
     {"index": 1, "relevance_score": 1.0},
     {"index": 0, "relevance_score": 0.5}
@@ -195,7 +253,7 @@ Response:
 | `GET` | `/g0litellama/v1/status` | Process, compatibility runtime, backend, and capability status. Prefer runner routes for runner lifecycle. |
 | `GET` | `/g0litellama/v1/hardware` | Host CPU, GPU, and acceleration inventory. |
 | `GET` | `/g0litellama/v1/backend-readiness` | Hardware and probe based runtime backend readiness. |
-| `POST` | `/g0litellama/v1/backend-probes` | Start cancellable release-owned backend probes and write backend probe evidence. |
+| `POST` | `/g0litellama/v1/backend-probes` | Start managed authoritative probes or custom diagnostic probes. |
 | `PATCH` | `/g0litellama/v1/backend-overrides` | Revisioned enable, disable, or clear for one known backend override; probe evidence is preserved. |
 | `GET` | `/g0litellama/v1/benchmarks` | Read the latest service-lifetime benchmark task/result, or an empty object. |
 | `POST` | `/g0litellama/v1/benchmarks` | Start the built-in retrieval benchmark for one exact runner. |
@@ -299,7 +357,8 @@ shared Go launch service. `POST /g0litellama/v1/launch/plans` accepts one
 
 The response is `{ "plan": ... }`. Its `spec` is an explicit safe projection
 containing only `id`, `role`, `runtime`, `backend`, `modelId`, `host`, `port`,
-and `device`. It never serializes `control.RunnerSpec`, tokens, executable or
+`device`, and effective `litert` settings when applicable. It never serializes
+`control.RunnerSpec`, tokens, executable or
 model paths inside `spec`, `commandLine`, arbitrary external upstreams, or a
 process group. `argv` and `displayCommand` are the exact server-generated
 preview; `upstream`, when present, is reconstructed only for the plan's
@@ -341,6 +400,47 @@ is single-use and revalidated before its exact cached `RunnerSpec` enters
 Unknown, expired, stale, changed, concurrently consumed, and already consumed
 plan identities all return the same generic `409 launch_plan_stale` response so
 capability existence is not disclosed.
+
+LiteRT-LM 0.15 plans freeze `backend`, `maxNumTokens`, `cache`, `cachePath`,
+`cpuThreadCount`, `gpuDecodeStepsPerSync`, `speculativeDecoding`, `activationDataType`,
+`visionBackend`, `audioBackend`, `thinking`, and `thinkingBudget`.
+`upstreamDefaults` explicitly names settings left to LiteRT-LM. The API never
+places `gpuDecodeStepsPerSync` on CPU or NPU profiles. Omission keeps the
+upstream default. An explicit value must be at least `1`. The managed 0.15
+installer patches the exact official normal engine so it calls the native
+setter before engine creation. The native setter changes only Artisan GPU
+configuration and ignores generic GPU configuration. Disk cache requires a
+clean absolute `cachePath`. Launch planning defaults it to
+`<model-directory>/.g0litellama-cache`. Managed 0.15 configuration forwards it
+as `cache_dir`. The supervisor creates missing path components with mode `0700`
+and rejects symlink components. Restart preserves the path and cache files;
+runner close removes only the private runner configuration. Explicit
+`cache=memory` requires the CPU backend. GPU and NPU plans must use disk, no
+cache, or the upstream default.
+
+Example managed GPU selection:
+
+```json
+{
+  "runtime": "litert",
+  "backend": "gpu",
+  "role": "main",
+  "modelId": "gemma4-litert",
+  "offloadMode": "fit-to-memory",
+  "optionOverrides": {"gpu-decode-steps-per-sync": "7"},
+  "customArgs": [],
+  "removedDefaults": [],
+  "portAuto": true,
+  "port": 0
+}
+```
+
+The private upstream model entry contains
+`"gpu_decode_steps_per_sync": 7`. If the option is absent, that key is absent.
+
+LiteRT boolean option overrides have three states. An absent override uses the
+upstream default. `true` or `on` freezes true. `false` or `off` freezes false.
+Profiles preserve explicit false values for thinking and speculative decoding.
 
 `GET /g0litellama/v1/launch/profiles` returns `{ "profiles": [...] }`.
 `POST /g0litellama/v1/launch/profiles` accepts one profile directly and returns
@@ -406,6 +506,16 @@ Returns:
 }
 ```
 
+The multimodal capability requires an eligible managed LiteRT main runner and
+sealed application-managed evidence for its exact backend and model tuple.
+Runner IDs have no special meaning. The runner must be running, launch-managed,
+compatible, and either `healthy` or transiently `degraded`. Its target must
+match its managed host and port.
+The evidence must match the runner's model path, model ID, and executable.
+The backend arrays contain only proven CPU, GPU, or NPU backends. A configured
+legacy callback, diagnostic evidence, forged status, or mismatched evidence does
+not advertise the capability.
+
 The top-level `state` is derived from the reported runtime state with an
 explicit ready allowlist:
 
@@ -418,8 +528,10 @@ explicit ready allowlist:
 `starting` means the core is up but the runtime is not ready to serve
 inference yet; clients should wait rather than treat it as ready or failed.
 When no runtime status source is configured the top-level `state` stays
-`available`. `backends` and `capabilities` treat only `unavailable` as not
-available, so a `starting` runtime keeps reporting pending backend evidence.
+`available`. A backend is `available` only after a successful persisted live
+model probe with a model and test time. Missing evidence is `unknown`.
+Failed or incomplete evidence is `unavailable`. Runtime presence and
+`/v1/models` aliases do not prove backend availability.
 
 `runtime` is omitted when no runtime status source is configured.
 `persistence` is `"sqlite"` when the shared command bus has a durable event
@@ -468,6 +580,9 @@ optional probe evidence, and separate operator overrides. Every record exposes
 evidence metadata/time, and a stable `runtime/backend` key. State vocabulary is
 `available`, `likely`, `missing`, `unsupported`, `unknown`, `degraded`, and
 `blocked`. The report `revision` is the compare-and-swap token for overrides.
+LiteRT CPU, GPU, and NPU remain `unknown` until a successful model-bearing live
+inference probe exists. Hardware, runtime presence, aliases, and version output
+do not prove LiteRT backend readiness.
 
 ```json
 {
@@ -524,28 +639,62 @@ failed/missing evidence into proven green.
 
 Starts a cancellable `backendProbe` task from the release executable. This route
 does not call `install.sh`, `install.ps1`, `configure.sh`, or `configure.ps1`.
-An empty request probes selected installed runtime candidates. Explicit probes
-can provide commands:
+Use `managed` for authoritative LiteRT CPU, GPU, or NPU evidence. The application
+selects the configured runtime executable, model file, and model ID. Callers
+cannot supply a managed command or replace that tuple.
 
 ```json
 {
-  "probes": [
-    {
-      "runtime": "llamacpp",
-      "backend": "cpu",
-      "command": ["/path/to/llama-server", "--version"],
-      "model": "models/llamacpp/main/model.gguf"
-    }
-  ],
+  "managed": [{ "runtime": "litert", "backend": "gpu" }],
   "markFailed": true
 }
 ```
 
-`markFailed` writes failed command results as not-working backend evidence.
-Cancellation is task state only and does not mark a backend failed. Successful
-and marked-failed results update `runtime-config/backends.json`, which
-immediately affects backend readiness and Launch Wizard choices. Each probe
-command has a two-minute default deadline.
+Use `diagnostics` for arbitrary operator commands. The legacy `probes` field is
+an alias for `diagnostics`. Diagnostic results remain in `runtimes`, but never
+create backend readiness or capability evidence. Repo install and configure
+scripts remain rejected.
+
+```json
+{
+  "diagnostics": [{
+    "runtime": "litert",
+    "backend": "gpu",
+    "command": ["/path/to/litert-lm", "--version"]
+  }]
+}
+```
+
+Managed results include the resolved executable and model paths, their SHA-256
+digests, the model ID, the backend, and protocol `litert-run-v1`. The application
+imports the exact model under a SHA-256-derived temporary ID, runs inference,
+and removes that registration before sealing evidence. Existing registry IDs
+never bypass exact-path verification. The application seals the complete record
+with a private HMAC key at `runtime-config/backends.json.evidence-key`.
+Capability consumers reject unsealed, expired, changed, or mismatched evidence.
+Evidence lasts 24 hours and rechecks both current file digests after restart.
+
+```json
+{
+  "working": true,
+  "command": "/path/to/litert-lm run g0litellama-probe-<model-sha256> --backend=gpu --max-num-tokens=1024 --prompt=Reply with exactly G0LITELLAMA_PROBE_OK",
+  "model": "/models/gemma-4-E2B-it.litertlm",
+  "modelId": "gemma4-litert",
+  "modelSha256": "<sha256>",
+  "runtimeExecutable": "/path/to/litert-lm",
+  "runtimeSha256": "<sha256>",
+  "protocol": "litert-run-v1",
+  "testedAt": "2026-08-08T10:00:00Z",
+  "output": "G0LITELLAMA_PROBE_OK",
+  "signature": "<hmac-sha256>"
+}
+```
+
+Any failed authoritative probe clears earlier capability evidence. `markFailed`
+also stores its failure as a diagnostic result. It stores failed diagnostic
+output without making it authoritative.
+Cancellation is task state only and does not mark a backend failed. Each command
+has a two-minute default deadline.
 
 Returns:
 
@@ -558,8 +707,8 @@ Cancel with `POST /g0litellama/v1/tasks/{id}/cancel`.
 ### Benchmark lifecycle
 
 `POST /g0litellama/v1/benchmarks` starts the complete built-in 24-document,
-12-query synthetic retrieval dataset through one exact managed, running,
-healthy runner:
+12-query synthetic retrieval dataset through one exact managed, running runner
+whose health is `healthy` or transiently `degraded`:
 
 ```json
 { "runnerId": "rank-one", "role": "reranking" }
@@ -569,8 +718,10 @@ healthy runner:
 matching runner role. Reranking accepts either a dedicated reranking runner or
 a main runner through the chat rerank adapter. Embedding preserves the
 `title: none | text:` document and `task: search result | query:` query
-prefixes. Only one benchmark may run at a time; a duplicate start returns
-`409 benchmark_active`. Accepted work returns `202`:
+prefixes. A LiteRT main reranking benchmark uses `/v1/chat/completions` with
+`reasoning_effort` and `max_completion_tokens`. A dedicated reranking
+benchmark keeps the `/v1/rerank` path. Only one benchmark may run at a time.
+A duplicate start returns `409 benchmark_active`. Accepted work returns `202`:
 
 ```json
 { "actionId": "action-id", "taskId": "task-id", "revision": 12 }
@@ -694,7 +845,9 @@ Returns:
 }
 ```
 
-Known model states: `missing`, `present`, `downloading`, `error`.
+Known model states: `missing`, `present`, `downloading`, `unavailable`, `error`.
+`unavailable` is permanent and non-retryable until a new catalog release changes
+the entry. Its exact reason is in `unavailableReason`, not `lastError`.
 `source` reports the source used for the current attempt (`huggingface` or
 `nextcloud`). `sha256` is the pinned expected digest. Downloads stream-verify that digest
 before atomically replacing the final file; missing or mismatched digests return
@@ -728,6 +881,9 @@ leave the catalog entry retryable. Both HTTP and TUI requests use the same
 `modelDownload` operation, progress, cancellation, and terminal task state.
 Accepted HTTP work continues after renderer navigation, reload, or window hide;
 full application Quit cancels it. A duplicate active download returns `409`.
+A permanently unavailable entry also returns `409` with its exact
+`unavailableReason`. This rejection occurs before task creation or network use.
+Ordinary download failures remain `error` entries and can be retried.
 
 Returns:
 
@@ -808,17 +964,44 @@ llama.cpp candidates:
 }
 ```
 
-LiteRT-LM candidates use `sourcePackage`, currently `litert-lm==0.14.0`, and
-install through `uv tool install --force` with `UV_TOOL_DIR` set to
-`litert-runtimes/<folder>/tool` and `UV_TOOL_BIN_DIR` set to
-`litert-runtimes/<folder>/bin`. If `uv` is missing, candidates report
+LiteRT-LM candidates use `sourcePackage`, currently `litert-lm==0.15.0`.
+Installation pins `litert-lm`, `litert-lm-api`, and `litert-lm-builder` to
+`0.15.0`. Candidates exist only where the API wheel exists: macOS arm64,
+Linux amd64/arm64, and Windows amd64. Each install creates one immutable
+generation under `litert-runtimes/.generations/<candidate>/`. `uv` creates its
+tool and launcher directly in that final generation. The installer validates
+the CLI and all three component versions, then writes a completion receipt.
+One atomic `.selected` replacement activates the generation. Failure or
+pre-activation cancellation preserves the previous generation and selection.
+Cancellation after activation returns success. If `uv` is missing, candidates report
 `"missingPrerequisites": ["uv"]`.
+Listing and selection repeat the version validation. A stale runtime directory
+reports `installed: false`, `selected: false`, `updateState: "update-needed"`,
+and a `diagnostic`; it cannot become the managed default.
+
+The managed 0.15 installer accepts only the official normal engine source with
+SHA-256 `80b0ad2fe287979890986b2f53713a32bc112c737f88270c39a680a586069895`.
+It atomically replaces that file with the guarded compatibility result,
+SHA-256 `5aa7866ae22f0bec226a12ec3d64d7a58bfc2486a2120826f616b0c2014893dd`,
+and writes an idempotent contract receipt. A source, version, result, or receipt
+mismatch marks the candidate stale and blocks selection. Install failure or
+pre-commit cancellation restores the previous runtime and selection. This
+mechanism never touches caller-supplied executables or unrelated site-packages.
+
+`litert-embedding` candidates describe the native bridge artifact separately.
+They are platform-gated to macOS arm64, Linux amd64/arm64, and Windows amd64.
+Until a release exists, they omit source URL and SHA-256 fields and expose
+`unavailableReason`, and install returns that same reason without downloading.
+A future archive must include both executables, `LICENSES/LiteRT-LM.txt`,
+`PROVENANCE.json`, `THIRD_PARTY_NOTICES.txt`, and complete `SHA256SUMS` payload coverage. The
+installer validates all files and checksums before replacing a runtime. It
+also requires executable mode on both native binaries for POSIX targets.
 
 `platform` is the filtered Go OS/architecture pair. `version` is the pinned
 package version or `latest` for release-channel llama.cpp artifacts.
-`updateState` is `not-installed`, `current`, or `check-on-update`; installed
-latest-channel candidates expose Update because the release is resolved only
-when that operation starts.
+`updateState` is `not-installed`, `update-needed`, `current`, or
+`check-on-update`. Installed latest-channel candidates expose Update because
+the release is resolved only when that operation starts.
 
 llama.cpp candidates resolve the latest compatible official release asset when
 the install task starts, verify GitHub's SHA-256 asset digest, extract through a
@@ -826,6 +1009,11 @@ temporary directory, then move the extracted tree under
 `llama-runtimes/<folder>`. Windows OpenVINO installs also fetch the matching
 official OpenVINO wheel and copy only `openvino/libs` beside `llama-server.exe`.
 A checksum, network, archive, or uv error does not update `.selected`.
+After replacement commits, obsolete backup cleanup failure does not fail or
+roll back the install. The returned and subsequently listed candidate exposes
+the original cleanup warning in `diagnostic`. After restart, the remaining
+backup directory provides a durable warning with its directory name. No
+separate installer manifest or diagnostic store exists.
 
 Install route:
 
@@ -888,8 +1076,9 @@ Vulkan, and Metal values are passed to llama.cpp's `--device`. OpenVINO uses
 `GPU.<index>`, or `NPU`) as runner-local `GGML_OPENVINO_DEVICE`; unavailable
 OpenVINO targets that silently fall back to CPU are not offered by the TUI.
 
-Runner `port` and runtime control `runtimePort` values must be TCP ports in the
-range `1..65535`.
+Managed runner `port` and runtime control `runtimePort` values must be TCP
+ports in the range `1..65535`. An external runner with an explicit `upstream`
+may omit its metadata port.
 
 `GET /g0litellama/v1/runners` returns:
 
@@ -978,11 +1167,34 @@ default LiteRT model under the configured model folder. The same defaults
 apply when `PATCH` changes an external LiteRT runner to `"launch": true`.
 Explicit request values always win.
 
+Managed LiteRT main runners expose the same effective `litert` object as a
+launch plan. The supervisor writes its 0.15 model config with mode `0600` in a
+private per-runner runtime directory. It passes that directory through
+the plan's exact `--config` argument. It reuses identical config bytes on
+restart and removes the directory on runner close. LiteRT-LM does not serve
+embeddings or native reranking. A launch plan can create a managed LiteRT
+embedding runner only from one installed platform bridge artifact and one
+compatible catalog bundle. The supervisor requires the plan's fixed sidecar,
+engine, loopback, port, model, model ID, and backend arguments. A dedicated
+managed LiteRT reranking runner is rejected;
+`/v1/rerank` uses the selected main runner adapter. External runners remain
+valid when `launch` is false and `upstream` is explicit.
+
+Managed LiteRT creation, update, launch, and registry restore reject explicit
+`cache=memory` settings on GPU or NPU. The error directs callers to disk, no
+cache, or the upstream default. CPU memory cache remains valid.
+
+Registry restore discards only prior supervisor-owned `--config` arguments.
+It rebuilds the command with the current runtime root and preserves other args.
+An explicit GPU decode value is written as `gpu_decode_steps_per_sync` before
+the normal engine starts. An omitted value does not enter the upstream config.
+
 For external runners (`"launch": false`), `upstream` must be an absolute
 `http` or `https` URL with a scheme and host. Invalid external upstreams return
 `400` and are not stored.
 
-> **Trust boundary.** The caller-supplied `executable`, `command`, and
+> **Trust boundary.** Except for the fixed managed LiteRT embedding command,
+> the caller-supplied `executable`, `command`, and
 > `commandLine` fields on `POST /g0litellama/v1/runners` (and the subsequent
 > `.../start` and `.../restart` actions) are passed through to the operating
 > system and executed as-is. There is no allow-list. TUI/headless compatibility
@@ -1067,8 +1279,10 @@ the upstream URL, executable, host, port, query string, or fixed upstream path.
 The server removes `Authorization`, `Proxy-Authorization`, and `Cookie` before
 dialing the runner. There is no generic concrete-runner proxy route.
 
-Only registered, launch-managed (`launch: true`), `running`, `healthy` runners
-with a valid upstream are eligible. Chat requires role `main`; embeddings
+Only registered, launch-managed (`launch: true`), `running` runners with
+`healthy` or transiently `degraded` health and a valid upstream are eligible.
+The supervisor keeps transiently degraded runners running until the configured
+failure threshold makes them unavailable. Chat requires role `main`; embeddings
 requires `embedding`; rerank accepts `reranking` or `main`. A main runner uses
 the existing chat-based rerank adapter, including its retrieval/ranking
 semantics. Resolution errors are structured JSON:
@@ -1078,27 +1292,36 @@ semantics. Resolution errors are structured JSON:
 | Missing ID | `404` | `runner_not_found` |
 | External runner | `409` | `runner_external` |
 | Incompatible role | `409` | `runner_incompatible` |
-| Stopped runner | `503` | `runner_stopped` |
-| Unhealthy or invalid upstream | `503` | `runner_unready` |
+| Listener origin, loopback alias, or recursive native target | `409` | `runner_self_route` |
+| Non-running runner | `503` | `runner_stopped` |
+| Unknown or failed health, or invalid upstream | `503` | `runner_unready` |
 
 Requests are one JSON object, must include the `application/json` media type
 (optional media parameters are accepted), and are capped at 1 MiB. Missing or
 different media types return `415`. Redirects are rejected. Non-stream
 responses are capped at 1 MiB and must be a JSON object or array. Targeted
 proxy requests wait at most 30 seconds for response headers without imposing a
-deadline on a streaming body; the main-runner rerank adapter has a 30-second
-request deadline. Upstream transport, redirect, non-success status,
+deadline on a streaming body. The main-runner rerank adapter instead has a
+two-minute response-header and whole-generation deadline. Upstream transport, redirect, non-success status,
 malformed-response, and oversized-response failures return structured `502`
 with code `runner_upstream_error` without exposing the target or upstream
 response body. This mapping applies before a streaming response is exposed.
 Global `/v1/*` proxy requests retain their prior transport. The global
-main-model rerank adapter shares this bounded client, its 30-second deadline,
-and its 1 MiB response cap, but keeps OpenAI-shaped error bodies.
+main-model rerank adapter shares this bounded client, its two-minute
+response-header and whole-generation deadlines, and its 1 MiB response cap, but keeps
+OpenAI-shaped error bodies.
 
 Only chat honors `"stream": true`. It preserves the upstream
 OpenAI-compatible SSE chunks and backpressure, and request cancellation closes
 the upstream request. Embeddings and rerank remain bounded non-stream JSON even
 if their input contains a `stream` field.
+
+For a concrete LiteRT runner, chat maps the interactive compatibility fields
+before forwarding. It maps `thinking` to `reasoning_effort`, and it maps
+`max_tokens` to `max_completion_tokens`. It forwards `temperature`, `top_p`,
+`top_k`, `seed`, `tools`, `tool_choice`, `response_format`, and other raw
+fields. Concrete llama.cpp chat requests remain unchanged. Global
+`/v1/chat/completions` proxy traffic remains byte-transparent.
 
 ### `POST /g0litellama/v1/multimodal`
 
@@ -1106,8 +1329,9 @@ Request:
 
 ```json
 {
+  "runnerId": "main-litert",
   "prompt": "Describe this image.",
-  "modelId": "gemma4-e2b",
+  "modelId": "gemma4-litert",
   "backend": "gpu",
   "visionBackend": "gpu",
   "audioBackend": "cpu",
@@ -1134,6 +1358,19 @@ Request:
 }
 ```
 
+When present, `runnerId` selects one registered, managed, running LiteRT main
+runner whose health is `healthy` or transiently `degraded`. The server always
+calls that runner's fixed `/v1/chat/completions` path. Renderer input cannot
+select an upstream URL or path. Listener origins, loopback aliases on the listener port, and recursive
+native targets return `409` before any targeted dial. The server converts image
+and audio attachments to OpenAI-compatible message parts and returns the first
+assistant message as `text`. The configured legacy `MultimodalRunner` receives
+the legacy one-shot request when `runnerId` is omitted. It also receives the
+request when the runner controller is absent or the named runner is not found.
+Every other concrete-runner error is returned without legacy fallback. Legacy
+one-shot runtime options remain accepted for compatibility but do not replace
+a selected runner's immutable launch configuration.
+
 Returns:
 
 ```json
@@ -1148,9 +1385,13 @@ Limits: request body is capped at 10 MiB; each decoded attachment is capped at
 the JSON body cap after base64 expansion and normal request overhead. Direct
 HTTP and WebSocket `api.request` use the same multimodal caps, statuses, and
 structured JSON error body: malformed JSON, malformed base64, missing prompt,
-or oversized decoded attachments return `400`; JSON bodies above 10 MiB return
-`413`; missing multimodal runner returns `503`; runner execution failure
-returns `502`.
+missing `runnerId` without a legacy runner, or oversized decoded attachments
+return `400`. JSON bodies
+above 10 MiB return `413`. Missing runners return `404`. External,
+incompatible, self-recursive, or non-LiteRT runners return `409`. Non-running
+runners, and runners with `unknown` or `failed` health, return
+`503`. Runner inference failures return `502`. A
+configured legacy runner handles missing runners instead of returning `404`.
 
 ## Action, State, Events, Tasks, Settings
 
@@ -1223,7 +1464,7 @@ envelope discriminator rather than a formal payload-local discriminator.
 | `chat:select-session` | `{ "id": "session-id" }` |
 | `chat:rename-session` | `{ "id": "session-id", "expectedRevision": 7, "label": "New label" }` |
 | `chat:close-session` | `{ "id": "session-id", "expectedRevision": 7 }` |
-| `chat:update-session` | `{ "id": "session-id", "expectedRevision": 7, "runnerId": "LM-M-1", "messages": [ { "role": "user", "content": "Hello", "status": "final" } ], "systemPrompt": "...", "targetRole": "main", "temperature": 0.7, "topP": 0.95, "maxTokens": 512, "stream": true, "thinking": false, "draft": "...", "thinkingText": "...", "showThinking": true, "scrollOffset": 0, "scrollPinned": true, "busy": false, "status": "idle", "assistantIndex": -1 }`; fields other than `id` and `expectedRevision` may be omitted and then remain unchanged. |
+| `chat:update-session` | `{ "id": "session-id", "expectedRevision": 7, "runnerId": "LM-M-1", "messages": [ { "role": "user", "content": "Hello", "status": "final" } ], "systemPrompt": "...", "targetRole": "main", "temperature": 0.7, "topP": 0.95, "topK": 40, "seed": 1, "maxTokens": 512, "stream": true, "thinking": false, "reasoningEffort": "none", "draft": "...", "thinkingText": "...", "showThinking": true, "scrollOffset": 0, "scrollPinned": true, "busy": false, "status": "idle", "assistantIndex": -1 }`; fields other than `id` and `expectedRevision` may be omitted and then remain unchanged. `reasoningEffort` accepts empty, `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
 | `ui:select-tab` | `{ "tab_id": "install" }`; root workspace IDs are `install`, `setup`, `wizard`, `dashboard`, `chat`, and `runners`. |
 | `wizard:state` | `{ "profile": { "runtime": "llamacpp", "backend": "openvino", "device": "GPU.0", "role": "main", "modelId": "model-id", "variant": "llama-openvino", "offloadMode": "fit-to-memory", "optionOverrides": {}, "customArgs": [], "removedDefaults": [] }, "resetProfile": false }`; `resetProfile: true` deletes only the selected runtime/backend/device profile while retaining the supplied defaults as the last active wizard state. Legacy top-level runtime/backend/role fields remain accepted. |
 | `settings:update` | `{ "chatDefaults": { "targetRole": "main", "stream": true, "thinking": false }, "wizardDefaults": { "runtime": "litert", "backend": "cpu", "device": "", "role": "main", "modelId": "...", "variant": "...", "offloadMode": "fit-to-memory", "optionOverrides": {}, "customArgs": [], "removedDefaults": [] }, "wizardProfiles": [], "ui": { "activeTab": "chat" } }`; all top-level sections and fields are optional. Invalid role/runtime/backend values return structured `bad_request`. |
@@ -1322,9 +1563,12 @@ Returns the current app state projection:
         "targetRole": "main",
         "temperature": 0.7,
         "topP": 0.95,
+		"topK": 40,
+		"seed": 1,
         "maxTokens": 512,
         "stream": true,
         "thinking": true,
+		"reasoningEffort": "high",
         "thinkingText": "reasoning tokens",
         "showThinking": true,
         "scrollOffset": 0,
@@ -1485,9 +1729,12 @@ resulting canonical `session` object.
   "targetRole": "main",
   "temperature": null,
   "topP": 0.95,
+	"topK": 40,
+	"seed": 1,
   "maxTokens": 512,
   "stream": true,
   "thinking": false,
+	"reasoningEffort": "none",
   "thinkingText": "",
   "showThinking": false,
   "scrollOffset": 0,
@@ -1501,7 +1748,11 @@ resulting canonical `session` object.
 `expectedRevision` is the session's `revision`, not the top-level app
 `revision`, and is required for patch and delete. Patch is presence-aware:
 omitted fields remain unchanged; empty strings, `false`, empty arrays, and
-explicit `null` for `temperature`, `topP`, or `maxTokens` clear those values.
+explicit `null` for `temperature`, `topP`, `topK`, `seed`, or `maxTokens`
+clear those values. Empty `reasoningEffort` restores compatibility derivation from
+`thinking`. Non-`none` LiteRT efforts enable thinking; `none` disables it.
+When both fields are present, a non-empty `reasoningEffort` determines the
+canonical `thinking` value in action and REST responses.
 A matching mutation increments the session revision atomically. A stale value
 does not mutate or persist state and returns structured `409` with code
 `revision_conflict`.
@@ -1795,7 +2046,7 @@ action. Compatibility config shape:
   "runtimeHost": "127.0.0.1",
   "runtimePort": 9481,
   "modelFile": "models/litert/main/gemma-4-E2B-it.litertlm",
-  "modelId": "gemma4-e2b",
+  "modelId": "gemma4-litert",
   "huggingfaceToken": "hf_...",
   "importModel": false,
   "launchRuntime": true,

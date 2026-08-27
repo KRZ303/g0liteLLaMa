@@ -103,6 +103,9 @@ func reserveEphemeralPort(t *testing.T) int {
 
 func bootStalledRuntimeConfig(t *testing.T, emitReadiness bool) Config {
 	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	return Config{
 		Mode:               ModeHeadless,
 		Addr:               "127.0.0.1:0",

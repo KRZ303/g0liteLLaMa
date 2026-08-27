@@ -3,7 +3,9 @@ package litert
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -22,12 +24,23 @@ const (
 	DefaultExecutableName = "litert-lm"
 	DefaultModelFileName  = "gemma-4-E2B-it.litertlm"
 	DefaultModelDirectory = "litert/main"
-	DefaultModelID        = "gemma4-e2b"
+	DefaultModelID        = "gemma4-litert"
 	DefaultRuntimeHost    = "127.0.0.1"
 	DefaultRuntimePort    = 9381
 )
 
 const maxCapturedCommandOutput = 64 * 1024
+
+func ValidateCacheBackend(cache, backend string) error {
+	if cache == "memory" && backend != "cpu" {
+		return fmt.Errorf("LiteRT cache=memory requires the CPU backend; use cache=disk, cache=no, or upstream-default with the %s backend", backend)
+	}
+	return nil
+}
+
+func DefaultDiskCachePath(modelPath string) string {
+	return filepath.Join(filepath.Dir(modelPath), ".g0litellama-cache")
+}
 
 type RunRequest struct {
 	ModelID                         string
@@ -92,10 +105,30 @@ func EnsureModelImportedWithHuggingFaceToken(
 	if modelID == "" {
 		modelID = DefaultModelID
 	}
+	if err := ValidateModelID(modelID); err != nil {
+		return err
+	}
+	if modelFile != "" {
+		if stat, err := os.Stat(modelFile); err != nil || stat.IsDir() {
+			if err == nil {
+				err = fmt.Errorf("%s is a directory", modelFile)
+			}
+			return fmt.Errorf("model file %q is not usable: %w", modelFile, err)
+		}
+	}
 
 	imported, listOutput, listErr := ModelInRegistry(ctx, exe, modelID)
 	if imported {
-		return nil
+		if modelFile == "" {
+			return nil
+		}
+		matches, err := RegistryModelMatches(listOutput, modelFile, modelID)
+		if err != nil {
+			return fmt.Errorf("verify LiteRT-LM registry model %q: %w", modelID, err)
+		}
+		if matches {
+			return nil
+		}
 	}
 
 	if modelFile == "" {
@@ -103,13 +136,6 @@ func EnsureModelImportedWithHuggingFaceToken(
 			return fmt.Errorf("check LiteRT-LM registry for %q: %w", modelID, listErr)
 		}
 		return fmt.Errorf("LiteRT-LM model %q is not in the registry and no model file was found; run litert-lm import or pass -model-file", modelID)
-	}
-
-	if stat, err := os.Stat(modelFile); err != nil || stat.IsDir() {
-		if err == nil {
-			err = fmt.Errorf("%s is a directory", modelFile)
-		}
-		return fmt.Errorf("model file %q is not usable: %w", modelFile, err)
 	}
 
 	cmd := BuildImportCommandContextWithHuggingFaceToken(ctx, exe, modelFile, modelID, huggingFaceToken)
@@ -127,7 +153,78 @@ func EnsureModelImportedWithHuggingFaceToken(
 		return fmt.Errorf("import LiteRT-LM model %q: %w", modelID, err)
 	}
 
+	imported, listOutput, err = ModelInRegistry(ctx, exe, modelID)
+	if err != nil {
+		return fmt.Errorf("verify imported LiteRT-LM model %q: %w", modelID, err)
+	}
+	if !imported {
+		return fmt.Errorf("imported LiteRT-LM model %q is absent from the registry", modelID)
+	}
+	matches, err := RegistryModelMatches(listOutput, modelFile, modelID)
+	if err != nil {
+		return fmt.Errorf("verify imported LiteRT-LM model %q: %w", modelID, err)
+	}
+	if !matches {
+		return fmt.Errorf("imported LiteRT-LM model %q does not match model file %q", modelID, modelFile)
+	}
 	return nil
+}
+
+// ValidateModelID rejects IDs that LiteRT-LM could resolve outside its model registry.
+func ValidateModelID(modelID string) error {
+	if filepath.IsAbs(modelID) || strings.Contains(modelID, `\`) || (len(modelID) >= 2 && modelID[1] == ':') {
+		return fmt.Errorf("unsafe LiteRT-LM model ID %q", modelID)
+	}
+	for _, segment := range strings.Split(modelID, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return fmt.Errorf("unsafe LiteRT-LM model ID %q", modelID)
+		}
+	}
+	return nil
+}
+
+// RegistryModelMatches verifies that the configured registry entry has the requested file digest.
+func RegistryModelMatches(listOutput, modelFile, modelID string) (bool, error) {
+	const prefix = "Listing models in:"
+	var registry string
+	for _, line := range strings.Split(listOutput, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), prefix) {
+			registry = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), prefix))
+			break
+		}
+	}
+	if registry == "" || !filepath.IsAbs(registry) {
+		return false, fmt.Errorf("registry listing omitted an absolute model directory")
+	}
+	registeredModel := filepath.Join(registry, strings.ReplaceAll(modelID, "/", "--"), "model.litertlm")
+	relative, err := filepath.Rel(registry, registeredModel)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
+		return false, fmt.Errorf("model ID resolves outside the registry")
+	}
+	wantedDigest, err := fileDigest(modelFile)
+	if err != nil {
+		return false, err
+	}
+	registeredDigest, err := fileDigest(registeredModel)
+	if err != nil {
+		return false, err
+	}
+	return wantedDigest == registeredDigest, nil
+}
+
+func fileDigest(path string) ([sha256.Size]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	defer file.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	var result [sha256.Size]byte
+	copy(result[:], digest.Sum(nil))
+	return result, nil
 }
 
 func boundedCombinedOutput(cmd *exec.Cmd) (string, error) {
@@ -351,6 +448,13 @@ func upsertEnv(env []string, key string, value string) []string {
 }
 
 func RunOnce(ctx context.Context, exe string, request RunRequest) (string, error) {
+	modelID := request.ModelID
+	if modelID == "" {
+		modelID = DefaultModelID
+	}
+	if err := ValidateModelID(modelID); err != nil {
+		return "", err
+	}
 	cmd := BuildRunCommandContext(ctx, exe, request)
 	output, err := cmd.CombinedOutput()
 	text := redactSensitiveText(strings.TrimSpace(string(output)), request.HuggingFaceToken)
@@ -471,7 +575,7 @@ func isConcreteLiteRTBackend(backend string) bool {
 }
 
 func isConcreteAttachmentBackend(backend string) bool {
-	return backend == "cpu" || backend == "gpu"
+	return backend == "cpu" || backend == "gpu" || backend == "npu"
 }
 
 func isSpeculativeDecodingValue(value string) bool {

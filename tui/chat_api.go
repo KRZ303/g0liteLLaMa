@@ -27,7 +27,7 @@ func (m Model) chatCompletionCmd(ctx context.Context, sessionID string, requestI
 	systemPrompt := strings.TrimSpace(m.chatWorkspace.state.systemField.Value())
 	stream := m.chatWorkspace.state.stream
 	thinking := m.chatWorkspace.state.thinking
-	templateThinkingControl := llamaCppChatTemplateThinkingControl(runner)
+	runtime := runner.Runtime
 	settings := m.chatGenerationSettings()
 
 	return func() tea.Msg {
@@ -36,10 +36,10 @@ func (m Model) chatCompletionCmd(ctx context.Context, sessionID string, requestI
 		}
 		if stream {
 			chunks := make(chan chatStreamChunkMsg, 16)
-			go streamChatCompletion(ctx, sessionID, requestID, endpoint, modelID, systemPrompt, history, prompt, thinking, templateThinkingControl, settings, chunks)
+			go streamChatCompletion(ctx, sessionID, requestID, endpoint, modelID, systemPrompt, history, prompt, thinking, runtime, settings, chunks)
 			return chatStreamStartMsg{sessionID: sessionID, requestID: requestID, chunks: chunks}
 		}
-		response, err := postChatCompletion(ctx, endpoint, modelID, systemPrompt, history, prompt, thinking, templateThinkingControl, settings)
+		response, err := postChatCompletion(ctx, endpoint, modelID, systemPrompt, history, prompt, thinking, runtime, settings)
 		return chatCompletionMsg{
 			sessionID: sessionID,
 			requestID: requestID,
@@ -61,10 +61,6 @@ func targetedRunnerEndpoint(base, runnerID, suffix string) (string, error) {
 	parsed.RawQuery = ""
 	parsed.Fragment = ""
 	return parsed.String(), nil
-}
-
-func llamaCppChatTemplateThinkingControl(runner apidata.RunnerSnapshot) bool {
-	return strings.EqualFold(runner.Runtime, "llamacpp")
 }
 
 func waitForChatStreamChunk(sessionID string, requestID uint64, chunks <-chan chatStreamChunkMsg) tea.Cmd {
@@ -104,12 +100,12 @@ func streamChatCompletion(
 	history []chatMessage,
 	prompt string,
 	thinking bool,
-	templateThinkingControl bool,
+	runtime string,
 	settings chatGenerationSettings,
 	chunks chan<- chatStreamChunkMsg,
 ) {
 	defer close(chunks)
-	payload := buildChatCompletionRequest(modelID, systemPrompt, history, prompt, true, thinking, templateThinkingControl, settings)
+	payload := buildChatCompletionRequest(modelID, systemPrompt, history, prompt, true, thinking, runtime, settings)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		chunks <- chatStreamChunkMsg{sessionID: sessionID, requestID: requestID, err: fmt.Errorf("encode chat request: %w", err)}
@@ -179,10 +175,10 @@ func postChatCompletion(
 	history []chatMessage,
 	prompt string,
 	thinking bool,
-	templateThinkingControl bool,
+	runtime string,
 	settings chatGenerationSettings,
 ) (string, error) {
-	payload := buildChatCompletionRequest(modelID, systemPrompt, history, prompt, false, thinking, templateThinkingControl, settings)
+	payload := buildChatCompletionRequest(modelID, systemPrompt, history, prompt, false, thinking, runtime, settings)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("encode chat request: %w", err)

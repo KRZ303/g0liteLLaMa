@@ -1,14 +1,16 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
-	"g0litellama/tui/shapes"
 	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"g0litellama/tui/shapes"
 )
 
 type WizardPage struct {
@@ -522,10 +524,25 @@ func (m *Model) saveOptionModalValue(value string) {
 	if m.launchWorkspace.state.optionOverrides == nil {
 		m.launchWorkspace.state.optionOverrides = map[string]string{}
 	}
-	if m.launchWorkspace.state.optionModal.option.Kind == "bool" && value == "on" {
-		value = ""
+	if m.launchWorkspace.state.optionModal.option.ID == "gpu-decode-steps-per-sync" {
+		if m.launchWorkspace.state.runtime != "litert" || m.launchWorkspace.state.backend != "gpu" || m.launchWorkspace.state.role != "main" {
+			m.launchWorkspace.state.optionModal.error = "GPU decode steps are valid only for the LiteRT GPU main profile."
+			m.refreshOptionModalBody()
+			return
+		}
+		if validationError := validateGPUDecodeSteps(value); validationError != "" {
+			m.launchWorkspace.state.optionModal.error = validationError
+			m.refreshOptionModalBody()
+			return
+		}
+		if value == "" {
+			delete(m.launchWorkspace.state.optionOverrides, m.launchWorkspace.state.optionModal.option.ID)
+			m.launchWorkspace.state.optionModal = nil
+			m.dispatchWizardState()
+			return
+		}
 	}
-	if m.launchWorkspace.state.optionModal.option.Kind == "bool" && value == "off" {
+	if m.launchWorkspace.state.optionModal.option.Kind == "bool" && value == "" {
 		delete(m.launchWorkspace.state.optionOverrides, m.launchWorkspace.state.optionModal.option.ID)
 		m.launchWorkspace.state.optionModal = nil
 		m.dispatchWizardState()
@@ -534,6 +551,23 @@ func (m *Model) saveOptionModalValue(value string) {
 	m.launchWorkspace.state.optionOverrides[m.launchWorkspace.state.optionModal.option.ID] = value
 	m.launchWorkspace.state.optionModal = nil
 	m.dispatchWizardState()
+}
+
+func validateGPUDecodeSteps(value string) string {
+	if value == "" {
+		return ""
+	}
+	steps, err := strconv.Atoi(value)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return "GPU decode steps exceed the supported integer range."
+		}
+		return "GPU decode steps must be an integer."
+	}
+	if steps < 1 {
+		return "GPU decode steps must be at least 1."
+	}
+	return ""
 }
 
 func (m *Model) saveWizardCommandEdit() {
@@ -842,7 +876,7 @@ func (m Model) optionModalView() string {
 	return m.launchWorkspace.state.optionModal.popover.Render()
 }
 
-func (m Model) buildOptionModalBody(option wizardCLIOption, input TextAreaField, width int) string {
+func (m Model) buildOptionModalBody(option wizardCLIOption, input TextAreaField, width int, validationError string) string {
 	lines := []string{
 		option.Long,
 		truncateToWidth(option.Description, width),
@@ -862,11 +896,13 @@ func (m Model) buildOptionModalBody(option wizardCLIOption, input TextAreaField,
 		"",
 		"Input",
 		input.View(),
-		"",
-		m.renderActionButton("Save", "modal-save", "", false)+" "+
-			m.renderActionButton("Reset", "modal-clear", "", false)+" "+
-			m.renderActionButton("X", "modal-close", "", false),
 	)
+	if validationError != "" {
+		lines = append(lines, "! "+validationError)
+	}
+	lines = append(lines, "", m.renderActionButton("Save", "modal-save", "", false)+" "+
+		m.renderActionButton("Reset", "modal-clear", "", false)+" "+
+		m.renderActionButton("X", "modal-close", "", false))
 	return strings.Join(lines, "\n")
 }
 
@@ -983,7 +1019,7 @@ func (m *Model) openOptionModalAt(option wizardCLIOption, row int, column int) {
 	input.SetValue(m.launchWorkspace.state.optionOverrides[option.ID])
 	input.Focus()
 
-	body := m.buildOptionModalBody(option, input, width)
+	body := m.buildOptionModalBody(option, input, width, "")
 	bodyLines := strings.Split(body, "\n")
 
 	popover := Popover{
@@ -996,7 +1032,7 @@ func (m *Model) openOptionModalAt(option wizardCLIOption, row int, column int) {
 	viewport := shapes.Rect{Row: 0, Col: 0, Rows: m.height, Cols: m.width}
 	popover.Layout(anchor, viewport)
 
-	m.launchWorkspace.state.optionModal = &optionModal{option: option, input: input, popover: popover}
+	m.launchWorkspace.state.optionModal = &optionModal{option: option, input: input, popover: popover, anchor: anchor}
 }
 
 func (m *Model) refreshOptionModalBody() {
@@ -1004,9 +1040,13 @@ func (m *Model) refreshOptionModalBody() {
 		return
 	}
 	width := m.launchWorkspace.state.optionModal.popover.Width
-	body := m.buildOptionModalBody(m.launchWorkspace.state.optionModal.option, m.launchWorkspace.state.optionModal.input, width)
+	body := m.buildOptionModalBody(m.launchWorkspace.state.optionModal.option, m.launchWorkspace.state.optionModal.input, width, m.launchWorkspace.state.optionModal.error)
 	m.launchWorkspace.state.optionModal.popover.Body = body
 	m.launchWorkspace.state.optionModal.popover.Height = len(strings.Split(body, "\n"))
+	m.launchWorkspace.state.optionModal.popover.Layout(
+		m.launchWorkspace.state.optionModal.anchor,
+		shapes.Rect{Row: 0, Col: 0, Rows: m.height, Cols: m.width},
+	)
 }
 
 func (m *Model) openWizardCommandEdit() {

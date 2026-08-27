@@ -2,12 +2,32 @@ package launch
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
 	"g0litellama/internal/catalog"
 	"g0litellama/internal/runtimeconfig"
+	"g0litellama/internal/runtimeinstaller"
 )
+
+func TestDiscoverLlamaRuntimeVariantsAllowsSlowDeviceProbe(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "llama-macos-arm64")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(dir, "llama-server")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nsleep 6\nprintf 'Available devices:\\n  MTL0: Apple GPU\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	variants := DiscoverLlamaRuntimeVariants(root)
+	if len(variants) != 1 || !variants[0].Ready || len(variants[0].Devices) != 1 || variants[0].Devices[0].ID != "MTL0" {
+		t.Fatalf("variants = %#v", variants)
+	}
+}
 
 func TestDiscoverDevicesCoversLlamaBackends(t *testing.T) {
 	t.Parallel()
@@ -102,6 +122,37 @@ func TestDiscoverWithReturnsOnlyCompatiblePresentModelsAndServerDefaults(t *test
 	}
 	if len(discovery.Options) == 0 || !optionFixed(discovery.Options, "device") {
 		t.Fatalf("options missing fixed device metadata: %#v", discovery.Options)
+	}
+}
+
+func TestDiscoverWithGatesLiteRTEmbeddingRoleOnBothArtifacts(t *testing.T) {
+	t.Parallel()
+	unavailable := DiscoverWith(DiscoveryInput{
+		Models: []catalog.Entry{{
+			ID: "embeddinggemma-litert-native", Runtime: RuntimeLiteRT, Role: RoleEmbedding,
+			State: catalog.StateError, UnavailableReason: catalog.LiteRTEmbeddingModelUnavailable,
+		}},
+		RuntimeCandidates: []runtimeinstaller.Candidate{{
+			Kind:              runtimeinstaller.KindLiteRTEmbedding,
+			UnavailableReason: runtimeinstaller.LiteRTEmbeddingArtifactUnavailable,
+		}},
+	})
+	if !reflect.DeepEqual(unavailable.Runtimes[0].SupportedRoles, []string{RoleMain}) ||
+		!contains(unavailable.Errors, catalog.LiteRTEmbeddingModelUnavailable) ||
+		!contains(unavailable.Errors, runtimeinstaller.LiteRTEmbeddingArtifactUnavailable) {
+		t.Fatalf("unavailable discovery = %#v", unavailable)
+	}
+
+	available := DiscoverWith(DiscoveryInput{
+		Models: []catalog.Entry{
+			{ID: "main", Runtime: RuntimeLiteRT, Role: RoleMain, State: catalog.StatePresent},
+			{ID: "embedding", Runtime: RuntimeLiteRT, Role: RoleEmbedding, State: catalog.StatePresent},
+		},
+		RuntimeCandidates: []runtimeinstaller.Candidate{{Kind: runtimeinstaller.KindLiteRTEmbedding, Installed: true}},
+		LiteRTExecutable:  "litert-lm",
+	})
+	if !reflect.DeepEqual(available.Runtimes[0].SupportedRoles, []string{RoleMain, RoleEmbedding}) {
+		t.Fatalf("supported roles = %#v", available.Runtimes[0].SupportedRoles)
 	}
 }
 

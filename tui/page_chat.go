@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -151,6 +152,9 @@ func (m Model) updateChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.chatWorkspace.state.systemField, cmd = m.chatWorkspace.state.systemField.Update(msg)
 		return m, cmd
 	}
+	if m.handleChatSettingsKey(msg) {
+		return m, nil
+	}
 	switch msg.Key().Code {
 	case tea.KeyEsc:
 		if m.chatWorkspace.state.commandPopup || m.chatWorkspace.state.targetDropdown || m.chatWorkspace.state.settingsOpen || m.chatWorkspace.state.settingsDropdown != "" {
@@ -220,6 +224,51 @@ func (m Model) updateChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.chatWorkspace.state.commandPopup = strings.HasPrefix(m.chatWorkspace.state.draft, "/")
 		return m, nil
 	}
+}
+
+func (m *Model) handleChatSettingsKey(msg tea.KeyPressMsg) bool {
+	if !m.chatWorkspace.state.settingsOpen {
+		return false
+	}
+	if msg.Key().Code != tea.KeyUp && msg.Key().Code != tea.KeyDown && msg.Key().Code != tea.KeyTab && msg.Key().Code != tea.KeyEnter {
+		return false
+	}
+	if m.chatWorkspace.state.settingsDropdown != "" {
+		options := m.chatDropdownOptions()
+		if len(options) == 0 {
+			return true
+		}
+		switch msg.Key().Code {
+		case tea.KeyUp:
+			m.chatWorkspace.state.dropdownIndex = (m.chatWorkspace.state.dropdownIndex - 1 + len(options)) % len(options)
+		case tea.KeyDown, tea.KeyTab:
+			m.chatWorkspace.state.dropdownIndex = (m.chatWorkspace.state.dropdownIndex + 1) % len(options)
+		case tea.KeyEnter:
+			m.applyChatDropdownOption(options[clampInt(m.chatWorkspace.state.dropdownIndex, 0, len(options)-1)].value)
+		}
+		return true
+	}
+	settings := m.chatSettingsSpecs()
+	if len(settings) == 0 {
+		return true
+	}
+	switch msg.Key().Code {
+	case tea.KeyUp:
+		m.chatWorkspace.state.settingsIndex = (m.chatWorkspace.state.settingsIndex - 1 + len(settings)) % len(settings)
+	case tea.KeyDown, tea.KeyTab:
+		m.chatWorkspace.state.settingsIndex = (m.chatWorkspace.state.settingsIndex + 1) % len(settings)
+	case tea.KeyEnter:
+		setting := settings[clampInt(m.chatWorkspace.state.settingsIndex, 0, len(settings)-1)]
+		switch setting.action {
+		case "chat-setting":
+			m.openChatSetting(setting.payload, m.chatWorkspace.state.popupRow, m.chatWorkspace.state.popupColumn)
+		case "chat-show-thinking":
+			m.toggleChatThinkingPane()
+		case "chat-settings-close":
+			m.closeChatSettingsPopup()
+		}
+	}
+	return true
 }
 
 func (m *Model) cycleChatTarget(delta int) {
@@ -449,23 +498,42 @@ func (m Model) chatParityLines() []string {
 }
 
 func (m Model) chatSettingsLines() []string {
+	settings := m.chatSettingsSpecs()
+	lines := make([]string, 0, len(settings))
+	for index, setting := range settings {
+		lines = append(lines, m.renderActionButton(setting.label, setting.action, setting.payload, index == m.chatWorkspace.state.settingsIndex && m.chatWorkspace.state.settingsDropdown == ""))
+	}
+	return lines
+}
+
+func (m Model) chatSettingsSpecs() []actionButtonHitSpec {
 	systemPrompt := strings.TrimSpace(m.chatWorkspace.state.systemField.Value())
 	if systemPrompt == "" {
 		systemPrompt = "empty"
 	} else if len(systemPrompt) > 80 {
 		systemPrompt = systemPrompt[:77] + "..."
 	}
-	return []string{
-		m.renderActionButton("Thinking: "+boolOnOff(m.chatWorkspace.state.thinking), "chat-setting", "thinking", false),
-		m.renderActionButton("Target: "+m.chatTarget(), "chat-setting", "target", false),
-		m.renderActionButton("System: "+systemPrompt, "chat-setting", "system", false),
-		m.renderActionButton("Temperature: "+m.chatWorkspace.state.temperature, "chat-setting", "temperature", false),
-		m.renderActionButton("Top P: "+m.chatWorkspace.state.topP, "chat-setting", "top-p", false),
-		m.renderActionButton("Max Tokens: "+m.chatWorkspace.state.maxTokens, "chat-setting", "max-tokens", false),
-		m.renderActionButton("Stream: "+boolOnOff(m.chatWorkspace.state.stream), "chat-setting", "stream", false),
-		m.renderActionButton(m.chatThinkingActionLabel(), "chat-show-thinking", "", false),
-		m.renderActionButton("Close", "chat-settings-close", "", false),
+	settings := []actionButtonHitSpec{
+		{label: "Target: " + m.chatTarget(), action: "chat-setting", payload: "target"},
+		{label: "System: " + systemPrompt, action: "chat-setting", payload: "system"},
+		{label: "Temperature: " + m.chatWorkspace.state.temperature, action: "chat-setting", payload: "temperature"},
+		{label: "Top P: " + m.chatWorkspace.state.topP, action: "chat-setting", payload: "top-p"},
+		{label: "Top K: " + m.chatWorkspace.state.topK, action: "chat-setting", payload: "top-k"},
+		{label: "Seed: " + m.chatWorkspace.state.seed, action: "chat-setting", payload: "seed"},
+		{label: "Max Tokens: " + m.chatWorkspace.state.maxTokens, action: "chat-setting", payload: "max-tokens"},
+		{label: "Stream: " + boolOnOff(m.chatWorkspace.state.stream), action: "chat-setting", payload: "stream"},
+		{label: m.chatThinkingActionLabel(), action: "chat-show-thinking"},
+		{label: "Close", action: "chat-settings-close"},
 	}
+	if m.chatUsesLiteRT() {
+		return append([]actionButtonHitSpec{{label: "Reasoning Effort: " + fallback(m.chatWorkspace.state.reasoningEffort, "default"), action: "chat-setting", payload: "reasoning-effort"}}, settings...)
+	}
+	return append([]actionButtonHitSpec{{label: "Thinking: " + boolOnOff(m.chatWorkspace.state.thinking), action: "chat-setting", payload: "thinking"}}, settings...)
+}
+
+func (m Model) chatUsesLiteRT() bool {
+	runner, ok := m.selectedChatRunner()
+	return ok && strings.EqualFold(runner.Runtime, "litert")
 }
 
 func (m Model) chatThinkingActionLabel() string {
@@ -612,8 +680,8 @@ func (m Model) chatPopupLines() []string {
 	options := m.chatDropdownOptions()
 	if len(child) == 0 && len(options) > 0 {
 		child = make([]string, 0, len(options))
-		for _, option := range options {
-			child = append(child, option.label)
+		for index, option := range options {
+			child = append(child, selectedToken(option.label, index == m.chatWorkspace.state.dropdownIndex))
 		}
 	}
 	if m.chatWorkspace.state.settingsOpen {
@@ -640,6 +708,8 @@ func (m Model) chatDropdownOptions() []chatDropdownOption {
 	switch m.chatWorkspace.state.settingsDropdown {
 	case "thinking":
 		return []chatDropdownOption{{"on", "thinking:on"}, {"off", "thinking:off"}}
+	case "reasoning":
+		return []chatDropdownOption{{"default", "reasoning:"}, {"none", "reasoning:none"}, {"minimal", "reasoning:minimal"}, {"low", "reasoning:low"}, {"medium", "reasoning:medium"}, {"high", "reasoning:high"}, {"xhigh", "reasoning:xhigh"}}
 	case "target":
 		return []chatDropdownOption{{"main", "target:main"}, {"embedding", "target:embedding"}, {"reranking", "target:reranking"}}
 	case "runner":
@@ -653,6 +723,10 @@ func (m Model) chatDropdownOptions() []chatDropdownOption {
 		return []chatDropdownOption{{"default", "temp:default"}, {"0.2", "temp:0.2"}, {"0.7", "temp:0.7"}, {"1.0", "temp:1.0"}, {"custom...", "temp:custom"}}
 	case "top-p":
 		return []chatDropdownOption{{"default", "top-p:default"}, {"0.8", "top-p:0.8"}, {"0.9", "top-p:0.9"}, {"1.0", "top-p:1.0"}, {"custom...", "top-p:custom"}}
+	case "top-k":
+		return []chatDropdownOption{{"default", "top-k:default"}, {"10", "top-k:10"}, {"20", "top-k:20"}, {"40", "top-k:40"}, {"64", "top-k:64"}, {"custom...", "top-k:custom"}}
+	case "seed":
+		return []chatDropdownOption{{"default", "seed:default"}, {"0", "seed:0"}, {"1", "seed:1"}, {"42", "seed:42"}, {"custom...", "seed:custom"}}
 	case "max":
 		return []chatDropdownOption{{"default", "max:default"}, {"256", "max:256"}, {"1024", "max:1024"}, {"4096", "max:4096"}, {"custom...", "max:custom"}}
 	case "stream":
@@ -668,6 +742,8 @@ func (m *Model) openChatSetting(field string, row int, column int) {
 		field = "temp"
 	case "max-tokens":
 		field = "max"
+	case "reasoning-effort":
+		field = "reasoning"
 	}
 	m.chatWorkspace.state.commandPopup = false
 	m.chatWorkspace.state.targetDropdown = false
@@ -691,6 +767,7 @@ func (m *Model) openChatSetting(field string, row int, column int) {
 	}
 	m.chatWorkspace.state.systemEditing = false
 	m.chatWorkspace.state.settingsDropdown = field
+	m.chatWorkspace.state.dropdownIndex = 0
 }
 
 func (m *Model) applyChatDropdownOption(payload string) {
@@ -698,18 +775,8 @@ func (m *Model) applyChatDropdownOption(payload string) {
 	if !ok {
 		return
 	}
-	if field == "temp" && value == "custom" {
-		m.chatWorkspace.state.customField = "temp"
-		m.chatWorkspace.state.customValue = ""
-		return
-	}
-	if field == "top-p" && value == "custom" {
-		m.chatWorkspace.state.customField = "top-p"
-		m.chatWorkspace.state.customValue = ""
-		return
-	}
-	if field == "max" && value == "custom" {
-		m.chatWorkspace.state.customField = "max"
+	if value == "custom" && (field == "temp" || field == "top-p" || field == "top-k" || field == "seed" || field == "max") {
+		m.chatWorkspace.state.customField = field
 		m.chatWorkspace.state.customValue = ""
 		return
 	}
@@ -717,6 +784,11 @@ func (m *Model) applyChatDropdownOption(payload string) {
 		switch field {
 		case "thinking":
 			next.chatWorkspace.state.thinking = value == "on"
+		case "reasoning":
+			next.chatWorkspace.state.reasoningEffort = chatReasoningEffortValue(value)
+			if value != "" {
+				next.chatWorkspace.state.thinking = value != "none"
+			}
 		case "target":
 			if isWizardRole(value) {
 				next.chatWorkspace.state.targetRole = value
@@ -725,11 +797,18 @@ func (m *Model) applyChatDropdownOption(payload string) {
 		case "runner":
 			if runner, ok := next.runnerByID(value); ok && runner.Role == next.chatTarget() {
 				next.chatWorkspace.state.runnerID = value
+				if strings.EqualFold(runner.Runtime, "llamacpp") {
+					next.chatWorkspace.state.reasoningEffort = ""
+				}
 			}
 		case "temp":
 			next.chatWorkspace.state.temperature = value
 		case "top-p":
 			next.chatWorkspace.state.topP = value
+		case "top-k":
+			next.chatWorkspace.state.topK = value
+		case "seed":
+			next.chatWorkspace.state.seed = value
 		case "max":
 			next.chatWorkspace.state.maxTokens = value
 		case "stream":
@@ -747,8 +826,22 @@ func (m *Model) applyChatCustomValue() bool {
 		return false
 	}
 	field := m.chatWorkspace.state.customField
-	if field != "temp" && field != "top-p" && field != "max" {
+	if field != "temp" && field != "top-p" && field != "top-k" && field != "seed" && field != "max" {
 		return false
+	}
+	if field == "top-k" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed <= 0 {
+			m.notice = "Top K must be a positive integer."
+			return false
+		}
+	}
+	if field == "seed" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 0 {
+			m.notice = "Seed must be a non-negative integer."
+			return false
+		}
 	}
 	return m.commitActiveChatMutation(func(next *Model) {
 		switch field {
@@ -756,6 +849,10 @@ func (m *Model) applyChatCustomValue() bool {
 			next.chatWorkspace.state.temperature = value
 		case "top-p":
 			next.chatWorkspace.state.topP = value
+		case "top-k":
+			next.chatWorkspace.state.topK = value
+		case "seed":
+			next.chatWorkspace.state.seed = value
 		case "max":
 			next.chatWorkspace.state.maxTokens = value
 		}
@@ -847,7 +944,11 @@ func (m Model) runChatCommand(command string) (Model, tea.Cmd) {
 		}
 	case command == "/settings":
 		m.chatWorkspace.state.settingsOpen = true
-		m.chatWorkspace.state.settingsDropdown = "thinking"
+		if m.chatUsesLiteRT() {
+			m.chatWorkspace.state.settingsDropdown = "reasoning"
+		} else {
+			m.chatWorkspace.state.settingsDropdown = "thinking"
+		}
 	}
 	m.chatWorkspace.state.commandPopup = false
 	return m, nil

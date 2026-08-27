@@ -175,6 +175,60 @@ func TestOperationsCancelOwnsProbeTaskLifecycle(t *testing.T) {
 	}
 }
 
+func TestOperationDoneReleasesRegistrationBeforePublication(t *testing.T) {
+	eventLog := &blockingTaskCancelEventLog{entered: make(chan struct{}), release: make(chan struct{})}
+	bus := store.NewCommandBus(store.AppState{}, store.WithEventLog(eventLog))
+	operations := NewOperations(OperationsOptions{CommandBus: bus})
+	var releaseOnce sync.Once
+	defer func() {
+		releaseOnce.Do(func() { close(eventLog.release) })
+		operations.Close()
+	}()
+	service := operations.(*operationsService)
+	requestContext, cancelRequest := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	op, err := service.startWithRequestCancellation(
+		requestContext,
+		"done-release",
+		"done-release",
+		taskCreateEnvelope(OperationRequest{ID: "done-release", Source: store.SourceAPI}, store.TaskKindRunnerStart, "runners.valid-runner.start", "test", "test"),
+		func(ctx context.Context) OperationResult {
+			close(started)
+			<-ctx.Done()
+			return OperationResult{Err: ctx.Err()}
+		},
+		taskTerminal{cancelMessage: "cancelled"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Start()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("operation did not start")
+	}
+	cancelRequest()
+	select {
+	case result := <-op.Done:
+		if !errors.Is(result.Err, context.Canceled) {
+			t.Fatalf("operation error = %v, want context canceled", result.Err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("operation did not finish")
+	}
+	select {
+	case <-eventLog.entered:
+	case <-time.After(time.Second):
+		t.Fatal("terminal dispatch did not start")
+	}
+	if operations.Active(op.TaskID) {
+		t.Fatalf("operation %q remained active after Done", op.TaskID)
+	}
+	releaseOnce.Do(func() { close(eventLog.release) })
+	op.Finish()
+}
+
 func TestRuntimeOperationsRejectSharedStatePathUntilCancellationFinishes(t *testing.T) {
 	bus := store.NewCommandBus(store.AppState{})
 	installer := &blockingStatePathRuntimeInstaller{started: make(chan struct{})}
@@ -351,6 +405,25 @@ func TestOperationsOwnRunnerMutations(t *testing.T) {
 type blockingOperationProber struct {
 	started   chan struct{}
 	cancelled chan struct{}
+}
+
+type blockingTaskCancelEventLog struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (l *blockingTaskCancelEventLog) AppendAction(action store.ActionEnvelope) error {
+	if action.Type == store.ActionTypeTaskCancel {
+		close(l.entered)
+		<-l.release
+	}
+	return nil
+}
+
+func (*blockingTaskCancelEventLog) AppendEvents([]store.StoredEvent) error { return nil }
+
+func (*blockingTaskCancelEventLog) Since(store.StateRevision) ([]store.StoredEvent, error) {
+	return nil, nil
 }
 
 type blockingStatePathRuntimeInstaller struct {

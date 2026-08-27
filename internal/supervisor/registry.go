@@ -15,21 +15,22 @@ const RunnerRegistryVersion = 1
 // RunnerDefinition is durable runner intent. Live process and observation
 // fields deliberately live only in RunnerSnapshot.
 type RunnerDefinition struct {
-	ID            string        `json:"id"`
-	Runtime       Runtime       `json:"runtime"`
-	Role          Role          `json:"role"`
-	Backend       Backend       `json:"backend"`
-	Device        string        `json:"device,omitempty"`
-	Executable    string        `json:"executable,omitempty"`
-	ModelPath     string        `json:"modelPath,omitempty"`
-	ModelID       string        `json:"modelId,omitempty"`
-	Host          string        `json:"host,omitempty"`
-	Port          int           `json:"port,omitempty"`
-	Launch        bool          `json:"launch"`
-	Upstream      string        `json:"upstream,omitempty"`
-	Command       []string      `json:"command,omitempty"`
-	Verbose       bool          `json:"verbose,omitempty"`
-	RestartPolicy RestartPolicy `json:"restartPolicy,omitempty"`
+	ID            string          `json:"id"`
+	Runtime       Runtime         `json:"runtime"`
+	Role          Role            `json:"role"`
+	Backend       Backend         `json:"backend"`
+	Device        string          `json:"device,omitempty"`
+	Executable    string          `json:"executable,omitempty"`
+	ModelPath     string          `json:"modelPath,omitempty"`
+	ModelID       string          `json:"modelId,omitempty"`
+	Host          string          `json:"host,omitempty"`
+	Port          int             `json:"port,omitempty"`
+	Launch        bool            `json:"launch"`
+	Upstream      string          `json:"upstream,omitempty"`
+	Command       []string        `json:"command,omitempty"`
+	Verbose       bool            `json:"verbose,omitempty"`
+	RestartPolicy RestartPolicy   `json:"restartPolicy,omitempty"`
+	LiteRT        *LiteRTSettings `json:"litert,omitempty"`
 }
 
 // RunnerRegistry is versioned durable runner intent and explicit role
@@ -203,12 +204,18 @@ func (s *Supervisor) restoreRunnerDefinitionLocked(definition RunnerDefinition, 
 		Command:       append([]string(nil), definition.Command...),
 		Verbose:       definition.Verbose,
 		RestartPolicy: definition.RestartPolicy,
+		LiteRT:        cloneLiteRTSettings(definition.LiteRT),
 	}
-	normalized, err := normalizeRunnerSpec(spec, spec.ID)
+	if spec.Launch && spec.Runtime == RuntimeLiteRT && spec.Role == RoleMain {
+		spec.Command = withoutLiteRTConfigArguments(spec.Command)
+		if spec.LiteRT != nil {
+			spec.LiteRT.ConfigPath = ""
+		}
+	}
+	normalized, err := s.normalizeRunnerSpec(spec, spec.ID)
 	if err != nil {
 		return unavailableRestoredRecord(definition, index, err), &RestoreIssue{RunnerID: definition.ID, Err: err}
 	}
-	normalized = s.withLiteRTDefaults(normalized)
 	record := newRunnerRecord(normalized)
 	if err := validateRestoredManagedArtifacts(normalized); err != nil {
 		record.snapshot.State = StateUnavailable
@@ -239,6 +246,7 @@ func newRunnerRecord(spec RunnerSpec) *runnerRecord {
 			Detail:        initialDetail(spec.Launch),
 			Health:        HealthUnknown,
 			RestartPolicy: spec.RestartPolicy,
+			LiteRT:        cloneLiteRTSettings(spec.LiteRT),
 		},
 		launch:          spec.Launch,
 		executable:      spec.Executable,
@@ -276,6 +284,7 @@ func unavailableRestoredRecord(definition RunnerDefinition, index int, err error
 			Detail:        err.Error(),
 			Health:        HealthFailed,
 			RestartPolicy: definition.RestartPolicy,
+			LiteRT:        cloneLiteRTSettings(definition.LiteRT),
 		},
 		launch:          definition.Launch,
 		executable:      definition.Executable,
@@ -311,6 +320,10 @@ func validateRestoredManagedArtifacts(spec RunnerSpec) error {
 }
 
 func runnerDefinition(record *runnerRecord) RunnerDefinition {
+	litertSettings := cloneLiteRTSettings(record.snapshot.LiteRT)
+	if litertSettings != nil {
+		litertSettings.ConfigPath = ""
+	}
 	return RunnerDefinition{
 		ID:            record.snapshot.ID,
 		Runtime:       record.snapshot.Runtime,
@@ -327,5 +340,6 @@ func runnerDefinition(record *runnerRecord) RunnerDefinition {
 		Command:       append([]string(nil), record.commandOverride...),
 		Verbose:       record.verbose,
 		RestartPolicy: record.snapshot.RestartPolicy,
+		LiteRT:        litertSettings,
 	}
 }

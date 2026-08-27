@@ -218,15 +218,13 @@ func buildSidecarArgs(flags sidecarFlags) []string {
 	args := []string{
 		"-headless",
 		"-addr", flags.addr,
+		"-launch-runtime=" + strconv.FormatBool(flags.launchRuntime),
 	}
 	if flags.appRoot != "" {
 		args = append(args, "-app-root", flags.appRoot)
 	}
 	if flags.upstream != "" {
 		args = append(args, "-upstream", flags.upstream)
-	}
-	if !flags.launchRuntime {
-		args = append(args, "-launch-runtime=false")
 	}
 	if flags.runtimeExe != "" {
 		args = append(args, "-runtime-exe", flags.runtimeExe)

@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"g0litellama/internal/litert"
 	"g0litellama/internal/server"
 )
 
@@ -82,6 +84,200 @@ func TestSupervisorCanStartWithoutDefaultLiteRTRunner(t *testing.T) {
 	}
 }
 
+func TestSupervisorEnforcesManagedLiteRTBoundary(t *testing.T) {
+	t.Parallel()
+	base := RunnerSpec{
+		ID: "litert", Runtime: RuntimeLiteRT, Role: RoleMain, Backend: BackendCPU,
+		Executable: "litert-lm", ModelPath: "/models/main.litertlm", ModelID: "main",
+		Host: "127.0.0.1", Port: 9490, Launch: true,
+		LiteRT: &LiteRTSettings{Backend: "cpu", UpstreamDefaults: []string{
+			"maxNumTokens", "cache", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType",
+			"visionBackend", "audioBackend", "thinking", "thinkingBudget",
+		}},
+	}
+	for _, test := range []struct {
+		name   string
+		goos   string
+		goarch string
+		mutate func(*RunnerSpec)
+		want   string
+	}{
+		{"dedicated reranker", "darwin", "arm64", func(spec *RunnerSpec) { spec.Role = RoleReranking }, "selected main runner"},
+		{"embedding without bridge", "darwin", "arm64", func(spec *RunnerSpec) { spec.Role = RoleEmbedding }, "bridge command"},
+		{"unsupported managed platform", "darwin", "amd64", func(*RunnerSpec) {}, "not available on darwin/amd64"},
+		{"NPU outside Windows", "darwin", "arm64", func(spec *RunnerSpec) {
+			spec.Backend = BackendNPU
+			spec.LiteRT.Backend = "npu"
+		}, "NPU is unavailable on darwin/arm64"},
+		{"foreign backend", "darwin", "arm64", func(spec *RunnerSpec) { spec.Backend = BackendCUDA; spec.LiteRT.Backend = "cuda" }, "backend"},
+		{"GPU decode on CPU", "darwin", "arm64", func(spec *RunnerSpec) {
+			spec.LiteRT.GPUDecodeStepsPerSync = 7
+			spec.LiteRT.UpstreamDefaults = []string{"maxNumTokens", "cache", "cpuThreadCount", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"}
+		}, "only for the GPU backend"},
+		{"cache path without disk", "darwin", "arm64", func(spec *RunnerSpec) { spec.LiteRT.CachePath = "/tmp/cache" }, "cachePath"},
+		{"disk cache relative path", "darwin", "arm64", func(spec *RunnerSpec) {
+			spec.LiteRT.Cache = "disk"
+			spec.LiteRT.CachePath = "relative/cache"
+			spec.LiteRT.UpstreamDefaults = []string{"maxNumTokens", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"}
+		}, "absolute cachePath"},
+		{"disk cache traversal", "darwin", "arm64", func(spec *RunnerSpec) {
+			spec.LiteRT.Cache = "disk"
+			spec.LiteRT.CachePath = "/tmp/cache/../escape"
+			spec.LiteRT.UpstreamDefaults = []string{"maxNumTokens", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"}
+		}, "clean cachePath"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			spec := base
+			spec.LiteRT = cloneLiteRTSettings(base.LiteRT)
+			test.mutate(&spec)
+			runtimeSupervisor := New(Config{DisableDefaultLiteRT: true, PlatformOS: test.goos, PlatformArch: test.goarch})
+			t.Cleanup(runtimeSupervisor.Close)
+			if _, err := runtimeSupervisor.CreateRunner(spec); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("create error = %v, want %q", err, test.want)
+			}
+		})
+	}
+
+	bridge := base
+	bridge.ID = "embedding-bridge"
+	bridge.Role = RoleEmbedding
+	bridge.Executable = "/opt/embedding/bin/g0litellama-litert-embedding"
+	bridge.Command = []string{
+		bridge.Executable,
+		"-host", bridge.Host,
+		"-port", "9490",
+		"-engine", "/opt/embedding/bin/litert-embedding-engine",
+		"-model", bridge.ModelPath,
+		"-model-id", bridge.ModelID,
+		"-backend", "cpu",
+	}
+	runtimeSupervisor := New(Config{DisableDefaultLiteRT: true, PlatformOS: "darwin", PlatformArch: "arm64"})
+	t.Cleanup(runtimeSupervisor.Close)
+	if _, err := runtimeSupervisor.CreateRunner(bridge); err != nil {
+		t.Fatalf("explicit embedding bridge rejected: %v", err)
+	}
+	bridge.ID = "arbitrary-embedding-command"
+	bridge.Port = 9491
+	bridge.Command = []string{"/opt/other", "--serve"}
+	if _, err := runtimeSupervisor.CreateRunner(bridge); err == nil || !strings.Contains(err.Error(), "fixed bridge command") {
+		t.Fatalf("arbitrary bridge command error = %v", err)
+	}
+	external := RunnerSpec{
+		ID: "external-reranker", Runtime: RuntimeLiteRT, Role: RoleReranking, Backend: BackendCPU,
+		Launch: false, Upstream: "http://127.0.0.1:9491",
+	}
+	if _, err := runtimeSupervisor.CreateRunner(external); err != nil {
+		t.Fatalf("explicit external runner rejected: %v", err)
+	}
+}
+
+func TestSupervisorValidatesLiteRTMemoryCacheBackend(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name          string
+		backend       Backend
+		explicitCache bool
+		wantErr       string
+	}{
+		{"CPU memory cache", BackendCPU, true, ""},
+		{"GPU memory cache", BackendGPU, true, "LiteRT cache=memory requires the CPU backend; use cache=disk, cache=no, or upstream-default with the gpu backend"},
+		{"NPU memory cache", BackendNPU, true, "LiteRT cache=memory requires the CPU backend; use cache=disk, cache=no, or upstream-default with the npu backend"},
+		{"CPU upstream default", BackendCPU, false, ""},
+		{"GPU upstream default", BackendGPU, false, ""},
+		{"NPU upstream default", BackendNPU, false, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			spec := RunnerSpec{
+				ID: "litert", Runtime: RuntimeLiteRT, Role: RoleMain, Backend: test.backend,
+				Executable: "litert-lm", ModelPath: "/models/main.litertlm", ModelID: "main",
+				Host: "127.0.0.1", Port: 9490, Launch: true,
+			}
+			if test.explicitCache {
+				spec.LiteRT = &LiteRTSettings{Backend: string(test.backend), Cache: "memory", UpstreamDefaults: []string{
+					"maxNumTokens", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType",
+					"visionBackend", "audioBackend", "thinking", "thinkingBudget",
+				}}
+			}
+
+			runtimeSupervisor := New(Config{DisableDefaultLiteRT: true, PlatformOS: "windows", PlatformArch: "amd64"})
+			t.Cleanup(runtimeSupervisor.Close)
+			_, err := runtimeSupervisor.CreateRunner(spec)
+			if test.wantErr == "" && err != nil {
+				t.Fatalf("CreateRunner() error = %v", err)
+			}
+			if test.wantErr != "" && (err == nil || err.Error() != test.wantErr) {
+				t.Fatalf("CreateRunner() error = %v, want %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestSupervisorNormalizesManagedNPUAndDefaultDiskCache(t *testing.T) {
+	t.Parallel()
+
+	modelPath := filepath.Join(string(filepath.Separator), "models", "main.litertlm")
+	runtimeSupervisor := New(Config{
+		DisableDefaultLiteRT: true,
+		PlatformOS:           "windows",
+		PlatformArch:         "amd64",
+	})
+	t.Cleanup(runtimeSupervisor.Close)
+
+	id, err := runtimeSupervisor.CreateRunner(RunnerSpec{
+		ID: "litert-npu", Runtime: RuntimeLiteRT, Role: RoleMain, Backend: BackendNPU,
+		Executable: "litert-lm", ModelPath: modelPath, ModelID: "main",
+		Host: "127.0.0.1", Port: 9490, Launch: true,
+		LiteRT: &LiteRTSettings{Backend: "npu", Cache: "disk", UpstreamDefaults: []string{
+			"maxNumTokens", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType",
+			"visionBackend", "audioBackend", "thinking", "thinkingBudget",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, _ := runtimeSupervisor.Runner(id)
+	settings := runner.LiteRT
+	if settings == nil || settings.Backend != "npu" || settings.VisionBackend != "npu" || settings.AudioBackend != "npu" {
+		t.Fatalf("NPU settings = %#v", settings)
+	}
+	if settings.CachePath != litert.DefaultDiskCachePath(modelPath) {
+		t.Fatalf("default cache path = %q", settings.CachePath)
+	}
+	if slices.Contains(settings.UpstreamDefaults, "visionBackend") || slices.Contains(settings.UpstreamDefaults, "audioBackend") {
+		t.Fatalf("NPU attachment settings left at upstream defaults: %#v", settings.UpstreamDefaults)
+	}
+	registry := runtimeSupervisor.RunnerRegistry()
+	if len(registry.Runners) != 1 || registry.Runners[0].LiteRT == nil || registry.Runners[0].LiteRT.CachePath != settings.CachePath {
+		t.Fatalf("registry NPU settings = %#v", registry.Runners)
+	}
+}
+
+func TestExternalRunnerCannotChooseLiteRTRuntimeCleanupPath(t *testing.T) {
+	t.Parallel()
+	victimDir := t.TempDir()
+	victim := filepath.Join(victimDir, "keep")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtimeSupervisor := New(Config{DisableDefaultLiteRT: true})
+	t.Cleanup(runtimeSupervisor.Close)
+	id, err := runtimeSupervisor.CreateRunner(RunnerSpec{
+		ID: "external", Runtime: RuntimeLiteRT, Role: RoleMain, Backend: BackendCPU,
+		Launch: false, Upstream: "http://127.0.0.1:9490",
+		LiteRT: &LiteRTSettings{Backend: "cpu", ConfigPath: filepath.Join(victimDir, "config.json")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimeSupervisor.CloseRunner(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("runner-controlled config path removed unrelated data: %v", err)
+	}
+}
+
 func TestManagedLiteRTRunnerInheritsDefaultsWhenDefaultRunnerIsDisabled(t *testing.T) {
 	t.Parallel()
 
@@ -97,7 +293,7 @@ func TestManagedLiteRTRunnerInheritsDefaultsWhenDefaultRunnerIsDisabled(t *testi
 	id, err := supervisor.CreateRunner(RunnerSpec{
 		ID:      "api-created-litert",
 		Runtime: RuntimeLiteRT,
-		Role:    RoleEmbedding,
+		Role:    RoleMain,
 		Port:    9494,
 		Launch:  true,
 	})
@@ -131,7 +327,7 @@ func TestManagedLiteRTRunnerInheritsDefaultsWhenUpdatedFromExternal(t *testing.T
 	id, err := supervisor.CreateRunner(RunnerSpec{
 		ID:       "external-litert",
 		Runtime:  RuntimeLiteRT,
-		Role:     RoleEmbedding,
+		Role:     RoleMain,
 		Port:     9494,
 		Upstream: "http://127.0.0.1:9494",
 	})
@@ -453,6 +649,10 @@ func TestSupervisorManagedRunnerRoutesOnlyAfterStart(t *testing.T) {
 	if got, ok := supervisor.UpstreamForPath("/v1/chat/completions"); !ok || got != "http://127.0.0.1:9497" {
 		t.Fatalf("main route after start = %q/%v, want managed runner", got, ok)
 	}
+	runner, ok := supervisor.Runner(runnerID)
+	if !ok || runner.State != StateRunning || runner.Health != HealthHealthy {
+		t.Fatalf("runner after successful start = %#v/%v, want running and healthy", runner, ok)
+	}
 	stopCtx, cancelStop := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelStop()
 	if err := supervisor.StopRunner(stopCtx, runnerID); err != nil {
@@ -541,7 +741,7 @@ func TestSupervisorRejectsDuplicateManagedEndpoint(t *testing.T) {
 	_, err = supervisor.CreateRunner(RunnerSpec{
 		ID:      "managed-two",
 		Runtime: RuntimeLiteRT,
-		Role:    RoleEmbedding,
+		Role:    RoleMain,
 		Host:    "127.0.0.1",
 		Port:    port,
 		Launch:  true,
@@ -556,7 +756,7 @@ func TestSupervisorRejectsDuplicateManagedEndpoint(t *testing.T) {
 	externalID, err := supervisor.CreateRunner(RunnerSpec{
 		ID:       "external-same-endpoint",
 		Runtime:  RuntimeLiteRT,
-		Role:     RoleEmbedding,
+		Role:     RoleMain,
 		Host:     "127.0.0.1",
 		Port:     port,
 		Launch:   false,
@@ -673,11 +873,8 @@ func TestSupervisorRejectsInvalidRunnerBackendAndPort(t *testing.T) {
 		t.Fatalf("update port error = %q", err.Error())
 	}
 	err = supervisor.UpdateRunner(validID, RunnerPatch{Port: intPtr(0)})
-	if err == nil {
-		t.Fatal("update zero port error = nil, want validation error")
-	}
-	if !strings.Contains(err.Error(), "runner port must be between 1 and 65535") {
-		t.Fatalf("update zero port error = %q", err.Error())
+	if err != nil {
+		t.Fatalf("explicit external upstream should allow zero metadata port: %v", err)
 	}
 }
 

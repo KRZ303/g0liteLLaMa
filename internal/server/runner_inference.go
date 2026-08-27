@@ -6,11 +6,17 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"net"
 	"net/http"
+	"net/url"
+	"path"
+	"strings"
 
 	"g0litellama/internal/control"
 	"g0litellama/internal/proxy"
 )
+
+var errRunnerSelfRoute = errors.New("runner upstream resolves to this server")
 
 func (s *Server) handleRunnerChat(w http.ResponseWriter, r *http.Request) {
 	s.handleRunnerInference(w, r, control.RunnerInferenceChat, proxy.RunnerRouteChat)
@@ -32,7 +38,7 @@ func (s *Server) handleRunnerInference(w http.ResponseWriter, r *http.Request, k
 		WriteActionAPIError(w, &ActionAPIError{Status: http.StatusServiceUnavailable, Message: "runner controller is not configured", Code: "runner_unavailable"})
 		return
 	}
-	runner, err := control.ResolveRunnerInference(s.runnerController.Snapshot(), r.PathValue("id"), kind)
+	runner, err := s.resolveRunnerInference(r, s.runnerController.Snapshot(), r.PathValue("id"), kind)
 	if err != nil {
 		writeRunnerResolutionError(w, err)
 		return
@@ -50,6 +56,13 @@ func (s *Server) handleRunnerInference(w http.ResponseWriter, r *http.Request, k
 		}
 		WriteActionAPIError(w, actionAPIError(status, err.Error()))
 		return
+	}
+	if kind == control.RunnerInferenceChat && strings.EqualFold(runner.Runtime, "litert") {
+		body, err = mapLiteRTChatRequest(body)
+		if err != nil {
+			writeRawAPIResponse(w, openAIErrorAPIResponse(http.StatusBadRequest, err.Error()))
+			return
+		}
 	}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
@@ -99,6 +112,95 @@ func (s *Server) handleRunnerInference(w http.ResponseWriter, r *http.Request, k
 	}
 }
 
+func (s *Server) resolveRunnerInference(r *http.Request, snapshot control.RunnerSnapshotResponse, id string, kind control.RunnerInferenceKind) (control.RunnerSnapshot, error) {
+	runner, err := control.ResolveRunnerInference(snapshot, id, kind)
+	if err != nil {
+		return control.RunnerSnapshot{}, err
+	}
+	if runnerInferenceTargetIsSelf(r, s.listenerAddr, runner.Upstream) {
+		return control.RunnerSnapshot{}, errRunnerSelfRoute
+	}
+	return runner, nil
+}
+
+func runnerInferenceTargetIsSelf(r *http.Request, configuredListener, rawTarget string) bool {
+	target, err := proxy.ValidateTarget(rawTarget)
+	if err != nil {
+		return false
+	}
+	cleanPath := path.Clean("/" + strings.TrimPrefix(target.Path, "/"))
+	if cleanPath == "/g0litellama/v1" || strings.HasPrefix(cleanPath, "/g0litellama/v1/") {
+		return true
+	}
+	if !strings.EqualFold(target.Scheme, "http") {
+		return false
+	}
+	listener := strings.TrimSpace(configuredListener)
+	if local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok && local != nil {
+		listener = local.String()
+	}
+	listenerHost, listenerPort := originHostPort(listener, "http")
+	targetHost, targetPort := originHostPort(target.Host, "http")
+	if listenerHost == "" || targetHost == "" || listenerPort != targetPort {
+		return false
+	}
+	listenerIP := net.ParseIP(listenerHost)
+	return strings.EqualFold(listenerHost, targetHost) ||
+		isLoopbackHost(listenerHost) && isLoopbackHost(targetHost) ||
+		listenerIP != nil && listenerIP.IsUnspecified()
+}
+
+func originHostPort(hostPort, scheme string) (string, string) {
+	parsed := &url.URL{Scheme: scheme, Host: strings.TrimSpace(hostPort)}
+	host := strings.TrimSuffix(parsed.Hostname(), ".")
+	port := parsed.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return host, port
+}
+
+func isLoopbackHost(host string) bool {
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+}
+
+func mapLiteRTChatRequest(body []byte) ([]byte, error) {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(body, &request); err != nil {
+		return nil, err
+	}
+	if raw, ok := request["thinking"]; ok {
+		var enabled bool
+		switch string(bytes.TrimSpace(raw)) {
+		case "true":
+			enabled = true
+		case "false":
+		default:
+			return nil, errors.New("thinking must be a Boolean")
+		}
+		if _, ok := request["reasoning_effort"]; !ok {
+			request["reasoning_effort"] = json.RawMessage(`"none"`)
+			if enabled {
+				request["reasoning_effort"] = json.RawMessage(`"high"`)
+			}
+		}
+	}
+	if _, ok := request["max_completion_tokens"]; !ok {
+		if raw, present := request["max_tokens"]; present {
+			request["max_completion_tokens"] = raw
+		}
+	}
+	delete(request, "thinking")
+	delete(request, "max_tokens")
+	delete(request, "chat_template_kwargs")
+	return json.Marshal(request)
+}
+
 func writeRunnerResolutionError(w http.ResponseWriter, err error) {
 	response := &ActionAPIError{Status: http.StatusServiceUnavailable, Message: err.Error(), Code: "runner_unavailable"}
 	switch {
@@ -108,6 +210,8 @@ func writeRunnerResolutionError(w http.ResponseWriter, err error) {
 		response.Status, response.Code = http.StatusConflict, "runner_external"
 	case errors.Is(err, control.ErrRunnerIncompatible):
 		response.Status, response.Code = http.StatusConflict, "runner_incompatible"
+	case errors.Is(err, errRunnerSelfRoute):
+		response.Status, response.Code = http.StatusConflict, "runner_self_route"
 	case errors.Is(err, control.ErrRunnerStopped):
 		response.Code = "runner_stopped"
 	case errors.Is(err, control.ErrRunnerUnready):

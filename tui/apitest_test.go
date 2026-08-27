@@ -251,8 +251,12 @@ func (f *fakeCore) handle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"plan": f.plan})
 	case path == "/launches":
 		writeJSON(w, map[string]any{"runnerId": "LR-M-1"})
-	case path == "/launch/profiles" || path == "/launch/profiles/reset":
-		writeJSON(w, map[string]any{"ok": true})
+	case path == "/launch/profiles" && r.Method == http.MethodPost:
+		var profile map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&profile)
+		writeJSON(w, map[string]any{"profile": profile})
+	case path == "/launch/profiles/reset":
+		w.WriteHeader(http.StatusNoContent)
 	case path == "/launch/recovery" && r.Method == http.MethodGet:
 		writeJSON(w, map[string]any{"candidates": f.recovery})
 	case strings.HasPrefix(path, "/launch/recovery/"):

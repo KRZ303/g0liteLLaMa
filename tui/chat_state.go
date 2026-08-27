@@ -13,29 +13,32 @@ import (
 // It mirrors clientstate.ChatSession but carries all fields needed by the Chat
 // workspace so no store types are imported.
 type chatSessionSnapshot struct {
-	ID             string
-	Revision       uint64
-	Label          string
-	Source         string
-	RunnerID       string
-	Messages       []chatMessage
-	Draft          string
-	SystemPrompt   string
-	TargetRole     string
-	Temperature    *float64
-	TopP           *float64
-	MaxTokens      *int
-	Stream         bool
-	Thinking       bool
-	ThinkingText   string
-	ShowThinking   bool
-	ScrollOffset   int
-	ScrollPinned   bool
-	Busy           bool
-	Status         string
-	AssistantIndex int
-	CreatedAt      string
-	UpdatedAt      string
+	ID              string
+	Revision        uint64
+	Label           string
+	Source          string
+	RunnerID        string
+	Messages        []chatMessage
+	Draft           string
+	SystemPrompt    string
+	TargetRole      string
+	Temperature     *float64
+	TopP            *float64
+	TopK            *int
+	Seed            *int
+	MaxTokens       *int
+	Stream          bool
+	Thinking        bool
+	ReasoningEffort string
+	ThinkingText    string
+	ShowThinking    bool
+	ScrollOffset    int
+	ScrollPinned    bool
+	Busy            bool
+	Status          string
+	AssistantIndex  int
+	CreatedAt       string
+	UpdatedAt       string
 }
 
 // chatSnapshot holds the TUI-side cache of all chat sessions and the active
@@ -78,29 +81,32 @@ func mirrorSessionToSnapshot(id string, cs clientstate.ChatSession) chatSessionS
 		msgs[i] = chatMessage{role: m.Role, content: m.Content, status: m.Status}
 	}
 	return chatSessionSnapshot{
-		ID:             id,
-		Revision:       cs.Revision,
-		Label:          cs.Label,
-		Source:         cs.Source,
-		RunnerID:       cs.RunnerID,
-		Messages:       msgs,
-		Draft:          cs.Draft,
-		SystemPrompt:   cs.SystemPrompt,
-		TargetRole:     cs.TargetRole,
-		Temperature:    cs.Temperature,
-		TopP:           cs.TopP,
-		MaxTokens:      cs.MaxTokens,
-		Stream:         cs.Stream,
-		Thinking:       cs.Thinking,
-		ThinkingText:   cs.ThinkingText,
-		ShowThinking:   cs.ShowThinking,
-		ScrollOffset:   cs.ScrollOffset,
-		ScrollPinned:   cs.ScrollPinned,
-		Busy:           cs.Busy,
-		Status:         cs.Status,
-		AssistantIndex: cs.AssistantIndex,
-		CreatedAt:      cs.CreatedAt,
-		UpdatedAt:      cs.UpdatedAt,
+		ID:              id,
+		Revision:        cs.Revision,
+		Label:           cs.Label,
+		Source:          cs.Source,
+		RunnerID:        cs.RunnerID,
+		Messages:        msgs,
+		Draft:           cs.Draft,
+		SystemPrompt:    cs.SystemPrompt,
+		TargetRole:      cs.TargetRole,
+		Temperature:     cs.Temperature,
+		TopP:            cs.TopP,
+		TopK:            cs.TopK,
+		Seed:            cs.Seed,
+		MaxTokens:       cs.MaxTokens,
+		Stream:          cs.Stream,
+		Thinking:        cs.Thinking,
+		ReasoningEffort: cs.ReasoningEffort,
+		ThinkingText:    cs.ThinkingText,
+		ShowThinking:    cs.ShowThinking,
+		ScrollOffset:    cs.ScrollOffset,
+		ScrollPinned:    cs.ScrollPinned,
+		Busy:            cs.Busy,
+		Status:          cs.Status,
+		AssistantIndex:  cs.AssistantIndex,
+		CreatedAt:       cs.CreatedAt,
+		UpdatedAt:       cs.UpdatedAt,
 	}
 }
 
@@ -322,6 +328,16 @@ func (m Model) buildPatchBody() map[string]any {
 			body["topP"] = nil
 		}
 	}
+	if value := optionalIntSetting(ws.topK); value != nil {
+		body["topK"] = *value
+	} else {
+		body["topK"] = nil
+	}
+	if value := optionalNonNegativeIntSetting(ws.seed); value != nil {
+		body["seed"] = *value
+	} else {
+		body["seed"] = nil
+	}
 	if ws.maxTokens != "default" {
 		if t := optionalIntSetting(ws.maxTokens); t != nil {
 			body["maxTokens"] = *t
@@ -331,6 +347,7 @@ func (m Model) buildPatchBody() map[string]any {
 	}
 	body["stream"] = ws.stream
 	body["thinking"] = ws.thinking
+	body["reasoningEffort"] = ws.reasoningEffort
 	body["thinkingText"] = ws.thinkingText
 	body["showThinking"] = ws.showThinking
 	body["scrollOffset"] = ws.scrollBox.Offset

@@ -188,6 +188,8 @@ type chatModel struct {
 	canceledRequest  map[uint64]bool
 	requestControls  map[string]chatRequestControl
 	settingsDropdown string
+	settingsIndex    int
+	dropdownIndex    int
 	popupRow         int
 	popupColumn      int
 	customField      string
@@ -200,11 +202,14 @@ type chatModel struct {
 	systemField      TextAreaField
 	systemEditing    bool
 	thinking         bool
+	reasoningEffort  string
 	showThinking     bool
 	thinkingText     string
 	settingsOpen     bool
 	temperature      string
 	topP             string
+	topK             string
+	seed             string
 	maxTokens        string
 	stream           bool
 	scrollBox        ScrollBox
@@ -312,6 +317,8 @@ func NewModel(options ModelOptions) Model {
 			scrollBox:       ScrollBox{Pinned: true},
 			temperature:     "default",
 			topP:            "default",
+			topK:            "default",
+			seed:            "default",
 			maxTokens:       "default",
 			streamBuffers:   map[string]*chatStreamBuffer{},
 			requestControls: map[string]chatRequestControl{},

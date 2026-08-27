@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"g0litellama/internal/control"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/store"
 )
@@ -76,6 +80,246 @@ func TestRunnerTargetedInferenceUsesExactRunnerWithoutRouteMutation(t *testing.T
 		if value := targetHeaders.Get(name); value != "" {
 			t.Fatalf("%s leaked upstream: %q", name, value)
 		}
+	}
+}
+
+func TestRunnerTargetedRerankRejectsSelfTargetsBeforeDial(t *testing.T) {
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"[0]"}}]}`)
+	}))
+	defer target.Close()
+	targetHost := strings.TrimPrefix(target.URL, "http://")
+	_, targetPort, ok := strings.Cut(targetHost, ":")
+	if !ok {
+		t.Fatalf("target host = %q", targetHost)
+	}
+
+	for _, test := range []struct {
+		name         string
+		listenerAddr string
+		upstream     string
+	}{
+		{name: "exact listener origin", listenerAddr: targetHost, upstream: target.URL},
+		{name: "localhost alias", listenerAddr: "localhost:" + targetPort, upstream: target.URL},
+		{name: "IPv6 loopback alias", listenerAddr: "[::1]:" + targetPort, upstream: target.URL},
+		{name: "recursive native route", listenerAddr: "127.0.0.1:9379", upstream: target.URL + "/g0litellama/v1/runners/other/rerank"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			upstreamProxy, err := proxy.New("http://127.0.0.1:1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := RunnerSnapshot{ID: "runner", Role: "main", ModelID: "model", Launch: true, State: "running", Health: "healthy", Upstream: test.upstream}
+			handler := New(Options{Proxy: upstreamProxy, ListenerAddr: test.listenerAddr, RunnerController: staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{runner}}}}).Handler()
+			request := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/runners/runner/rerank", strings.NewReader(`{"query":"q","documents":["d"]}`))
+			request.Host = "attacker.invalid"
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), `"code":"runner_self_route"`) {
+				t.Fatalf("response = %d %s", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("self-target dial count = %d, want 0", hits.Load())
+	}
+}
+
+func TestRunnerTargetedRerankAllowsDifferentUpstreamPort(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"[0]"}}]}`)
+	}))
+	defer target.Close()
+	upstreamProxy, err := proxy.New("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := RunnerSnapshot{ID: "runner", Role: "main", ModelID: "model", Launch: true, State: "running", Health: "healthy", Upstream: target.URL}
+	handler := New(Options{Proxy: upstreamProxy, ListenerAddr: "127.0.0.1:9379", RunnerController: staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{runner}}}}).Handler()
+	request := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/runners/runner/rerank", strings.NewReader(`{"query":"q","documents":["d"]}`))
+	request.Host = strings.TrimPrefix(target.URL, "http://")
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("response = %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestResolveRunnerInferenceGuardIsAvailableToMultimodalCallers(t *testing.T) {
+	runner := RunnerSnapshot{ID: "runner", Role: "main", Launch: true, State: "running", Health: "healthy", Upstream: "http://localhost:9379"}
+	server := New(Options{ListenerAddr: "127.0.0.1:9379", RunnerController: staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{runner}}}})
+	defer server.Close()
+	request := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/multimodal", nil)
+	request.Host = "attacker.invalid"
+
+	_, err := server.resolveRunnerInference(request, server.runnerController.Snapshot(), "runner", control.RunnerInferenceChat)
+	if !errors.Is(err, errRunnerSelfRoute) {
+		t.Fatalf("multimodal runner resolution error = %v, want self-route rejection", err)
+	}
+}
+
+func TestTrustedLocalAddressGuardsChatRerankAndMultimodal(t *testing.T) {
+	listener := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 9379}
+	runner := RunnerSnapshot{ID: "runner", Runtime: "litert", Role: "main", Launch: true, State: "running", Health: "healthy", Upstream: "http://localhost:9379"}
+	server := New(Options{
+		ListenerAddr:     "127.0.0.1:1",
+		RunnerController: staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{runner}}},
+	})
+	defer server.Close()
+	for _, test := range []struct {
+		name string
+		path string
+		body string
+	}{
+		{name: "chat", path: "/g0litellama/v1/runners/runner/chat/completions", body: `{"model":"runner"}`},
+		{name: "rerank", path: "/g0litellama/v1/runners/runner/rerank", body: `{"query":"q","documents":["d"]}`},
+		{name: "multimodal", path: "/g0litellama/v1/multimodal", body: `{"runnerId":"runner","prompt":"p"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.body))
+			request.Host = "attacker.invalid"
+			request.Header.Set("Content-Type", "application/json")
+			request = request.WithContext(context.WithValue(request.Context(), http.LocalAddrContextKey, listener))
+			recorder := httptest.NewRecorder()
+			server.Handler().ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "resolves to this server") {
+				t.Fatalf("response = %d %s", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+}
+
+func TestSynthesizedWebSocketRequestPreservesTrustedLocalAddress(t *testing.T) {
+	runner := RunnerSnapshot{ID: "runner", Role: "main", Launch: true, State: "running", Health: "healthy", Upstream: "http://localhost:9379"}
+	server := New(Options{RunnerController: staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{runner}}}})
+	defer server.Close()
+	requestPath, err := url.Parse("/g0litellama/v1/runners/runner/rerank")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(context.Background(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 9379})
+	response := server.nativeWebSocketAPIResponse(ctx, http.MethodPost, requestPath, map[string]string{"Content-Type": "application/json"}, []byte(`{"query":"q","documents":["d"]}`))
+	if response.status != http.StatusConflict || !strings.Contains(string(response.body), `"code":"runner_self_route"`) {
+		t.Fatalf("response = %d %s", response.status, response.body)
+	}
+}
+
+func TestRunnerTargetedLiteRTChatMapsInteractiveFields(t *testing.T) {
+	t.Parallel()
+
+	var body map[string]any
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode LiteRT body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer target.Close()
+
+	upstreamProxy, err := proxy.New("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := RunnerSnapshot{ID: "litert", Runtime: "litert", Role: "main", Launch: true, State: "running", Health: "healthy", Upstream: target.URL}
+	handler := New(Options{Proxy: upstreamProxy, RunnerController: staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{runner}}}}).Handler()
+	request := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/runners/litert/chat/completions", strings.NewReader(`{
+		"model":"gemma","messages":[{"role":"user","content":"hello"}],"stream":false,
+		"thinking":true,"max_tokens":321,"temperature":0.2,"top_p":0.8,"top_k":17,"seed":9,
+		"tools":[{"type":"function","function":{"name":"lookup"}}],"tool_choice":"auto",
+		"response_format":{"type":"json_object"},"metadata":{"trace":"kept"},
+		"chat_template_kwargs":{"enable_thinking":true}
+	}`))
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if body["reasoning_effort"] != "high" || body["max_completion_tokens"] != float64(321) {
+		t.Fatalf("LiteRT mapped fields = %#v", body)
+	}
+	for _, field := range []string{"thinking", "max_tokens", "chat_template_kwargs"} {
+		if _, ok := body[field]; ok {
+			t.Fatalf("LiteRT body retained legacy field %q: %#v", field, body)
+		}
+	}
+	if body["temperature"] != 0.2 || body["top_p"] != 0.8 || body["top_k"] != float64(17) || body["seed"] != float64(9) {
+		t.Fatalf("LiteRT sampler fields = %#v", body)
+	}
+	for _, field := range []string{"tools", "tool_choice", "response_format", "metadata"} {
+		if _, ok := body[field]; !ok {
+			t.Fatalf("LiteRT body omitted %q: %#v", field, body)
+		}
+	}
+}
+
+func TestRunnerTargetedLiteRTChatValidatesThinkingWithReasoningEffort(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantEffort string
+	}{
+		{name: "effort absent thinking true", body: `{"messages":[],"thinking":true}`, wantStatus: http.StatusOK, wantEffort: "high"},
+		{name: "effort absent thinking false", body: `{"messages":[],"thinking":false}`, wantStatus: http.StatusOK, wantEffort: "none"},
+		{name: "effort present thinking true", body: `{"messages":[],"reasoning_effort":"medium","thinking":true}`, wantStatus: http.StatusOK, wantEffort: "medium"},
+		{name: "effort present thinking false", body: `{"messages":[],"reasoning_effort":"medium","thinking":false}`, wantStatus: http.StatusOK, wantEffort: "medium"},
+		{name: "effort absent thinking invalid", body: `{"messages":[],"thinking":"yes"}`, wantStatus: http.StatusBadRequest},
+		{name: "effort present thinking invalid", body: `{"messages":[],"reasoning_effort":"medium","thinking":"yes"}`, wantStatus: http.StatusBadRequest},
+		{name: "effort absent thinking null", body: `{"messages":[],"thinking":null}`, wantStatus: http.StatusBadRequest},
+		{name: "effort present thinking null", body: `{"messages":[],"reasoning_effort":"medium","thinking":null}`, wantStatus: http.StatusBadRequest},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var hits atomic.Int32
+			var received map[string]any
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+					t.Errorf("decode LiteRT body: %v", err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+			}))
+			defer target.Close()
+
+			upstreamProxy, err := proxy.New("http://127.0.0.1:1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := RunnerSnapshot{ID: "litert", Runtime: "litert", Role: "main", Launch: true, State: "running", Health: "healthy", Upstream: target.URL}
+			handler := New(Options{Proxy: upstreamProxy, RunnerController: staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{runner}}}}).Handler()
+			request := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/runners/litert/chat/completions", strings.NewReader(test.body))
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", recorder.Code, test.wantStatus, recorder.Body.String())
+			}
+			if test.wantStatus == http.StatusBadRequest {
+				var response openAIErrorResponse
+				if hits.Load() != 0 || json.Unmarshal(recorder.Body.Bytes(), &response) != nil || response.Error.Code == "" || !strings.Contains(response.Error.Message, "thinking") {
+					t.Fatalf("upstream hits = %d, response = %#v %s", hits.Load(), response, recorder.Body.String())
+				}
+				return
+			}
+			if hits.Load() != 1 || received["reasoning_effort"] != test.wantEffort {
+				t.Fatalf("upstream hits = %d, LiteRT body = %#v", hits.Load(), received)
+			}
+			if _, ok := received["thinking"]; ok {
+				t.Fatalf("LiteRT body retained thinking: %#v", received)
+			}
+		})
 	}
 }
 

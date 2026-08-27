@@ -62,6 +62,8 @@
   let patchTimers: Record<string, ReturnType<typeof setTimeout>> = {};
   let dirtyDrafts: Record<string, boolean> = {};
   let localDrafts: Record<string, string> = {};
+	let numericDrafts: Record<string, string> = {};
+	let numericErrors: Record<string, string> = {};
   let mutationQueue: Promise<void> = Promise.resolve();
   let loadSequence = 0;
 
@@ -69,7 +71,13 @@
     (left.updatedAt ?? left.createdAt ?? left.id).localeCompare(right.updatedAt ?? right.createdAt ?? right.id)).reverse();
   $: selected = state.sessions[selectedID];
   $: availability = runnerAvailability(selected, snapshot?.runners ?? []);
+	$: selectedRuntime = availability.runner?.runtime.toLowerCase() ?? '';
   $: visibleMessages = selected?.messages.slice(-MAX_CHAT_MESSAGES) ?? [];
+  $: reasoningMessageIndex = latestAssistantIndex(visibleMessages);
+  $: defaultRunnerID = defaultMainRunnerID(selected, snapshot);
+  $: {
+    if (defaultRunnerID !== '') updateSetting('runnerId', defaultRunnerID);
+  }
 
   onMount(() => {
     void refreshFromServer().catch(() => undefined);
@@ -134,6 +142,13 @@
     } finally {
       sessionBusy = false;
     }
+  }
+
+  function defaultMainRunnerID(session: ChatSession | undefined, current: WorkspaceSnapshot | undefined): string {
+    if (session === undefined || session.runnerId !== '' || session.targetRole !== 'main' || current === undefined) return '';
+    const runnerID = current.routes.main;
+    if (runnerID === undefined || runnerAvailability({ ...session, runnerId: runnerID }, current.runners).state !== 'ready') return '';
+    return runnerID;
   }
 
   async function selectSession(id: string): Promise<void> {
@@ -240,6 +255,27 @@
     updateSession(selected.id, { [field]: value });
     schedulePatch(selected.id, { [field]: value });
   }
+
+	function updateRunner(runnerID: string): void {
+		if (selected === undefined) return;
+		const runner = snapshot?.runners.find((candidate) => candidate.id === runnerID);
+		const patch = {
+			runnerId: runnerID,
+			...(runner?.runtime.toLowerCase() === 'llamacpp' ? { reasoningEffort: '' } : {}),
+		};
+		updateSession(selected.id, patch);
+		schedulePatch(selected.id, patch);
+	}
+
+	function updateReasoningEffort(value: string): void {
+		if (selected === undefined) return;
+		const patch = {
+			reasoningEffort: value,
+			...(value === '' ? {} : { thinking: value !== 'none' }),
+		};
+		updateSession(selected.id, patch);
+		schedulePatch(selected.id, patch);
+	}
 
   function schedulePatch(id: string, patch: Record<string, unknown>): void {
     pendingPatches = { ...pendingPatches, [id]: { ...pendingPatches[id], ...patch } };
@@ -539,8 +575,8 @@
 
   function applyPatchLocally(session: ChatSession, patch: Record<string, unknown>): void {
     for (const [field, value] of Object.entries(patch)) {
-      if (field === 'temperature' || field === 'topP') session[field] = typeof value === 'number' ? value : undefined;
-      else if (field === 'maxTokens') session.maxTokens = typeof value === 'number' ? value : undefined;
+	  if (field === 'temperature' || field === 'topP') session[field] = typeof value === 'number' ? value : undefined;
+	  else if (field === 'topK' || field === 'seed' || field === 'maxTokens') session[field] = typeof value === 'number' ? value : undefined;
       else if (field === 'messages' && Array.isArray(value)) session.messages = value as ChatMessage[];
       else if (field in session) Object.assign(session, { [field]: value });
     }
@@ -593,6 +629,13 @@
     return -1;
   }
 
+  function latestAssistantIndex(messages: readonly ChatMessage[]): number {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index].role === 'assistant') return index;
+    }
+    return -1;
+  }
+
   function asRecord(value: unknown): Record<string, unknown> | undefined {
     return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
   }
@@ -608,6 +651,39 @@
     const parsed = Number(value);
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
   }
+
+	function numericKey(field: 'topK' | 'seed'): string {
+		return `${selected?.id ?? ''}:${field}`;
+	}
+
+	function clearNumericState(key: string): void {
+		const nextDrafts = { ...numericDrafts };
+		const nextErrors = { ...numericErrors };
+		delete nextDrafts[key];
+		delete nextErrors[key];
+		numericDrafts = nextDrafts;
+		numericErrors = nextErrors;
+	}
+
+	function updateIntegerSetting(field: 'topK' | 'seed', value: string): void {
+		const key = numericKey(field);
+		if (value.trim() === '') {
+			clearNumericState(key);
+			updateSetting(field, null);
+			return;
+		}
+		const parsed = Number(value);
+		const valid = Number.isSafeInteger(parsed) && (field === 'topK' ? parsed > 0 : parsed >= 0);
+		if (!valid) {
+			numericDrafts = { ...numericDrafts, [key]: value };
+			numericErrors = { ...numericErrors, [key]: field === 'topK'
+				? 'Top K must be a positive integer.'
+				: 'Seed must be a non-negative integer.' };
+			return;
+		}
+		clearNumericState(key);
+		updateSetting(field, parsed);
+	}
 
   function onTranscriptScroll(): void {
     if (transcript === undefined) return;
@@ -633,25 +709,24 @@
   <section class="chat-empty" role="alert"><h2>Chat unavailable</h2><p>{loadError}</p><button type="button" onclick={() => void refreshFromServer()}>Retry</button></section>
 {:else}
   <section class="chat-workspace" aria-label="Chat workspace">
-    <aside class="chat-sessions" aria-label="Chat sessions">
-      <header><div><p class="eyebrow">Sessions</p><h2>Conversations</h2></div><button class="icon-action" type="button" aria-label="New chat" disabled={sessionBusy} onclick={() => void createSession()}><MessageSquarePlus size={18} aria-hidden="true" /></button></header>
-      <ol>
-        {#each sessions as session (session.id)}
-          <li class:active={session.id === selectedID}>
-            <button class="session-select" type="button" aria-current={session.id === selectedID ? 'true' : undefined} onclick={() => void selectSession(session.id)}><strong>{session.label}</strong><small>rev {session.revision} · {session.messages.length} messages</small></button>
-            <button class="icon-action" type="button" aria-label={`Rename ${session.label}`} onclick={(event) => void beginRename(session, event.currentTarget)}><Pencil size={14} aria-hidden="true" /></button>
-            <button class="icon-action" type="button" aria-label={`Close ${session.label}`} disabled={activeRequestSessionID === session.id} onclick={(event) => void beginClose(session.id, event.currentTarget)}><Trash2 size={14} aria-hidden="true" /></button>
-          </li>
-        {:else}
-          <li class="workspace-muted">No canonical sessions.</li>
-        {/each}
-      </ol>
-    </aside>
-
     <section class="chat-conversation" aria-label="Conversation">
+      <nav class="chat-tabs" aria-label="Conversation tabs">
+        <ol>
+          {#each sessions as session (session.id)}
+            <li class:active={session.id === selectedID}>
+              <button class="session-select" type="button" aria-label={session.label} aria-current={session.id === selectedID ? 'page' : undefined} onclick={() => void selectSession(session.id)}><strong>{session.label}</strong></button>
+              <button class="icon-action" type="button" aria-label={`Rename ${session.label}`} onclick={(event) => void beginRename(session, event.currentTarget)}><Pencil size={13} aria-hidden="true" /></button>
+              <button class="icon-action" type="button" aria-label={`Close ${session.label}`} disabled={activeRequestSessionID === session.id} onclick={(event) => void beginClose(session.id, event.currentTarget)}><Trash2 size={13} aria-hidden="true" /></button>
+            </li>
+          {:else}
+            <li class="workspace-muted">No canonical sessions.</li>
+          {/each}
+        </ol>
+        <button class="icon-action new-chat" type="button" aria-label="New chat" disabled={sessionBusy} onclick={() => void createSession()}><MessageSquarePlus size={18} aria-hidden="true" /></button>
+      </nav>
       {#if selected}
         <header class="chat-target">
-          <div><p class="eyebrow">Concrete runner</p><h2>{selected.label}</h2><p>{availability.detail}</p></div>
+          <div><p class="eyebrow">Concrete runner</p><h2>{selected.label}</h2><p>{availability.detail} · {selected.messages.length} messages</p></div>
           <span class={`target-state target-${availability.state}`}>{availability.state}</span>
         </header>
         {#if availability.state !== 'ready'}
@@ -668,6 +743,12 @@
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (focusable scroll region) -->
         <div class="chat-transcript" bind:this={transcript} onscroll={onTranscriptScroll} role="log" tabindex="0" aria-label="Transcript" aria-live="polite">
           {#each visibleMessages as message, index (`${index}-${message.role}-${message.content.slice(0, 24)}`)}
+            {#if index === reasoningMessageIndex && (selected.thinking || selected.thinkingText !== '')}
+              <details class="reasoning-row">
+                <summary><strong>Thinking</strong><span>{selected.thinkingText === '' ? 'No reasoning tokens received' : 'Reasoning details'}</span></summary>
+                <pre>{selected.thinkingText || 'No reasoning tokens received.'}</pre>
+              </details>
+            {/if}
             <article class={`chat-message message-${message.role} status-${message.status ?? 'final'}`}>
               <header><strong>{message.role === 'assistant' ? 'Assistant' : message.role === 'user' ? 'You' : message.role}</strong><small>{message.status ?? 'final'}</small></header>
               <p>{message.content || (message.status === 'partial' ? 'Waiting for first token…' : 'No visible content.')}</p>
@@ -698,15 +779,19 @@
         <header><p class="eyebrow">Session settings</p><h2>Generation</h2><small>Revision {selected.revision}</small></header>
         <label>System prompt<textarea rows="4" value={selected.systemPrompt} oninput={(event) => updateSetting('systemPrompt', event.currentTarget.value)}></textarea></label>
         <label>Target role<select value={selected.targetRole} onchange={(event) => updateSetting('targetRole', event.currentTarget.value)}><option value="main">Main · chat</option><option value="embedding">Embedding</option><option value="reranking">Reranking</option></select></label>
-        <label>Concrete runner<select bind:this={runnerSelect} value={selected.runnerId} onchange={(event) => updateSetting('runnerId', event.currentTarget.value)}><option value="">Choose runner</option>{#each snapshot?.runners ?? [] as runner (runner.id)}<option value={runner.id}>{runner.id} · {runner.role} · {runner.state}</option>{/each}</select></label>
-        <div class="setting-pair"><label>Temperature<input type="number" min="0" max="2" step="0.05" value={selected.temperature ?? ''} placeholder="default" oninput={(event) => updateSetting('temperature', optionalFloat(event.currentTarget.value, 0, 2))} /></label><label>Top P<input type="number" min="0" max="1" step="0.05" value={selected.topP ?? ''} placeholder="default" oninput={(event) => updateSetting('topP', optionalFloat(event.currentTarget.value, 0, 1))} /></label></div>
-        <label>Max tokens<input type="number" min="1" step="1" value={selected.maxTokens ?? ''} placeholder="default" oninput={(event) => updateSetting('maxTokens', optionalInteger(event.currentTarget.value))} /></label>
-        <label class="toggle-setting"><input type="checkbox" checked={selected.stream} onchange={(event) => updateSetting('stream', event.currentTarget.checked)} /><span><strong>Stream response</strong><small>Renderer-owned token flow</small></span></label>
-        <label class="toggle-setting"><input type="checkbox" checked={selected.thinking} onchange={(event) => updateSetting('thinking', event.currentTarget.checked)} /><span><strong>Enable thinking</strong><small>Preserve llama.cpp template control</small></span></label>
-        <label class="toggle-setting"><input type="checkbox" checked={selected.showThinking} onchange={(event) => updateSetting('showThinking', event.currentTarget.checked)} /><span><strong>Show reasoning</strong><small>Session-local visibility</small></span></label>
-        {#if selected.showThinking}
-          <section class="reasoning-pane" aria-label="Reasoning pane"><header><strong>Reasoning</strong><small>{selected.thinking ? 'enabled' : 'disabled'}</small></header><pre>{selected.thinkingText || 'No reasoning tokens received.'}</pre></section>
-        {/if}
+        <label>Concrete runner<select bind:this={runnerSelect} value={selected.runnerId} onchange={(event) => updateRunner(event.currentTarget.value)}><option value="">Choose runner</option>{#each snapshot?.runners ?? [] as runner (runner.id)}<option value={runner.id}>{runner.id} · {runner.role} · {runner.state}</option>{/each}</select></label>
+		<div class="setting-pair"><label>Temperature<input type="number" min="0" max="2" step="0.05" value={selected.temperature ?? ''} placeholder="default" oninput={(event) => updateSetting('temperature', optionalFloat(event.currentTarget.value, 0, 2))} /></label><label>Top P<input type="number" min="0" max="1" step="0.05" value={selected.topP ?? ''} placeholder="default" oninput={(event) => updateSetting('topP', optionalFloat(event.currentTarget.value, 0, 1))} /></label></div>
+		<div class="setting-pair">
+			<label>Top K<input id="chat-top-k" type="number" min="1" step="1" value={Object.hasOwn(numericDrafts, `${selected.id}:topK`) ? numericDrafts[`${selected.id}:topK`] : selected.topK ?? ''} placeholder="default" aria-invalid={numericErrors[`${selected.id}:topK`] ? 'true' : undefined} aria-describedby={numericErrors[`${selected.id}:topK`] ? 'chat-top-k-error' : undefined} oninput={(event) => updateIntegerSetting('topK', event.currentTarget.value)} />{#if numericErrors[`${selected.id}:topK`]}<small id="chat-top-k-error" class="field-error" role="status" aria-live="polite">{numericErrors[`${selected.id}:topK`]}</small>{/if}</label>
+			<label>Seed<input id="chat-seed" type="number" min="0" step="1" value={Object.hasOwn(numericDrafts, `${selected.id}:seed`) ? numericDrafts[`${selected.id}:seed`] : selected.seed ?? ''} placeholder="default" aria-invalid={numericErrors[`${selected.id}:seed`] ? 'true' : undefined} aria-describedby={numericErrors[`${selected.id}:seed`] ? 'chat-seed-error' : undefined} oninput={(event) => updateIntegerSetting('seed', event.currentTarget.value)} />{#if numericErrors[`${selected.id}:seed`]}<small id="chat-seed-error" class="field-error" role="status" aria-live="polite">{numericErrors[`${selected.id}:seed`]}</small>{/if}</label>
+		</div>
+		<label>Max tokens<input type="number" min="1" step="1" value={selected.maxTokens ?? ''} placeholder="default" oninput={(event) => updateSetting('maxTokens', optionalInteger(event.currentTarget.value))} /></label>
+		<label class="toggle-setting"><input type="checkbox" checked={selected.stream} onchange={(event) => updateSetting('stream', event.currentTarget.checked)} /><span><strong>Stream response</strong><small>Renderer-owned token flow</small></span></label>
+		{#if selectedRuntime === 'litert'}
+			<label>Reasoning effort<select value={selected.reasoningEffort} onchange={(event) => updateReasoningEffort(event.currentTarget.value)}><option value="">Default · {selected.thinking ? 'high' : 'none'}</option><option value="none">None</option><option value="minimal">Minimal</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option></select><small>LiteRT-LM 0.15 · non-none enables thinking</small></label>
+		{:else}
+			<label class="toggle-setting"><input type="checkbox" checked={selected.thinking} onchange={(event) => updateSetting('thinking', event.currentTarget.checked)} /><span><strong>Enable thinking</strong><small>Preserve llama.cpp template control</small></span></label>
+		{/if}
       {/if}
     </aside>
   </section>
@@ -721,5 +806,26 @@
 {/if}
 
 <style>
-  .chat-workspace{display:grid;grid-template-columns:minmax(160px,210px) minmax(340px,1fr) minmax(210px,260px);gap:12px;min-height:560px;height:calc(100vh - 300px);max-height:780px}.chat-sessions,.chat-conversation,.chat-settings{min-width:0;border:1px solid var(--border);background:var(--surface);border-radius:14px;overflow:hidden}.chat-sessions,.chat-settings{padding:14px}.chat-sessions header,.chat-settings header,.chat-target{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.chat-sessions h2,.chat-settings h2,.chat-target h2{font-size:1rem;margin:2px 0}.chat-sessions ol{display:grid;gap:6px;margin:14px 0 0;padding:0;list-style:none;overflow:auto;max-height:calc(100% - 50px)}.chat-sessions li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;border:1px solid transparent;border-radius:10px}.chat-sessions li.active{border-color:var(--accent);background:var(--raised)}.session-select{min-width:0;text-align:left;background:transparent;border:0;padding:9px}.session-select strong,.session-select small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.session-select small,.chat-target p,.chat-settings small{color:var(--muted-text);font-size:.72rem}.icon-action{display:inline-grid;place-items:center;padding:6px;border:0;background:transparent;color:var(--muted-text)}.chat-conversation{display:grid;grid-template-rows:auto auto minmax(180px,1fr) auto auto}.chat-target{padding:15px;border-bottom:1px solid var(--border)}.target-state{padding:5px 8px;border-radius:999px;font-size:.68rem;text-transform:uppercase;letter-spacing:.06em;background:var(--raised)}.target-ready{color:var(--success)}.target-stopped,.target-unready,.target-incompatible,.target-missing,.target-unselected{color:var(--warning)}.chat-recovery{margin:10px 12px 0;padding:10px;border:1px solid color-mix(in srgb,var(--warning) 45%,var(--border));border-radius:10px;background:color-mix(in srgb,var(--warning) 8%,transparent)}.chat-recovery p{margin:4px 0 8px;color:var(--muted-text);font-size:.78rem}.chat-recovery button{margin-right:6px}.chat-transcript{padding:18px;overflow:auto;outline:none}.chat-message{max-width:88%;margin:0 0 12px;padding:11px 13px;border:1px solid var(--border);border-radius:14px;background:var(--raised)}.chat-message.message-user{margin-left:auto;background:color-mix(in srgb,var(--accent) 16%,var(--surface))}.chat-message.status-partial{border-color:color-mix(in srgb,var(--accent) 60%,var(--border))}.chat-message.status-error,.chat-message.status-interrupted{border-color:color-mix(in srgb,var(--danger) 55%,var(--border))}.chat-message header{display:flex;justify-content:space-between;gap:8px;margin-bottom:5px;font-size:.72rem}.chat-message header small{color:var(--muted-text)}.chat-message p{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;line-height:1.5}.chat-welcome{display:grid;place-items:center;align-content:center;text-align:center;min-height:180px;padding:26px;color:var(--muted-text)}.chat-welcome h3{color:var(--primary-text);margin:8px 0}.chat-composer{position:sticky;bottom:0;padding:12px;border-top:1px solid var(--border);background:color-mix(in srgb,var(--surface) 92%,transparent)}.chat-composer>label{display:block;font-size:.72rem;color:var(--muted-text);margin-bottom:5px}.chat-composer textarea{width:100%;resize:vertical;min-height:78px;max-height:180px}.chat-composer>div{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px}.chat-composer small{color:var(--muted-text)}.send-button,.abort-button,.clear-button{display:inline-flex;align-items:center;gap:6px}.abort-button{color:var(--danger)}.composer-actions{display:flex;gap:8px;align-items:center}.clear-button{color:var(--secondary-text);font-weight:600}.chat-error{margin:0;padding:8px 12px;color:var(--danger);font-size:.78rem;border-top:1px solid var(--border)}.chat-settings{overflow:auto}.chat-settings>label,.setting-pair label{display:grid;gap:5px;margin-top:12px;color:var(--muted-text);font-size:.72rem}.chat-settings textarea{resize:vertical}.setting-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}.toggle-setting{display:flex!important;grid-template-columns:none!important;align-items:flex-start;gap:9px}.toggle-setting input{margin-top:3px}.toggle-setting span strong,.toggle-setting span small{display:block}.toggle-setting span strong{color:var(--primary-text);font-size:.78rem}.reasoning-pane{margin-top:14px;border:1px solid var(--border);border-radius:10px;overflow:hidden}.reasoning-pane header{padding:8px 10px;background:var(--raised)}.reasoning-pane pre{margin:0;padding:10px;max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:.75rem;color:var(--muted-text)}.chat-empty{min-height:300px;display:grid;place-items:center;text-align:center;border:1px solid var(--border);border-radius:14px}.chat-dialog{inset:0;margin:auto;max-width:min(420px,calc(100vw - 32px));border:1px solid var(--border);border-radius:14px;background:var(--surface);color:var(--primary-text);box-shadow:0 24px 80px #0008;padding:0}.chat-dialog::backdrop{background:#02040b99}.chat-dialog form,.chat-dialog section{padding:20px}.chat-dialog label{display:grid;gap:6px}.chat-dialog div{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}@media(max-width:1100px){.chat-workspace{grid-template-columns:minmax(150px,190px) minmax(320px,1fr)}.chat-settings{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;height:auto;max-height:320px}.chat-settings header,.reasoning-pane{grid-column:1/-1}.chat-settings>label,.setting-pair{margin-top:0}}@media(max-width:700px){.chat-workspace{display:flex;flex-direction:column;height:auto;max-height:none}.chat-sessions{max-height:190px}.chat-sessions ol{max-height:120px}.chat-conversation{min-height:620px}.chat-settings{display:block;max-height:none}.setting-pair{display:grid}.chat-message{max-width:96%}}
+  .chat-workspace{display:grid;grid-template-columns:minmax(212px,244px) minmax(340px,1fr) minmax(236px,276px);gap:10px;min-height:0;height:100%;flex:1 1 auto}.chat-conversation,.chat-settings{min-width:0;min-height:0;border-radius:var(--radius-surface);background:color-mix(in srgb,var(--surface) 92%,transparent);box-shadow:var(--edge);overflow:hidden}.chat-settings{display:flex;flex-direction:column;padding:12px}.chat-target{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.chat-settings header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:0 8px}.chat-settings header .eyebrow{grid-column:1/-1}.chat-settings header small{text-align:right}.chat-settings h2,.chat-target h2{font-size:15px;margin:1px 0}.session-select{display:grid;gap:1px;min-width:0;min-height:0;text-align:left;background:transparent;border:0;box-shadow:none;padding:7px 9px;font-weight:500}.session-select:hover{border:0}.session-select strong,.session-select small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.session-select small,.chat-target p,.chat-settings small{color:var(--muted-text);font-size:10px}.icon-action{display:inline-grid;place-items:center;width:26px;min-width:26px;min-height:26px;padding:0;border:0;border-radius:6px;background:transparent;box-shadow:none;color:var(--muted-text);transition:color 160ms ease,background 160ms ease}.icon-action:hover{border:0;color:var(--accent);background:var(--hover)}.chat-conversation{display:flex;flex-direction:column}.chat-conversation>*{flex:0 0 auto}.chat-conversation>.chat-welcome{flex:1 1 auto}.chat-target{padding:11px 13px;border-bottom:1px solid var(--hairline)}.target-state{align-self:center;padding:3px 8px;border-radius:999px;font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.09em;background:var(--raised)}.target-ready{color:var(--success)}.target-stopped,.target-unready,.target-incompatible,.target-missing,.target-unselected{color:var(--warning)}.chat-recovery{margin:10px 12px 0;padding:10px;border-radius:9px;background:color-mix(in srgb,var(--warning) 9%,transparent);box-shadow:inset 2px 0 0 var(--warning)}.chat-recovery p{margin:3px 0 8px;color:var(--muted-text);font-size:11px}.chat-recovery button{min-height:30px;margin-right:6px}.chat-transcript{flex:1 1 auto;display:flex;flex-direction:column;align-items:stretch;padding:14px;overflow:auto;outline:none;min-height:0}.chat-transcript>:first-child{margin-top:auto}.chat-transcript>.chat-welcome{margin:auto}.chat-message{position:relative;max-width:min(84%,72ch);margin:0 0 9px;padding:9px 12px;border-radius:11px;background:var(--raised);border:1px solid var(--hairline);box-shadow:var(--edge)}.chat-message.message-user{animation:rise 280ms cubic-bezier(.16,1,.3,1) both;margin-left:auto;background:color-mix(in srgb,var(--accent) 7%,var(--surface));border-color:color-mix(in srgb,var(--accent) 28%,transparent);box-shadow:var(--edge),inset -3px 0 0 var(--accent)}.chat-message.message-assistant{margin-right:auto;background:var(--raised);border-color:var(--hairline)}.chat-message.status-partial::before,.chat-message.status-error::before,.chat-message.status-interrupted::before{position:absolute;top:9px;bottom:9px;left:0;width:2px;border-radius:0 2px 2px 0;background:var(--accent);content:""}.chat-message.status-partial::before{animation:stream-pulse 1.5s ease-in-out infinite}.chat-message.status-error::before,.chat-message.status-interrupted::before{background:var(--danger)}.chat-message header{display:flex;justify-content:space-between;gap:8px;margin-bottom:3px;font-size:10px}.chat-message header strong{font-weight:600;letter-spacing:.04em;text-transform:uppercase}.chat-message header small{color:var(--muted-text)}.chat-message p{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;line-height:1.55}.chat-welcome{display:grid;place-items:center;align-content:center;text-align:center;min-height:160px;padding:22px;color:var(--muted-text)}.chat-welcome h3{color:var(--primary-text);margin:8px 0 4px;font-size:16px}.chat-composer{position:sticky;bottom:0;padding:10px 12px 11px;border-top:1px solid var(--hairline);background:color-mix(in srgb,var(--surface) 94%,var(--canvas))}.chat-composer>label{display:block;font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted-text);margin-bottom:4px}.chat-composer textarea{width:100%;resize:vertical;min-height:56px;max-height:180px;padding:8px 10px;border:1px solid transparent;border-radius:9px;color:var(--primary-text);background:var(--raised);box-shadow:var(--edge);line-height:1.5}.chat-composer>div{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:7px}.chat-composer small{color:var(--muted-text);font-size:11px}.send-button,.abort-button,.clear-button{display:inline-flex;align-items:center;min-height:30px;gap:6px}.send-button{border-color:transparent;color:var(--accent-contrast);background:var(--accent);font-weight:700}.send-button:hover:not(:disabled){border-color:transparent;filter:brightness(1.08)}.send-button:disabled{cursor:not-allowed;color:var(--muted-text);background:var(--raised);box-shadow:var(--edge)}.abort-button{color:var(--danger)}.composer-actions{display:flex;gap:8px;align-items:center}.clear-button{border-color:transparent;background:transparent;box-shadow:none;color:var(--muted-text);font-weight:500}.clear-button:hover:not(:disabled){border-color:transparent;color:var(--secondary-text);background:var(--hover)}.chat-error{margin:0;padding:8px 12px;color:var(--danger);font-size:11px;border-top:1px solid var(--hairline)}.chat-settings{overflow:auto}.chat-settings>label,.setting-pair label{display:grid;gap:4px;margin-top:10px;color:var(--secondary-text);font-size:11px;font-weight:500;letter-spacing:.04em;text-transform:uppercase}.chat-settings input,.chat-settings select,.chat-settings textarea{padding:7px 9px;border:1px solid transparent;border-radius:8px;color:var(--primary-text);background:var(--raised);box-shadow:var(--edge);font-size:12px;font-weight:500;letter-spacing:0;text-transform:none}.chat-settings textarea{resize:vertical;line-height:1.5}.setting-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}.chat-settings>label.toggle-setting{display:flex!important;grid-template-columns:none!important;align-items:flex-start;gap:9px;text-transform:none;letter-spacing:0;font-weight:400}.toggle-setting input{width:15px;height:15px;margin-top:2px;padding:0;accent-color:var(--accent);box-shadow:none}.toggle-setting span strong,.toggle-setting span small{display:block}.toggle-setting span strong{color:var(--primary-text);font-size:12px;font-weight:500}.chat-empty{min-height:280px;display:grid;place-items:center;text-align:center;gap:8px;border-radius:var(--radius-surface);background:color-mix(in srgb,var(--surface) 92%,transparent);box-shadow:var(--edge)}.chat-dialog{inset:0;margin:auto;max-width:min(420px,calc(100vw - 32px));border:0;border-radius:14px;background:var(--raised);color:var(--primary-text);box-shadow:var(--shadow),var(--edge);padding:0;animation:dialog-in 220ms cubic-bezier(.16,1,.3,1)}.chat-dialog::backdrop{background:var(--overlay);backdrop-filter:blur(4px);animation:fade-in 200ms ease}.chat-dialog form,.chat-dialog section{padding:18px}.chat-dialog h2{margin:0 0 12px;font-size:16px}.chat-dialog label{display:grid;gap:6px}.chat-dialog input{padding:8px 10px;border:1px solid var(--border);border-radius:8px;color:var(--primary-text);background:var(--surface)}.chat-dialog div{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}@media(max-width:1100px){.chat-workspace{grid-template-columns:minmax(180px,212px) minmax(320px,1fr)}.chat-settings{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;height:auto;max-height:320px}.chat-settings header,.chat-settings>label,.setting-pair{margin-top:0}}@media(max-width:700px){.chat-workspace{display:flex;flex-direction:column;height:auto;max-height:none}.chat-conversation{min-height:620px}.chat-settings{display:block;max-height:none}.setting-pair{display:grid}.chat-message{max-width:96%}}
+  .chat-workspace{grid-template-columns:minmax(340px,1fr) minmax(236px,276px)}
+  .chat-tabs{display:flex;align-items:flex-end;gap:6px;padding:8px 10px 0;border-bottom:1px solid var(--hairline);background:color-mix(in srgb,var(--canvas) 32%,transparent)}
+  .chat-tabs ol{display:flex;align-items:flex-end;gap:3px;min-width:0;margin:0;padding:0;overflow-x:auto;list-style:none;scrollbar-width:thin}
+  .chat-tabs li{display:grid;grid-template-columns:minmax(90px,1fr) auto auto;align-items:center;min-width:170px;max-width:280px;height:34px;margin-bottom:-1px;padding-right:3px;border:1px solid var(--hairline);border-radius:8px 8px 0 0;background:var(--raised)}
+  .chat-tabs li.active{border-bottom-color:var(--surface);background:var(--surface);box-shadow:inset 0 2px 0 var(--accent)}
+  .chat-tabs li.workspace-muted{display:flex;align-items:center;padding:0 10px}
+  .chat-tabs .session-select{display:block;min-width:0;min-height:0;padding:8px 7px 8px 10px;overflow:hidden;border:0;background:transparent;box-shadow:none;text-align:left}
+  .chat-tabs .session-select strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+  .chat-tabs .icon-action{width:24px;min-width:24px;min-height:24px}
+  .chat-tabs .new-chat{width:30px;min-width:30px;min-height:30px;margin-bottom:3px}
+  .reasoning-row{max-width:min(84%,72ch);margin:2px 0 10px;color:var(--muted-text)}
+  .reasoning-row summary{display:inline-flex;align-items:center;gap:7px;min-height:26px;padding:3px 10px;border-radius:999px;background:color-mix(in srgb,var(--accent) 8%,var(--raised));border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);overflow:hidden;cursor:pointer;list-style:none;font-size:11px;white-space:nowrap;transition:all 140ms ease}
+  .reasoning-row summary:hover{border-color:color-mix(in srgb,var(--accent) 45%,transparent);background:color-mix(in srgb,var(--accent) 14%,var(--raised))}
+  .reasoning-row summary::-webkit-details-marker{display:none}
+  .reasoning-row summary::before{content:"›";display:inline-block;font-size:15px;line-height:1;transition:transform 140ms ease}
+  .reasoning-row[open] summary::before{transform:rotate(90deg)}
+  .reasoning-row summary strong{color:var(--primary-text);font-size:11px;font-weight:600}
+  .reasoning-row summary span{overflow:hidden;text-overflow:ellipsis;color:var(--muted-text);font-size:10px}
+  .reasoning-row pre{margin:6px 0 6px 4px;padding:8px 12px;border-radius:8px;background:var(--raised);border:1px solid var(--hairline);max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--font-mono);font-size:11px;line-height:1.55;color:var(--secondary-text)}
+  @media(max-width:1100px){.chat-workspace{grid-template-columns:minmax(320px,1fr)}.chat-settings{grid-column:auto}}
+  @media(max-width:700px){.reasoning-row{max-width:96%}}
 </style>

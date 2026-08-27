@@ -12,6 +12,24 @@ OpenAI-compatible `/v1/*` routes and native `/g0litellama/v1/*` control routes.
 Model binaries are external artifacts. Keep them under `models/`; do not track
 them in Git.
 
+## Desktop UI Boundary
+
+- Treat the Svelte and Tauri UI as a desktop-only application.
+- Design and verify landscape layouts only.
+- Use a 1920x1080 Full HD laptop screen as the minimum supported screen.
+- Do not design, implement, or test mobile, portrait, tablet, or narrower layouts.
+- Agents that change visible Web or Tauri UI MUST regenerate every corresponding
+  screenshot under `docs/screenshots/current/` through the live Tauri MCP.
+- Agents MUST add stable screenshot coverage for each new page or significant
+  component state.
+- Agents MUST use the Tauri MCP for live desktop debugging and follow
+  `docs/tauri-mcp-debugging.md`.
+- Playwright and component tests do not replace live Tauri MCP verification.
+- After any Web UI change, documentation and visual evidence in `g0litellama_ui_analysis_report.md` and relevant UI docs MUST BE UPDATED WHERE CHANGED WITH FRESH SCREENSHOT AND DESCRIPTION.
+- On bigger layout or page changes, documentation sections in `g0litellama_ui_analysis_report.md` and relevant UI docs MUST BE ADDED OR REMOVED AS NEEDED to accurately reflect added, modified, or removed UI views and widgets.
+
+
+
 ## Source Of Truth
 
 - `README.md` - setup, structure, model policy, and verification commands.

@@ -71,14 +71,7 @@ func buildDefaultRunnerCommand(record *runnerRecord, exe string) []string {
 	switch snapshot.Runtime {
 	case RuntimeLiteRT:
 		serveVerbose := record.mode == RuntimeModeDebug || record.verbose
-		cmd := litert.BuildServeCommandContext(
-			context.Background(),
-			exe,
-			snapshot.Host,
-			snapshot.Port,
-			serveVerbose,
-		)
-		return append([]string(nil), cmd.Args...)
+		return buildLiteRTServeCommand(exe, snapshot, serveVerbose)
 	case RuntimeLlamaCPP:
 		cmd := buildLlamaServerCommand(context.Background(), exe, snapshot)
 		return append([]string(nil), cmd.Args...)
@@ -97,6 +90,14 @@ func commandContext(ctx context.Context, command []string, snapshot RunnerSnapsh
 	}
 	configureManagedProcess(cmd)
 	return cmd, nil
+}
+
+func buildLiteRTServeCommand(exe string, snapshot RunnerSnapshot, verbose bool) []string {
+	args := litert.BuildServeCommandContext(context.Background(), exe, snapshot.Host, snapshot.Port, verbose).Args
+	if snapshot.LiteRT == nil || snapshot.LiteRT.ConfigPath == "" {
+		return append([]string(nil), args...)
+	}
+	return append(append([]string(nil), args...), "--config", snapshot.LiteRT.ConfigPath)
 }
 
 func normalizedCommandOverride(command []string, commandLine string) ([]string, error) {

@@ -53,7 +53,7 @@ func Evaluate(inv hardware.Inventory, probes runtimeconfig.Status) Report {
 
 	records := []Record{
 		{Runtime: "llamacpp", Backend: "cpu", State: StateAvailable, Reason: "CPU backend works without GPU acceleration.", Sources: []string{"hardware.cpu"}},
-		{Runtime: "litert", Backend: "cpu", State: StateAvailable, Reason: "CPU backend works without GPU acceleration.", Sources: []string{"hardware.cpu"}},
+		{Runtime: "litert", Backend: "cpu", State: StateUnknown, Reason: "LiteRT CPU readiness requires a live model inference probe.", Sources: []string{"hardware.cpu"}},
 		metalRecord(inv),
 		cudaRecord(inv),
 		openvinoRecord(inv),
@@ -202,7 +202,7 @@ func rocmRecord(inv hardware.Inventory) Record {
 
 func litertGPURecord(inv hardware.Inventory) Record {
 	if len(inv.GPUs) > 0 {
-		return Record{Runtime: "litert", Backend: "gpu", State: StateLikely, Reason: "GPU hardware reported; LiteRT GPU support depends on installed runtime.", Sources: []string{"hardware.gpus"}}
+		return Record{Runtime: "litert", Backend: "gpu", State: StateUnknown, Reason: "GPU hardware is present, but LiteRT GPU readiness requires a live model inference probe.", Sources: []string{"hardware.gpus"}}
 	}
 	return Record{
 		Runtime: "litert", Backend: "gpu", State: StateUnknown,
@@ -214,7 +214,7 @@ func litertGPURecord(inv hardware.Inventory) Record {
 
 func litertNPURecord(inv hardware.Inventory) Record {
 	if hasAccelerator(inv, "npu") || hasAccelerator(inv, "neural") {
-		return Record{Runtime: "litert", Backend: "npu", State: StateLikely, Reason: "Neural accelerator reported; LiteRT NPU support depends on installed runtime.", Sources: []string{"hardware.accelerators"}}
+		return Record{Runtime: "litert", Backend: "npu", State: StateUnknown, Reason: "A neural accelerator is present, but LiteRT NPU readiness requires a live model inference probe.", Sources: []string{"hardware.accelerators"}}
 	}
 	return Record{Runtime: "litert", Backend: "npu", State: StateUnknown, Reason: "No neural accelerator was reported.", Sources: []string{"hardware.accelerators"}}
 }
@@ -234,6 +234,10 @@ func applyProbe(record *Record, probes runtimeconfig.Status) {
 	if !ok {
 		return
 	}
+	authoritative, proven := probes.AuthoritativeResult(record.Runtime, backend)
+	if proven {
+		result = authoritative
+	}
 	record.ProbeMetadata = map[string]string{}
 	if result.Command != "" {
 		record.ProbeMetadata["command"] = result.Command
@@ -244,7 +248,7 @@ func applyProbe(record *Record, probes runtimeconfig.Status) {
 	record.ProbeDetail = strings.TrimSpace(result.Output)
 	record.LastEvidenceAt = result.Tested
 	record.Sources = append(record.Sources, "runtime-config:"+record.Runtime+"/"+backend)
-	if result.Working {
+	if proven || (record.Runtime != "litert" && result.Working) {
 		record.ProbeState = StateAvailable
 		record.State = StateAvailable
 		record.Reason = "Runtime probe marked backend available."

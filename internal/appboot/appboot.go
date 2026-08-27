@@ -15,15 +15,18 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"g0litellama/internal/backendprobe"
 	"g0litellama/internal/benchmark"
 	"g0litellama/internal/control"
 	"g0litellama/internal/launch"
 	"g0litellama/internal/launchrecovery"
 	"g0litellama/internal/proxy"
+	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/server"
 	"g0litellama/internal/store"
 	"g0litellama/internal/supervisor"
@@ -130,8 +133,11 @@ func Boot(ctx context.Context, cfg Config) error {
 		cfg.ModelFile = artifacts.defaultModelFile
 	}
 	followRuntimeSelection := strings.TrimSpace(cfg.RuntimeExe) == ""
-	if followRuntimeSelection {
-		cfg.RuntimeExe = selectedLiteRTExecutable(artifacts.runtimeInstaller)
+	if cfg.LaunchRuntime && followRuntimeSelection {
+		cfg.RuntimeExe, err = selectedLiteRTExecutableResult(artifacts.runtimeInstaller, startupRuntimeInspectionTimeout)
+		if err != nil {
+			return fmt.Errorf("resolve selected managed LiteRT runtime: %w", err)
+		}
 	}
 	return runApplication(ctx, cfg.Addr, func(ctx context.Context, listener net.Listener) error {
 		return runConfiguredApplication(ctx, listener, applicationOptions{
@@ -186,6 +192,15 @@ func runApplication(ctx context.Context, addr string, start func(context.Context
 }
 
 func runConfiguredApplication(ctx context.Context, listener net.Listener, options applicationOptions) error {
+	if options.launchRuntime && options.followRuntimeSelection {
+		selected, err := selectedLiteRTExecutableResult(options.artifacts.runtimeInstaller, startupRuntimeInspectionTimeout)
+		if err != nil {
+			return fmt.Errorf("resolve selected managed LiteRT runtime: %w", err)
+		}
+		options.runtimeExe = selected
+	}
+	options.runtimeExe = canonicalExistingPath(options.runtimeExe)
+	options.modelFile = canonicalExistingPath(options.modelFile)
 	runCtx, cancel := context.WithCancel(ctx)
 	// The desktop companion always supervises this process and always waits on
 	// the readiness record, so that mode implies the readiness protocol.
@@ -248,7 +263,8 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 		OnStatusChange: func(supervisor.Snapshot) {
 			statusEvents.Publish()
 		},
-		Logf: supervisorLogf,
+		Logf:             supervisorLogf,
+		RunnerRuntimeDir: filepath.Join(options.artifacts.root, "runtime", "runners"),
 	})
 	restoreIssues := restoreRunnerRegistry(runtimeSupervisor, commandBus.State().RunnerRegistry, startDefaultRunner)
 	if options.mode != ModeDesktopService {
@@ -277,7 +293,6 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 	liteRTDefaults := liteRTDefaultsResolver(options.artifacts.runtimeInstaller, options.followRuntimeSelection, options.runtimeExe, options.modelFile)
 	runnerController := supervisoradapter.NewRunnerController(runtimeSupervisor, liteRTDefaults).WithRegistryPersistence(registryPersistence)
 	runtimeInstaller := options.artifacts.runtimeInstaller
-	backendProber := options.artifacts.backendProber
 	backendOverrides := control.NewBackendOverrides(options.artifacts.backendConfigPath, commandBus)
 	maintenance := control.NewMaintenanceService(control.MaintenanceOptions{
 		CommandBus:        commandBus,
@@ -286,6 +301,21 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 		RunnerController:  runnerController,
 	})
 	benchmarkService := benchmark.NewService(nil)
+	backendProber := backendprobe.New(backendprobe.Config{
+		Root:              options.artifacts.root,
+		BackendConfigPath: options.artifacts.backendConfigPath,
+		RuntimeLister:     runtimeInstaller,
+		ManagedLiteRT: func(ctx context.Context) (backendprobe.ManagedRuntime, error) {
+			selected, err := runtimeInstaller.SelectedLiteRT(ctx)
+			if err != nil {
+				return backendprobe.ManagedRuntime{}, err
+			}
+			_, model := liteRTDefaults()
+			return backendprobe.ManagedRuntime{
+				Executable: selected.Executable, Model: model, ModelID: options.modelID, Identity: selected.Identity,
+			}, nil
+		},
+	})
 	operations := control.NewOperations(control.OperationsOptions{
 		Context:          runCtx,
 		CommandBus:       commandBus,
@@ -342,6 +372,7 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 		LlamaRuntimeRoot:  options.artifacts.llamaRuntimeRoot,
 		BackendConfigPath: options.artifacts.backendConfigPath,
 		PortBusy:          launch.PortIsBusy,
+		RunnerRuntimeDir:  filepath.Join(options.artifacts.root, "runtime", "runners"),
 	})
 	allowedRecoveryExecutables := managedRunnerExecutables(runCtx, runtimeInstaller, runnerController, liteRTDefaults)
 	launchRecovery := launchrecovery.New(launchrecovery.Options{
@@ -370,15 +401,23 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 		DesktopSession:    desktopSession,
 		ServeUI:           options.mode == ModeDesktopService,
 		UIAssets:          webassets.Assets(),
+		AllowDevScripts:   options.desktopDevOrigin != "",
 		Maintenance:       maintenance,
 		LaunchService:     launchService,
 		LaunchRecovery:    launchRecovery,
 		BackendConfigPath: options.artifacts.backendConfigPath,
 		HostConfiguration: options.artifacts.hostConfiguration,
 		BackendOverrides:  backendOverrides,
+		ListenerAddr:      listener.Addr().String(),
 		BackendReporter: func(ctx context.Context) ([]server.BackendStatus, error) {
-			status := runtimeSupervisor.LegacyStatus()
-			return server.ReportBackends(ctx, status.Upstream, status.ModelID)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			status, err := runtimeconfig.Load(options.artifacts.backendConfigPath)
+			if err != nil {
+				return nil, fmt.Errorf("load backend probe evidence: %w", err)
+			}
+			return server.ReportBackends(status), nil
 		},
 		MultimodalRunner: func(
 			ctx context.Context,
@@ -467,6 +506,15 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 		}
 	}
 	return errors.Join(runErr, lifecycle.Close())
+}
+
+func canonicalExistingPath(path string) string {
+	path = strings.TrimSpace(path)
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return path
+	}
+	return resolved
 }
 
 // terminalLogTees decides where managed-runtime output is mirrored. When this

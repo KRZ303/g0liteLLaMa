@@ -27,6 +27,8 @@ const (
 	DownloadSourceNextcloud   = "nextcloud"
 )
 
+const LiteRTEmbeddingModelUnavailable = "LiteRT-LM 0.15 EmbeddingEngine requires both TF_LITE_EMBEDDER and TF_LITE_TEXT_ENCODER graphs; the official production EmbeddingGemma bundle does not contain that pair"
+
 var ErrInvalidDownloadSource = errors.New("invalid model download source")
 
 var (
@@ -40,24 +42,26 @@ const (
 	StateMissing     State = "missing"
 	StatePresent     State = "present"
 	StateDownloading State = "downloading"
+	StateUnavailable State = "unavailable"
 	StateError       State = "error"
 )
 
 type Entry struct {
-	ID              string `json:"id"`
-	Repo            string `json:"repo"`
-	Filename        string `json:"filename"`
-	TargetPath      string `json:"targetPath"`
-	Runtime         string `json:"runtime"`
-	Role            string `json:"role"`
-	Variant         string `json:"variant"`
-	Required        bool   `json:"required"`
-	Source          string `json:"source"`
-	State           State  `json:"state"`
-	BytesDownloaded int64  `json:"bytesDownloaded,omitempty"`
-	SizeBytes       int64  `json:"sizeBytes,omitempty"`
-	SHA256          string `json:"sha256"`
-	LastError       string `json:"lastError,omitempty"`
+	ID                string `json:"id"`
+	Repo              string `json:"repo"`
+	Filename          string `json:"filename"`
+	TargetPath        string `json:"targetPath"`
+	Runtime           string `json:"runtime"`
+	Role              string `json:"role"`
+	Variant           string `json:"variant"`
+	Required          bool   `json:"required"`
+	Source            string `json:"source"`
+	State             State  `json:"state"`
+	BytesDownloaded   int64  `json:"bytesDownloaded,omitempty"`
+	SizeBytes         int64  `json:"sizeBytes,omitempty"`
+	SHA256            string `json:"sha256"`
+	LastError         string `json:"lastError,omitempty"`
+	UnavailableReason string `json:"unavailableReason,omitempty"`
 }
 
 type DownloadSource struct {
@@ -229,6 +233,11 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		Required:   true,
 		SHA256:     "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
 	})
+	catalog.add(Entry{
+		ID: "embeddinggemma-litert-native", Runtime: "litert", Role: "embedding", Variant: "0.15-native",
+		TargetPath:        filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-compatible.litertlm"),
+		UnavailableReason: LiteRTEmbeddingModelUnavailable,
+	})
 	catalog.refreshLocked()
 	return catalog
 }
@@ -261,14 +270,10 @@ func (c *Catalog) Download(ctx context.Context, id string, options ...DownloadOp
 	}
 
 	c.mu.Lock()
-	entry, ok := c.entries[id]
-	if !ok {
+	entry, err := c.preflightDownloadLocked(id)
+	if err != nil {
 		c.mu.Unlock()
-		return Entry{}, fmt.Errorf("model catalog entry %q not found", id)
-	}
-	if c.downloading[id] {
-		c.mu.Unlock()
-		return entry, fmt.Errorf("model catalog entry %q is already downloading", id)
+		return entry, err
 	}
 	c.downloading[id] = true
 	entry.State = StateDownloading
@@ -294,6 +299,27 @@ func (c *Catalog) Download(ctx context.Context, id string, options ...DownloadOp
 	c.entries[id] = updated
 	c.mu.Unlock()
 	return updated, nil
+}
+
+// PreflightDownload rejects a model before an operation creates its task.
+func (c *Catalog) PreflightDownload(id string) (Entry, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.preflightDownloadLocked(id)
+}
+
+func (c *Catalog) preflightDownloadLocked(id string) (Entry, error) {
+	entry, ok := c.entries[id]
+	if !ok {
+		return Entry{}, fmt.Errorf("model catalog entry %q not found", id)
+	}
+	if entry.UnavailableReason != "" {
+		return entry, errors.New(entry.UnavailableReason)
+	}
+	if c.downloading[id] {
+		return entry, fmt.Errorf("model catalog entry %q is already downloading", id)
+	}
+	return entry, nil
 }
 
 func (c *Catalog) Delete(ctx context.Context, id string) (Entry, error) {
@@ -372,6 +398,10 @@ func (c *Catalog) add(entry Entry) {
 		entry.SHA256 = checksum
 	}
 	entry.State = StateMissing
+	if entry.UnavailableReason != "" {
+		entry.State = StateUnavailable
+		entry.LastError = ""
+	}
 	entry.Source = DownloadSourceHuggingFace
 	c.entries[entry.ID] = entry
 	c.order = append(c.order, entry.ID)
@@ -379,6 +409,12 @@ func (c *Catalog) add(entry Entry) {
 
 func (c *Catalog) refreshLocked() {
 	for id, entry := range c.entries {
+		if entry.UnavailableReason != "" {
+			entry.State = StateUnavailable
+			entry.LastError = ""
+			c.entries[id] = entry
+			continue
+		}
 		stat, err := os.Stat(entry.TargetPath)
 		if err == nil && !stat.IsDir() {
 			entry.SizeBytes = stat.Size()

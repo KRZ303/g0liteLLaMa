@@ -43,6 +43,47 @@ func TestPerfectRankingForEveryRole(t *testing.T) {
 	}
 }
 
+func TestLiteRTMainBenchmarkUsesChatCompletionPath(t *testing.T) {
+	t.Parallel()
+
+	var first map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("benchmark path = %q", r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode benchmark request: %v", err)
+		}
+		if first == nil {
+			first = body
+		}
+		ranking := make([]int, DocumentCount)
+		for index := range ranking {
+			ranking[index] = index
+		}
+		encodedRanking, _ := json.Marshal(ranking)
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": string(encodedRanking)}}}})
+	}))
+	defer upstream.Close()
+
+	service := NewService(nil)
+	_, err := service.Run(context.Background(), "litert-main", Request{Role: "reranking", Runner: Runner{
+		ID: "main", Runtime: "litert", Role: "main", ModelID: "gemma", Upstream: upstream.URL,
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first["reasoning_effort"] != "none" || first["max_completion_tokens"] == nil {
+		t.Fatalf("LiteRT benchmark request = %#v", first)
+	}
+	for _, field := range []string{"thinking", "max_tokens", "chat_template_kwargs"} {
+		if _, ok := first[field]; ok {
+			t.Fatalf("LiteRT benchmark retained %q: %#v", field, first)
+		}
+	}
+}
+
 func TestMetricFormulasTiesMissesLatencyAndUnits(t *testing.T) {
 	t.Parallel()
 	rankings := make([][]int, len(queries))
