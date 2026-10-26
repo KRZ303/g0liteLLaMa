@@ -47,6 +47,22 @@ func NormalizeProfile(profile Profile) Profile {
 	return ProfileFromSelection(selection)
 }
 
+// normalizeStoredProfile migrates retired options only when loading saved state.
+func normalizeStoredProfile(profile Profile) Profile {
+	profile = NormalizeProfile(profile)
+	if profile.Runtime == RuntimeLiteRT {
+		delete(profile.OptionOverrides, "gpu-decode-steps-per-sync")
+		kept := profile.RemovedDefaults[:0]
+		for _, id := range profile.RemovedDefaults {
+			if id != "gpu-decode-steps-per-sync" {
+				kept = append(kept, id)
+			}
+		}
+		profile.RemovedDefaults = kept
+	}
+	return profile
+}
+
 func SelectionFromProfile(profile Profile) Selection {
 	return Selection{
 		Runtime: profile.Runtime, Backend: profile.Backend, Role: profile.Role,
@@ -99,7 +115,7 @@ func SameProfileKey(left, right ProfileKey) bool {
 func FindProfile(profiles []Profile, key ProfileKey) (Profile, bool) {
 	for index := len(profiles) - 1; index >= 0; index-- {
 		if SameProfileKey(KeyForProfile(profiles[index]), key) {
-			return NormalizeProfile(profiles[index]), true
+			return normalizeStoredProfile(profiles[index]), true
 		}
 	}
 	return Profile{}, false
@@ -124,7 +140,7 @@ func RemoveProfile(profiles []Profile, key ProfileKey) []Profile {
 func CloneProfiles(profiles []Profile) []Profile {
 	out := make([]Profile, len(profiles))
 	for index, profile := range profiles {
-		out[index] = NormalizeProfile(profile)
+		out[index] = normalizeStoredProfile(profile)
 	}
 	return out
 }

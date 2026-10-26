@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
+	"g0litellama/internal/litert"
 	"g0litellama/internal/platform"
 )
 
@@ -206,10 +208,15 @@ func (s *Supervisor) restoreRunnerDefinitionLocked(definition RunnerDefinition, 
 		RestartPolicy: definition.RestartPolicy,
 		LiteRT:        cloneLiteRTSettings(definition.LiteRT),
 	}
-	if spec.Launch && spec.Runtime == RuntimeLiteRT && spec.Role == RoleMain {
+	if spec.Launch && spec.Runtime == RuntimeLiteRT && (spec.Role == RoleMain || litert.IsNativeEmbeddingModel(spec.ModelPath)) {
 		spec.Command = withoutLiteRTConfigArguments(spec.Command)
 		if spec.LiteRT != nil {
 			spec.LiteRT.ConfigPath = ""
+			spec.LiteRT.CachePath = ""
+			spec.LiteRT.GPUDecodeStepsPerSync = 0
+			if !slices.Contains(spec.LiteRT.UpstreamDefaults, "gpuDecodeStepsPerSync") {
+				spec.LiteRT.UpstreamDefaults = append(spec.LiteRT.UpstreamDefaults, "gpuDecodeStepsPerSync")
+			}
 		}
 	}
 	normalized, err := s.normalizeRunnerSpec(spec, spec.ID)

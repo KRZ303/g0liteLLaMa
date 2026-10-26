@@ -43,6 +43,38 @@ func TestPerfectRankingForEveryRole(t *testing.T) {
 	}
 }
 
+func TestBenchmarkRankingQuotedIndexesAndCompleteness(t *testing.T) {
+	var content string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": content}}}})
+	}))
+	defer upstream.Close()
+	service := NewService(nil)
+	runner := Runner{ID: "main", Role: "main", ModelID: "model", Upstream: upstream.URL}
+	for _, format := range []string{"integer", "quoted", "mixed"} {
+		tokens := make([]any, DocumentCount)
+		for index := range tokens {
+			if format == "integer" || (format == "mixed" && index%2 == 0) {
+				tokens[index] = index
+			} else {
+				tokens[index] = fmt.Sprint(index)
+			}
+		}
+		encoded, _ := json.Marshal(tokens)
+		content = string(encoded)
+		got, err := service.requestMainRerank(context.Background(), runner, "query")
+		if err != nil || len(got) != DocumentCount || got[0] != 0 || got[DocumentCount-1] != DocumentCount-1 {
+			t.Fatalf("%s ranking = %v, %v", format, got, err)
+		}
+	}
+	for _, invalid := range []string{`[0]`, `[0,0]`, `["1.5"]`, `[-1]`} {
+		content = invalid
+		if _, err := service.requestMainRerank(context.Background(), runner, "query"); err == nil {
+			t.Fatalf("benchmark accepted %s", invalid)
+		}
+	}
+}
+
 func TestLiteRTMainBenchmarkUsesChatCompletionPath(t *testing.T) {
 	t.Parallel()
 

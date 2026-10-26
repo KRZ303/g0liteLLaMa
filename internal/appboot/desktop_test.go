@@ -28,6 +28,34 @@ import (
 	storesqlite "g0litellama/internal/store/sqlite"
 )
 
+func TestDesktopBootNeedsNoSelectedRuntime(t *testing.T) {
+	root := isolatedBootRoot(t)
+	var readiness strings.Builder
+	ctx, cancel := context.WithTimeout(context.Background(), bootStepBudget)
+	defer cancel()
+	err := Boot(ctx, Config{
+		Mode:               ModeDesktopService,
+		Addr:               "127.0.0.1:0",
+		AppRoot:            root,
+		AllowEphemeralPort: true,
+		Upstream:           platform.DefaultUpstreamURL,
+		LaunchRuntime:      true, // The CLI default must not require a runtime in desktop mode.
+		ReadinessWriter:    &readiness,
+		DesktopInput:       io.NopCloser(strings.NewReader("quit\n")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ready desktopReadiness
+	if err := json.Unmarshal([]byte(readiness.String()), &ready); err != nil {
+		t.Fatalf("decode desktop readiness: %v", err)
+	}
+	if ready.ProtocolVersion != desktopProtocolVersion || ready.BaseURL == "" {
+		t.Fatal("desktop did not emit readiness")
+	}
+	assertListenerClosed(t, strings.TrimPrefix(ready.BaseURL, "http://"))
+}
+
 func TestSelectLaunchModeRejectsIncompatibleFlags(t *testing.T) {
 	for _, test := range []struct {
 		name           string

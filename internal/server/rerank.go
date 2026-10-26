@@ -14,6 +14,7 @@ import (
 	"g0litellama/internal/control"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/proxyroute"
+	"g0litellama/internal/ranking"
 )
 
 const maxRerankUpstreamResponseBytes = 1 << 20
@@ -311,24 +312,24 @@ func parseRerankRanking(content string, documentCount int) ([]int, error) {
 	if start < 0 || end < start {
 		return nil, fmt.Errorf("main model rerank response did not contain a JSON ranking")
 	}
-	var ranking []int
-	if err := json.Unmarshal([]byte(content[start:end+1]), &ranking); err != nil {
+	ranked, err := ranking.DecodeTokens([]byte(content[start : end+1]))
+	if err != nil {
 		return nil, fmt.Errorf("decode main model ranking: %w", err)
 	}
-	if len(ranking) == 0 {
+	if len(ranked) == 0 {
 		return nil, fmt.Errorf("main model ranking returned no indexes")
 	}
 	seen := make([]bool, documentCount)
-	for _, index := range ranking {
+	for _, index := range ranked {
 		if index < 0 || index >= documentCount || seen[index] {
 			return nil, fmt.Errorf("main model ranking must contain each document index exactly once")
 		}
 		seen[index] = true
 	}
-	for index, ranked := range seen {
-		if !ranked {
-			ranking = append(ranking, index)
+	for index, present := range seen {
+		if !present {
+			ranked = append(ranked, index)
 		}
 	}
-	return ranking, nil
+	return ranked, nil
 }

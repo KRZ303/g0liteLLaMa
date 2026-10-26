@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"g0litellama/internal/litert"
 	"g0litellama/internal/server"
 )
 
@@ -103,7 +102,6 @@ func TestSupervisorEnforcesManagedLiteRTBoundary(t *testing.T) {
 		want   string
 	}{
 		{"dedicated reranker", "darwin", "arm64", func(spec *RunnerSpec) { spec.Role = RoleReranking }, "selected main runner"},
-		{"embedding without bridge", "darwin", "arm64", func(spec *RunnerSpec) { spec.Role = RoleEmbedding }, "bridge command"},
 		{"unsupported managed platform", "darwin", "amd64", func(*RunnerSpec) {}, "not available on darwin/amd64"},
 		{"NPU outside Windows", "darwin", "arm64", func(spec *RunnerSpec) {
 			spec.Backend = BackendNPU
@@ -113,18 +111,18 @@ func TestSupervisorEnforcesManagedLiteRTBoundary(t *testing.T) {
 		{"GPU decode on CPU", "darwin", "arm64", func(spec *RunnerSpec) {
 			spec.LiteRT.GPUDecodeStepsPerSync = 7
 			spec.LiteRT.UpstreamDefaults = []string{"maxNumTokens", "cache", "cpuThreadCount", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"}
-		}, "only for the GPU backend"},
+		}, "unsupported by the unmodified runtime"},
 		{"cache path without disk", "darwin", "arm64", func(spec *RunnerSpec) { spec.LiteRT.CachePath = "/tmp/cache" }, "cachePath"},
 		{"disk cache relative path", "darwin", "arm64", func(spec *RunnerSpec) {
 			spec.LiteRT.Cache = "disk"
 			spec.LiteRT.CachePath = "relative/cache"
 			spec.LiteRT.UpstreamDefaults = []string{"maxNumTokens", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"}
-		}, "absolute cachePath"},
+		}, "cachePath is unsupported"},
 		{"disk cache traversal", "darwin", "arm64", func(spec *RunnerSpec) {
 			spec.LiteRT.Cache = "disk"
 			spec.LiteRT.CachePath = "/tmp/cache/../escape"
 			spec.LiteRT.UpstreamDefaults = []string{"maxNumTokens", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"}
-		}, "clean cachePath"},
+		}, "cachePath is unsupported"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			spec := base
@@ -138,30 +136,8 @@ func TestSupervisorEnforcesManagedLiteRTBoundary(t *testing.T) {
 		})
 	}
 
-	bridge := base
-	bridge.ID = "embedding-bridge"
-	bridge.Role = RoleEmbedding
-	bridge.Executable = "/opt/embedding/bin/g0litellama-litert-embedding"
-	bridge.Command = []string{
-		bridge.Executable,
-		"-host", bridge.Host,
-		"-port", "9490",
-		"-engine", "/opt/embedding/bin/litert-embedding-engine",
-		"-model", bridge.ModelPath,
-		"-model-id", bridge.ModelID,
-		"-backend", "cpu",
-	}
 	runtimeSupervisor := New(Config{DisableDefaultLiteRT: true, PlatformOS: "darwin", PlatformArch: "arm64"})
 	t.Cleanup(runtimeSupervisor.Close)
-	if _, err := runtimeSupervisor.CreateRunner(bridge); err != nil {
-		t.Fatalf("explicit embedding bridge rejected: %v", err)
-	}
-	bridge.ID = "arbitrary-embedding-command"
-	bridge.Port = 9491
-	bridge.Command = []string{"/opt/other", "--serve"}
-	if _, err := runtimeSupervisor.CreateRunner(bridge); err == nil || !strings.Contains(err.Error(), "fixed bridge command") {
-		t.Fatalf("arbitrary bridge command error = %v", err)
-	}
 	external := RunnerSpec{
 		ID: "external-reranker", Runtime: RuntimeLiteRT, Role: RoleReranking, Backend: BackendCPU,
 		Launch: false, Upstream: "http://127.0.0.1:9491",
@@ -241,7 +217,7 @@ func TestSupervisorNormalizesManagedNPUAndDefaultDiskCache(t *testing.T) {
 	if settings == nil || settings.Backend != "npu" || settings.VisionBackend != "npu" || settings.AudioBackend != "npu" {
 		t.Fatalf("NPU settings = %#v", settings)
 	}
-	if settings.CachePath != litert.DefaultDiskCachePath(modelPath) {
+	if settings.CachePath != "" {
 		t.Fatalf("default cache path = %q", settings.CachePath)
 	}
 	if slices.Contains(settings.UpstreamDefaults, "visionBackend") || slices.Contains(settings.UpstreamDefaults, "audioBackend") {
@@ -3208,7 +3184,7 @@ func TestSupervisorLiteRTHelperProcess(t *testing.T) {
 		os.Exit(2)
 	}
 
-	if len(args) > 0 && args[0] == "serve" {
+	if len(args) > 0 && (args[0] == "serve" || strings.HasSuffix(args[0], "embedding_server.py")) {
 		serveHelperModelsEndpoint(args, os.Getenv("SUPERVISOR_LITERT_IGNORE_INTERRUPT") == "1")
 	}
 }

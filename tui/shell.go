@@ -300,21 +300,28 @@ func runtimeUseBadgeColor(alive int) string {
 }
 
 func (m Model) selectedChatRunner() (apidata.RunnerSnapshot, bool) {
+	if m.chatTarget() != "main" {
+		return apidata.RunnerSnapshot{}, false
+	}
 	if strings.TrimSpace(m.chatWorkspace.state.runnerID) != "" {
 		runner, ok := m.runnerByID(m.chatWorkspace.state.runnerID)
-		if !ok || runner.Role != m.chatTarget() {
+		if !ok || !chatRunnerEligible(runner) {
 			return apidata.RunnerSnapshot{}, false
 		}
 		return runner, true
 	}
-	return m.defaultChatRunnerForRole(m.chatTarget())
+	return m.defaultChatRunnerForRole("main")
+}
+
+func chatRunnerEligible(runner apidata.RunnerSnapshot) bool {
+	return runner.Role == "main" && runner.Launch && runner.Capabilities["chat"] != "false"
 }
 
 func (m Model) defaultChatRunnerForRole(role string) (apidata.RunnerSnapshot, bool) {
 	var fallbackRunner apidata.RunnerSnapshot
 	hasFallback := false
 	for _, runner := range m.snapshot.Runners {
-		if runner.Role != role {
+		if runner.Role != role || !chatRunnerEligible(runner) {
 			continue
 		}
 		if strings.EqualFold(runner.State, "running") {

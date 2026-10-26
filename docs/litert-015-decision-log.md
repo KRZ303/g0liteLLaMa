@@ -1,5 +1,23 @@
 # LiteRT-LM 0.15 decision log
 
+## Current Disposition Index — 2026-09-06
+
+This is a chronological evidence log. Runtime generations, model IDs, pending
+statements, and queue locations inside older receipts describe their recorded candidates.
+They do not describe the current machine or supersede later acceptance.
+
+- WU-03 through WU-11 are archived with their recorded capability boundaries.
+- WU-12 is accepted by the August 27 `[P12]` receipt, recorded in commit `fff899b`.
+- `[P12]` binds candidate `1492083`; it does not claim a new run against later commits.
+- WU-12 includes project-side Windows NPU preparation, not physical NPU acceptance.
+- WU-13 remains inactive until every external prerequisite is verified.
+- Production LiteRT embedding, dedicated reranking, audio, and target NPU acceptance remain unfulfilled in this repository's records.
+- No fresh upstream availability or physical runtime check ran during the September 6 review.
+
+Follow [the roadmap](roadmap.md) for current work. Preserve the historical receipts below.
+
+## Initial Integration Summary
+
 - Managed 0.15 installs apply one exact-hash, four-file compatibility transaction.
 - It covers Artisan GPU decode synchronization and explicit disk cache directory plumbing.
 - Source drift blocks activation.

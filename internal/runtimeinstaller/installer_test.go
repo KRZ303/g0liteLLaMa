@@ -16,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +50,7 @@ func TestListFiltersCandidatesAndReportsSelection(t *testing.T) {
 	if !got.Installed || !got.Selected {
 		t.Fatalf("installed/selected = %v/%v, want true/true", got.Installed, got.Selected)
 	}
-	if got.Platform != "darwin/arm64" || got.Version != "latest" || got.UpdateState != "check-on-update" {
+	if got.Platform != "darwin/arm64" || got.Version != managedLlamaRelease || got.UpdateState != "update-needed" {
 		t.Fatalf("platform/version/update = %q/%q/%q", got.Platform, got.Version, got.UpdateState)
 	}
 }
@@ -88,243 +87,10 @@ func TestLiteRTCandidatesMatchPublishedAPIWheels(t *testing.T) {
 				}
 				return
 			}
-			if len(got) != 1 || got[0].Key != test.key || got[0].SourcePackage != "litert-lm==0.15.0" {
-				t.Fatalf("LiteRT candidates = %#v, want %q at 0.15.0", got, test.key)
+			if len(got) != 1 || got[0].Key != test.key || got[0].SourcePackage != "litert-lm==0.18.1" {
+				t.Fatalf("LiteRT candidates = %#v, want %q at 0.18.1", got, test.key)
 			}
 		})
-	}
-}
-
-func TestLiteRTEmbeddingArtifactIsTruthfullyUnpublished(t *testing.T) {
-	installer := New(Config{Root: t.TempDir(), GOOS: "darwin", GOARCH: "arm64"})
-	candidates, err := installer.List(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	bridge := findCandidate(t, candidates, "litert-embedding-macos-arm64")
-	if bridge.Kind != KindLiteRTEmbedding || bridge.Installed || bridge.SourceURL != "" || bridge.SHA256 != "" {
-		t.Fatalf("bridge candidate = %#v", bridge)
-	}
-	if bridge.UnavailableReason != LiteRTEmbeddingArtifactUnavailable {
-		t.Fatalf("unavailable reason = %q", bridge.UnavailableReason)
-	}
-	if !reflect.DeepEqual(bridge.MissingPrerequisites, []string{LiteRTEmbeddingArtifactUnavailable}) {
-		t.Fatalf("missing prerequisites = %#v", bridge.MissingPrerequisites)
-	}
-	if _, err := installer.Install(context.Background(), bridge.Key); err == nil || !strings.Contains(err.Error(), LiteRTEmbeddingArtifactUnavailable) {
-		t.Fatalf("install error = %v", err)
-	}
-}
-
-func TestEmbeddingArtifactOutputNamesMatchPlatformContract(t *testing.T) {
-	for _, platform := range []struct {
-		goos   string
-		goarch string
-	}{
-		{goos: "darwin", goarch: "arm64"},
-		{goos: "linux", goarch: "amd64"},
-		{goos: "linux", goarch: "arm64"},
-		{goos: "windows", goarch: "amd64"},
-	} {
-		t.Run(platform.goos+"-"+platform.goarch, func(t *testing.T) {
-			got, err := embeddingArtifactOutputNames(platform.goos, platform.goarch)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := embeddingArtifactFixtureOutputNames(t, platform.goos, platform.goarch)
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("output names = %#v, want %#v", got, want)
-			}
-		})
-	}
-}
-
-func TestInstallLiteRTEmbeddingValidatesNoticesAndChecksumsBeforeCommit(t *testing.T) {
-	files := embeddingArtifactFiles(t, "darwin", "arm64")
-	files["PROVENANCE.json"] = embeddingProvenance(t, "darwin", "arm64", files)
-	checksums := embeddingChecksums(files)
-	library := "lib/libGemmaModelConstraintProvider.dylib"
-	librarySum := sha256.Sum256([]byte(files[library]))
-	tests := []struct {
-		name  string
-		edit  func(map[string]string)
-		match string
-	}{
-		{name: "missing license", edit: func(files map[string]string) { delete(files, "LICENSES/LiteRT-LM.txt") }, match: "LICENSES/LiteRT-LM.txt"},
-		{name: "missing notices", edit: func(files map[string]string) { delete(files, "THIRD_PARTY_NOTICES.txt") }, match: "THIRD_PARTY_NOTICES.txt"},
-		{name: "missing provenance", edit: func(files map[string]string) { delete(files, "PROVENANCE.json") }, match: "PROVENANCE.json"},
-		{name: "malformed provenance", edit: func(files map[string]string) { files["PROVENANCE.json"] = "{" }, match: "invalid PROVENANCE.json"},
-		{name: "mismatched provenance platform", edit: func(files map[string]string) {
-			files["PROVENANCE.json"] = strings.Replace(files["PROVENANCE.json"], `"arch":"arm64"`, `"arch":"amd64"`, 1)
-		}, match: "provenance platform"},
-		{name: "missing platform library", edit: func(files map[string]string) {
-			delete(files, library)
-		}, match: library},
-		{name: "mismatched provenance output", edit: func(files map[string]string) {
-			files["PROVENANCE.json"] = strings.Replace(files["PROVENANCE.json"], hex.EncodeToString(librarySum[:]), strings.Repeat("0", 64), 1)
-		}, match: "provenance output digest"},
-		{name: "wrong Bazel flags", edit: func(files map[string]string) {
-			files["PROVENANCE.json"] = strings.Replace(files["PROVENANCE.json"], "--macos_minimum_os=12.0", "--wrong", 1)
-		}, match: "frozen platform flags"},
-		{name: "missing checksums", edit: func(files map[string]string) { delete(files, "SHA256SUMS") }, match: "SHA256SUMS"},
-		{name: "mismatched checksum", edit: func(files map[string]string) {
-			files["SHA256SUMS"] = strings.Replace(files["SHA256SUMS"], checksums[0:64], strings.Repeat("0", 64), 1)
-		}, match: "checksum mismatch"},
-		{name: "valid artifact"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			target := filepath.Join(root, "litert-runtimes", "embedding-bridge", "fixture")
-			if err := os.MkdirAll(filepath.Join(target, "bin"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(target, "bin", "litert-embedding-engine"), []byte("old"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-
-			artifactFiles := make(map[string]string, len(files)+1)
-			for name, content := range files {
-				artifactFiles[name] = content
-			}
-			artifactFiles["SHA256SUMS"] = checksums
-			if test.edit != nil {
-				test.edit(artifactFiles)
-			}
-			archive := zipArchiveWithModes(t, artifactFiles, map[string]os.FileMode{
-				"bin/g0litellama-litert-embedding": 0o755,
-				"bin/litert-embedding-engine":      0o755,
-			})
-			sum := sha256.Sum256(archive)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write(archive)
-			}))
-			t.Cleanup(server.Close)
-			installer := New(Config{
-				Root: root, GOOS: "darwin", GOARCH: "arm64",
-				Definitions: []Definition{{
-					Key: "fixture", Kind: KindLiteRTEmbedding, Backend: "cpu", Folder: "fixture",
-					URL: server.URL, SHA256: "sha256:" + hex.EncodeToString(sum[:]), Archive: "zip",
-					PlatformOS: "darwin", PlatformArch: "arm64",
-				}},
-			})
-
-			candidate, err := installer.Install(context.Background(), "fixture")
-			if test.match != "" {
-				if err == nil || !strings.Contains(err.Error(), test.match) {
-					t.Fatalf("install error = %v, want %q", err, test.match)
-				}
-				if got := readFile(t, filepath.Join(target, "bin", "litert-embedding-engine")); got != "old" {
-					t.Fatalf("committed runtime changed to %q", got)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("install: %v", err)
-			}
-			if got := readFile(t, filepath.Join(candidate.TargetFolder, "THIRD_PARTY_NOTICES.txt")); got != "generated third-party notices" {
-				t.Fatalf("installed notices = %q", got)
-			}
-		})
-	}
-}
-
-func TestInstallLiteRTEmbeddingRejectsEachNonExecutablePOSIXBinary(t *testing.T) {
-	for _, nonExecutable := range []string{
-		"bin/g0litellama-litert-embedding",
-		"bin/litert-embedding-engine",
-	} {
-		t.Run(nonExecutable, func(t *testing.T) {
-			files := embeddingArtifactFiles(t, "darwin", "arm64")
-			files["PROVENANCE.json"] = embeddingProvenance(t, "darwin", "arm64", files)
-			files["SHA256SUMS"] = embeddingChecksums(files)
-			modes := map[string]os.FileMode{
-				"bin/g0litellama-litert-embedding": 0o755,
-				"bin/litert-embedding-engine":      0o755,
-			}
-			modes[nonExecutable] = 0o644
-			archive := zipArchiveWithModes(t, files, modes)
-			sum := sha256.Sum256(archive)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write(archive)
-			}))
-			t.Cleanup(server.Close)
-			installer := New(Config{
-				Root: t.TempDir(), GOOS: "darwin", GOARCH: "arm64",
-				Definitions: []Definition{{
-					Key: "fixture", Kind: KindLiteRTEmbedding, Folder: "fixture",
-					URL: server.URL, SHA256: hex.EncodeToString(sum[:]), Archive: "zip",
-					PlatformOS: "darwin", PlatformArch: "arm64",
-				}},
-			})
-
-			if _, err := installer.Install(context.Background(), "fixture"); err == nil || !strings.Contains(err.Error(), nonExecutable) {
-				t.Fatalf("install error = %v, want executable-mode rejection for %s", err, nonExecutable)
-			}
-		})
-	}
-}
-
-func TestInstallLiteRTEmbeddingAcceptsWindowsArtifactContract(t *testing.T) {
-	wantOutputs := []string{
-		"LICENSES/LiteRT-LM.txt",
-		"THIRD_PARTY_NOTICES.txt",
-		"bin/g0litellama-litert-embedding.exe",
-		"bin/litert-embedding-engine.exe",
-		"lib/libGemmaModelConstraintProvider.dll",
-		"lib/libLiteRt.dll",
-		"lib/libLiteRtTopKWebGpuSampler.dll",
-		"lib/libLiteRtWebGpuAccelerator.dll",
-		"lib/libwebgpu_dawn.dll",
-	}
-	files := embeddingArtifactFiles(t, "windows", "amd64")
-	files["PROVENANCE.json"] = embeddingProvenance(t, "windows", "amd64", files)
-	var provenance embeddingArtifactProvenance
-	if err := json.Unmarshal([]byte(files["PROVENANCE.json"]), &provenance); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(provenance.Bazel.Flags, []string{"--experimental_output_paths=strip"}) {
-		t.Fatalf("Windows Bazel flags = %#v", provenance.Bazel.Flags)
-	}
-	if len(provenance.Outputs) != len(wantOutputs) {
-		t.Fatalf("Windows outputs = %#v, want %#v", provenance.Outputs, wantOutputs)
-	}
-	for index, output := range provenance.Outputs {
-		wantMode := "0644"
-		if strings.HasPrefix(wantOutputs[index], "bin/") {
-			wantMode = "0755"
-		}
-		if output.Path != wantOutputs[index] || output.Mode != wantMode {
-			t.Fatalf("Windows output %d = %#v, want %s mode %s", index, output, wantOutputs[index], wantMode)
-		}
-	}
-	files["SHA256SUMS"] = embeddingChecksums(files)
-	modes := make(map[string]os.FileMode, len(files))
-	for name := range files {
-		modes[name] = 0o600
-	}
-	archive := zipArchiveWithModes(t, files, modes)
-	sum := sha256.Sum256(archive)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(archive)
-	}))
-	t.Cleanup(server.Close)
-	installer := New(Config{
-		Root: t.TempDir(), GOOS: "windows", GOARCH: "amd64",
-		Definitions: []Definition{{
-			Key: "fixture", Kind: KindLiteRTEmbedding, Folder: "fixture",
-			URL: server.URL, SHA256: hex.EncodeToString(sum[:]), Archive: "zip",
-			PlatformOS: "windows", PlatformArch: "amd64",
-		}},
-	})
-	candidate, err := installer.Install(context.Background(), "fixture")
-	if err != nil {
-		t.Fatalf("install Windows artifact: %v", err)
-	}
-	for _, name := range wantOutputs {
-		if _, err := os.Stat(filepath.Join(candidate.TargetFolder, filepath.FromSlash(name))); err != nil {
-			t.Fatalf("installed Windows output %s: %v", name, err)
-		}
 	}
 }
 
@@ -404,7 +170,7 @@ func TestInstallLlamaDownloadsVerifiesChecksumAndExtractsThroughTemp(t *testing.
 	}
 }
 
-func TestInstallLatestLlamaOpenVINOIncludesRuntimeDLLs(t *testing.T) {
+func TestInstallPinnedLlamaOpenVINOIncludesRuntimeDLLs(t *testing.T) {
 	root := t.TempDir()
 	llama := zipArchive(t, map[string]string{"llama-server.exe": "server"})
 	openvino := zipArchive(t, map[string]string{
@@ -417,10 +183,7 @@ func TestInstallLatestLlamaOpenVINOIncludesRuntimeDLLs(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/latest":
-			fmt.Fprintf(w, `{"assets":[{"name":"llama-b9999-bin-win-openvino-2026.2.1-x64.zip","browser_download_url":%q,"digest":"sha256:%s"}]}`,
-				server.URL+"/llama.zip", hex.EncodeToString(llamaSum[:]))
-		case "/llama.zip":
+		case "/llama-b9999-bin-win-openvino-2026.2.1-x64.zip":
 			_, _ = w.Write(llama)
 		case "/pypi/openvino/2026.2.1/json":
 			fmt.Fprintf(w, `{"urls":[{"filename":"openvino-2026.2.1-cp311-cp311-win_amd64.whl","url":%q,"digests":{"sha256":%q}}]}`,
@@ -437,18 +200,18 @@ func TestInstallLatestLlamaOpenVINOIncludesRuntimeDLLs(t *testing.T) {
 		Root:               root,
 		GOOS:               "windows",
 		GOARCH:             "amd64",
-		LlamaReleaseURL:    server.URL + "/latest",
 		OpenVINOPackageURL: server.URL + "/pypi/openvino",
 		Definitions: []Definition{{
 			Key: "win-openvino-x64", Kind: KindLlamaCPP, Backend: "openvino", Label: "Windows x64 OpenVINO",
-			Folder: "llama-win-openvino-x64", LatestAsset: "llama-*-bin-win-openvino-*-x64.zip", Archive: "zip",
+			Folder: "llama-win-openvino-x64", Archive: "zip",
+			URL: server.URL + "/llama-b9999-bin-win-openvino-2026.2.1-x64.zip", SHA256: hex.EncodeToString(llamaSum[:]),
 			PlatformOS: "windows", PlatformArch: "amd64", OpenVINORuntime: true,
 		}},
 	})
 
 	candidate, err := installer.Install(context.Background(), "win-openvino-x64")
 	if err != nil {
-		t.Fatalf("install latest OpenVINO runtime: %v", err)
+		t.Fatalf("install pinned OpenVINO runtime: %v", err)
 	}
 	if got := readFile(t, filepath.Join(candidate.TargetFolder, "llama-server.exe")); got != "server" {
 		t.Fatalf("llama-server = %q", got)
@@ -461,30 +224,67 @@ func TestInstallLatestLlamaOpenVINOIncludesRuntimeDLLs(t *testing.T) {
 	}
 }
 
-func TestDefaultLlamaDefinitionsUseLatestReleaseAssets(t *testing.T) {
+func TestDefaultLlamaDefinitionsPinOneReleaseForEveryPlatform(t *testing.T) {
+	prefix := "https://github.com/ggml-org/llama.cpp/releases/download/" + managedLlamaRelease + "/"
+	platforms := map[string]int{}
 	for _, def := range defaultDefinitions() {
 		if def.Kind != KindLlamaCPP {
 			continue
 		}
-		if def.LatestAsset == "" || strings.Contains(def.URL, "b9897") || strings.Contains(def.SHA256, "sha256:") {
-			t.Fatalf("llama definition is pinned instead of latest: %#v", def)
+		platforms[def.PlatformOS+"/"+def.PlatformArch]++
+		archives := append([]Archive{{URL: def.URL, SHA256: def.SHA256, Archive: def.Archive}}, def.Extras...)
+		for _, archive := range archives {
+			if !strings.HasPrefix(archive.URL, prefix) {
+				t.Fatalf("%s archive %q is not pinned to %s", def.Key, archive.URL, managedLlamaRelease)
+			}
+			if len(archive.SHA256) != 64 || strings.Trim(archive.SHA256, "0123456789abcdef") != "" {
+				t.Fatalf("%s archive %q has invalid SHA-256 %q", def.Key, archive.URL, archive.SHA256)
+			}
+		}
+	}
+	for _, platform := range []string{"darwin/arm64", "darwin/amd64", "windows/amd64", "windows/arm64", "linux/amd64", "linux/arm64"} {
+		if platforms[platform] == 0 {
+			t.Fatalf("no pinned llama.cpp runtime for %s: %v", platform, platforms)
 		}
 	}
 }
 
-func TestLatestLlamaAssetsAcceptsNewestReleaseList(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"assets":[{"name":"llama-b10590-bin-macos-arm64.tar.gz","browser_download_url":"https://example.invalid/llama.tar.gz","digest":"sha256:abc"}]}]`))
+func TestInstallLlamaFlattensCompanionLibrariesAndRecordsRelease(t *testing.T) {
+	root := t.TempDir()
+	server := tarGzArchive(t, map[string]string{"llama-b1/llama-server": "server"})
+	cudart := tarGzArchive(t, map[string]string{"cudart-llama-b1/libcublas.so.12": "cublas"})
+	serverSum := sha256.Sum256(server)
+	cudartSum := sha256.Sum256(cudart)
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/llama.tar.gz":
+			_, _ = w.Write(server)
+		case "/cudart.tar.gz":
+			_, _ = w.Write(cudart)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
-	t.Cleanup(server.Close)
+	t.Cleanup(httpServer.Close)
+	installer := New(Config{Root: root, GOOS: "linux", GOARCH: "amd64", Definitions: []Definition{{
+		Key: "linux-cuda12-x64", Kind: KindLlamaCPP, Backend: "cuda12", Label: "Linux CUDA",
+		Folder: "llama-linux-cuda-12.8-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
+		URL: httpServer.URL + "/llama.tar.gz", SHA256: hex.EncodeToString(serverSum[:]),
+		Extras: []Archive{{URL: httpServer.URL + "/cudart.tar.gz", SHA256: hex.EncodeToString(cudartSum[:]), Archive: "tar.gz", Flatten: true}},
+	}}})
 
-	installer := New(Config{Root: t.TempDir(), GOOS: "darwin", GOARCH: "arm64", LlamaReleaseURL: server.URL})
-	assets, err := installer.latestLlamaAssets(context.Background())
+	candidate, err := installer.Install(context.Background(), "linux-cuda12-x64")
 	if err != nil {
-		t.Fatalf("latest assets: %v", err)
+		t.Fatalf("install: %v", err)
 	}
-	if len(assets) != 1 || assets[0].Name != "llama-b10590-bin-macos-arm64.tar.gz" {
-		t.Fatalf("assets = %#v", assets)
+	if got := readFile(t, filepath.Join(candidate.TargetFolder, "llama-b1", "libcublas.so.12")); got != "cublas" {
+		t.Fatalf("companion library = %q, want next to llama-server", got)
+	}
+	if _, err := os.Stat(filepath.Join(candidate.TargetFolder, "cudart-llama-b1")); !os.IsNotExist(err) {
+		t.Fatalf("companion top-level directory left behind: %v", err)
+	}
+	if candidate.Version != managedLlamaRelease || candidate.UpdateState != "current" {
+		t.Fatalf("version/update = %q/%q, want %s/current", candidate.Version, candidate.UpdateState, managedLlamaRelease)
 	}
 }
 
@@ -784,7 +584,7 @@ func TestInstallLiteRTPinsUVToolDirsToRuntimeFolder(t *testing.T) {
 					binDir = strings.TrimPrefix(item, "UV_TOOL_BIN_DIR=")
 				}
 			}
-			if path != "/bin/uv" || strings.Join(args, " ") != "tool install --force --with litert-lm-api==0.15.0 --with litert-lm-builder==0.15.0 litert-lm==0.15.0" {
+			if path != "/bin/uv" || strings.Join(args, " ") != "tool install --force --with litert-lm-api==0.18.1 --with litert-lm-builder==0.18.1 --with ai-edge-litert==2.2.0 --with sentencepiece==0.2.2 litert-lm==0.18.1" {
 				t.Fatalf("command = %s %v", path, args)
 			}
 			if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -798,9 +598,9 @@ func TestInstallLiteRTPinsUVToolDirsToRuntimeFolder(t *testing.T) {
 		},
 		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.15.0\n", nil
+				return "litert-lm, version 0.18.1\n", nil
 			}
-			return "litert-lm-api=0.15.0\nlitert-lm-builder=0.15.0\n", nil
+			return "litert-lm-api=0.18.1\nlitert-lm-builder=0.18.1\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 
@@ -820,7 +620,7 @@ func TestValidateLiteRTAllowsColdStartBeyondThreeSeconds(t *testing.T) {
 	target := t.TempDir()
 	contract, source, _ := testLiteRTCompatibilityContract(t)
 	writeLiteRTEngineFixture(t, target, source)
-	if err := applyLiteRTCompatibility(target, contract); err != nil {
+	if err := recordLiteRTIntegrity(target, contract); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
@@ -836,12 +636,12 @@ func TestValidateLiteRTAllowsColdStartBeyondThreeSeconds(t *testing.T) {
 				defer timer.Stop()
 				select {
 				case <-timer.C:
-					return "litert-lm, version 0.15.0\n", nil
+					return "litert-lm, version 0.18.1\n", nil
 				case <-ctx.Done():
 					return "", ctx.Err()
 				}
 			}
-			return "litert-lm-api=0.15.0\nlitert-lm-builder=0.15.0\n", nil
+			return "litert-lm-api=0.18.1\nlitert-lm-builder=0.18.1\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 	if err := installer.validateLiteRT(context.Background(), target, false, liteRTInstallValidationTimeout); err != nil {
@@ -981,8 +781,8 @@ func TestManagedLiteRTSelectionResolvesOneCompleteGeneration(t *testing.T) {
 		receiptErr != nil || expectedReceiptErr != nil || !os.SameFile(receiptInfo, expectedReceiptInfo) ||
 		selected.Identity.PatchedEngine.Path == "" || selected.Identity.CompatibilityReceipt.Path == "" ||
 		selected.Identity.GenerationReceipt.SHA256 == "" || selected.Identity.PatchedEngine.SHA256 == "" ||
-		selected.Identity.CompatibilityReceipt.SHA256 == "" || selected.Identity.RuntimeVersion != "0.15.0" ||
-		selected.Identity.APIVersion != "0.15.0" || selected.Identity.BuilderVersion != "0.15.0" {
+		selected.Identity.CompatibilityReceipt.SHA256 == "" || selected.Identity.RuntimeVersion != "0.18.1" ||
+		selected.Identity.APIVersion != "0.18.1" || selected.Identity.BuilderVersion != "0.18.1" {
 		t.Fatalf("selected immutable identity = %#v", selected.Identity)
 	}
 	if generation == candidate.TargetFolder || filepath.Dir(generation) != filepath.Join(root, "litert-runtimes", liteRTGenerationRoot, candidate.Key) {
@@ -1014,7 +814,7 @@ func TestSelectLiteRTSyncsActivationDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLiteRTEngineFixture(t, target, source)
-	if err := applyLiteRTCompatibility(target, contract); err != nil {
+	if err := recordLiteRTIntegrity(target, contract); err != nil {
 		t.Fatal(err)
 	}
 	var synced []string
@@ -1052,7 +852,7 @@ func TestLiteRTCleanupDiagnosticSurvivesInstallerRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLiteRTEngineFixture(t, legacy, source)
-	if err := applyLiteRTCompatibility(legacy, contract); err != nil {
+	if err := recordLiteRTIntegrity(legacy, contract); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "litert-runtimes", ".selected"), []byte("litert-macos-arm64\n"), 0o644); err != nil {
@@ -1126,7 +926,7 @@ func TestSelectedLiteRTRejectsLegacyMutableSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLiteRTEngineFixture(t, legacy, source)
-	if err := applyLiteRTCompatibility(legacy, contract); err != nil {
+	if err := recordLiteRTIntegrity(legacy, contract); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "litert-runtimes", ".selected"), []byte("litert-macos-arm64\n"), 0o644); err != nil {
@@ -1152,7 +952,7 @@ func TestSelectLiteRTRejectsCompatibleMutableLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLiteRTEngineFixture(t, legacy, source)
-	if err := applyLiteRTCompatibility(legacy, contract); err != nil {
+	if err := recordLiteRTIntegrity(legacy, contract); err != nil {
 		t.Fatal(err)
 	}
 	selected := filepath.Join(root, "litert-runtimes", ".selected")
@@ -1395,7 +1195,7 @@ func TestInstallLiteRTValidatesPinnedComponentsBeforeAtomicUpgrade(t *testing.T)
 		LookupPath: func(string) (string, error) { return "/bin/uv", nil },
 		RunCommand: func(_ context.Context, _ string, args []string, env []string) error {
 			got := strings.Join(args, " ")
-			want := "tool install --force --with litert-lm-api==0.15.0 --with litert-lm-builder==0.15.0 litert-lm==0.15.0"
+			want := "tool install --force --with litert-lm-api==0.18.1 --with litert-lm-builder==0.18.1 --with ai-edge-litert==2.2.0 --with sentencepiece==0.2.2 litert-lm==0.18.1"
 			if got != want {
 				t.Fatalf("install arguments = %q, want %q", got, want)
 			}
@@ -1415,9 +1215,9 @@ func TestInstallLiteRTValidatesPinnedComponentsBeforeAtomicUpgrade(t *testing.T)
 		},
 		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.15.0\n", nil
+				return "litert-lm, version 0.18.1\n", nil
 			}
-			return "litert-lm-api=0.14.0\nlitert-lm-builder=0.15.0\n", nil
+			return "litert-lm-api=0.16.1\nlitert-lm-builder=0.18.1\n", nil
 		},
 	})
 
@@ -1455,14 +1255,15 @@ func TestInstallLiteRTInspectsEachPinnedComponentOnce(t *testing.T) {
 		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if len(args) == 1 && args[0] == "--version" {
 				counts["litert-lm"]++
-				return "litert-lm, version 0.15.0\n", nil
+				return "litert-lm, version 0.18.1\n", nil
 			}
 			script := strings.Join(args, " ")
 			versions := []string{}
-			for _, component := range []string{"litert-lm", "litert-lm-api", "litert-lm-builder"} {
+			for _, component := range []string{"litert-lm", "litert-lm-api", "litert-lm-builder", "ai-edge-litert", "sentencepiece"} {
 				if strings.Contains(script, "'"+component+"'") {
 					counts[component]++
-					versions = append(versions, component+"=0.15.0")
+					version := map[string]string{"ai-edge-litert": "2.2.0", "sentencepiece": "0.2.2"}[component]
+					versions = append(versions, component+"="+firstNonEmpty(version, "0.18.1"))
 				}
 			}
 			return strings.Join(versions, "\n") + "\n", nil
@@ -1504,9 +1305,9 @@ func TestListCachesBoundedLiteRTComponentValidation(t *testing.T) {
 			}
 			inspections++
 			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.15.0\n", nil
+				return "litert-lm, version 0.18.1\n", nil
 			}
-			return "litert-lm-api=0.15.0\nlitert-lm-builder=0.15.0\n", nil
+			return "litert-lm-api=0.18.1\nlitert-lm-builder=0.18.1\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 	if _, err := installer.Install(context.Background(), "litert-macos-arm64"); err != nil {
@@ -1523,9 +1324,9 @@ func TestListCachesBoundedLiteRTComponentValidation(t *testing.T) {
 	}
 }
 
-func TestInstallLiteRTAppliesGuardedCompatibilityBeforeCommit(t *testing.T) {
+func TestInstallLiteRTRecordsUnmodifiedSourcesBeforeCommit(t *testing.T) {
 	root := t.TempDir()
-	contract, source, patched := testLiteRTCompatibilityContract(t)
+	contract, source, _ := testLiteRTCompatibilityContract(t)
 	installer := New(Config{
 		Root: root, GOOS: "darwin", GOARCH: "arm64", LiteRTCompatibility: contract,
 		LookupPath: func(string) (string, error) { return "/bin/uv", nil },
@@ -1555,8 +1356,8 @@ func TestInstallLiteRTAppliesGuardedCompatibilityBeforeCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustReadBytes(t, engine); !bytes.Equal(got, patched) {
-		t.Fatalf("installed engine = %q, want %q", got, patched)
+	if got := mustReadBytes(t, engine); !bytes.Equal(got, source) {
+		t.Fatalf("installed engine = %q, want %q", got, source)
 	}
 	candidates, err := installer.List(context.Background())
 	if err != nil {
@@ -1627,7 +1428,7 @@ func TestListAndSelectRejectStaleLiteRTRuntime(t *testing.T) {
 			if len(args) == 1 && args[0] == "--version" {
 				return "litert-lm, version 0.14.0\n", nil
 			}
-			return "litert-lm-api=0.15.0\nlitert-lm-builder=0.15.0\n", nil
+			return "litert-lm-api=0.18.1\nlitert-lm-builder=0.18.1\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 
@@ -1658,7 +1459,7 @@ func TestListAndSelectRejectLiteRTRuntimeWithMismatchedCompatibilityReceipt(t *t
 		t.Fatal(err)
 	}
 	writeLiteRTEngineFixture(t, target, source)
-	if err := applyLiteRTCompatibility(target, contract); err != nil {
+	if err := recordLiteRTIntegrity(target, contract); err != nil {
 		t.Fatal(err)
 	}
 	receipt := filepath.Join(target, liteRTCompatibilityMarker)
@@ -1684,155 +1485,74 @@ func TestListAndSelectRejectLiteRTRuntimeWithMismatchedCompatibilityReceipt(t *t
 	}
 }
 
-func TestApplyLiteRTCompatibilityPatchesFourFilesAndIsIdempotent(t *testing.T) {
+func TestRecordLiteRTIntegrityLeavesEveryUpstreamModuleUnchanged(t *testing.T) {
 	target := t.TempDir()
-	contract, source, patched := testLiteRTCompatibilityContract(t)
-	engine := writeLiteRTEngineFixture(t, target, source)
-	writes := 0
-	writer := func(path string, data []byte, mode os.FileMode) error {
-		writes++
-		return atomicReplaceFile(path, data, mode)
-	}
-
-	if err := applyLiteRTCompatibilityWithWriter(target, contract, writer); err != nil {
-		t.Fatalf("apply compatibility: %v", err)
+	contract, source, _ := testLiteRTCompatibilityContract(t)
+	writeLiteRTEngineFixture(t, target, source)
+	if err := recordLiteRTIntegrity(target, contract); err != nil {
+		t.Fatal(err)
 	}
 	for _, path := range testLiteRTModulePaths(target) {
-		if got := mustReadBytes(t, path); !bytes.Equal(got, patched) {
-			t.Fatalf("patched module %q = %q, want %q", path, got, patched)
+		if got := mustReadBytes(t, path); !bytes.Equal(got, source) {
+			t.Fatalf("upstream module %s changed", path)
 		}
 	}
-	if writes != 5 {
-		t.Fatalf("atomic writes = %d, want four modules and one receipt", writes)
+	if err := recordLiteRTIntegrity(target, contract); err != nil {
+		t.Fatalf("idempotent recording: %v", err)
 	}
-	writes = 0
-	if err := applyLiteRTCompatibilityWithWriter(target, contract, writer); err != nil {
-		t.Fatalf("idempotent compatibility apply: %v", err)
-	}
-	if writes != 0 {
-		t.Fatalf("idempotent apply performed %d writes", writes)
-	}
-	if err := validateLiteRTCompatibility(target, contract); err != nil {
-		t.Fatalf("validate compatibility: %v", err)
+	if err := validateLiteRTIntegrity(target, contract); err != nil {
+		t.Fatal(err)
 	}
 	receipt := filepath.Join(target, liteRTCompatibilityMarker)
-	validReceipt := mustReadBytes(t, receipt)
-	if err := os.WriteFile(receipt, append(validReceipt, []byte("unexpected")...), 0o600); err != nil {
+	if err := os.WriteFile(receipt, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateLiteRTCompatibility(target, contract); err == nil {
-		t.Fatal("mismatched compatibility receipt accepted")
-	}
-	if err := os.WriteFile(receipt, validReceipt, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if matches, err := filepath.Glob(filepath.Join(filepath.Dir(engine), ".engine.py.compat-*")); err != nil || len(matches) != 0 {
-		t.Fatalf("compatibility temp files = %v, err = %v", matches, err)
-	}
-
-	if err := os.WriteFile(engine, []byte("unexpected upstream source\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := applyLiteRTCompatibility(target, contract); err == nil || !strings.Contains(err.Error(), "source SHA-256") {
-		t.Fatalf("mismatched source error = %v", err)
+	if err := recordLiteRTIntegrity(target, contract); err == nil {
+		t.Fatal("mismatched receipt was overwritten")
 	}
 }
 
-func TestApplyLiteRTCompatibilityPreparesEveryPostimageBeforeMutation(t *testing.T) {
+func TestRecordLiteRTIntegrityChecksEveryModuleBeforeReceipt(t *testing.T) {
 	target := t.TempDir()
 	contract, source, _ := testLiteRTCompatibilityContract(t)
 	writeLiteRTEngineFixture(t, target, source)
 	paths := testLiteRTModulePaths(target)
-	if err := os.WriteFile(paths[len(paths)-1], []byte("unexpected source\n"), 0o644); err != nil {
+	if err := os.WriteFile(paths[len(paths)-1], []byte("modified upstream"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	writes := 0
-	err := applyLiteRTCompatibilityWithWriter(target, contract, func(path string, data []byte, mode os.FileMode) error {
-		writes++
-		return atomicReplaceFile(path, data, mode)
-	})
-	if err == nil || !strings.Contains(err.Error(), "source SHA-256") {
-		t.Fatalf("preimage mismatch error = %v", err)
+	if err := recordLiteRTIntegrity(target, contract); err == nil || !strings.Contains(err.Error(), "source SHA-256") {
+		t.Fatalf("source mismatch error = %v", err)
 	}
-	if writes != 0 {
-		t.Fatalf("preimage mismatch performed %d writes", writes)
+	if _, err := os.Stat(filepath.Join(target, liteRTCompatibilityMarker)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("receipt exists after source rejection: %v", err)
 	}
 	for _, path := range paths[:len(paths)-1] {
 		if got := mustReadBytes(t, path); !bytes.Equal(got, source) {
-			t.Fatalf("module %q mutated before preparation completed", path)
+			t.Fatalf("upstream module %s changed", path)
 		}
 	}
 }
 
-func TestApplyLiteRTCompatibilityRollsBackLaterFileFailure(t *testing.T) {
-	target := t.TempDir()
-	contract, source, _ := testLiteRTCompatibilityContract(t)
-	writeLiteRTEngineFixture(t, target, source)
-	paths := testLiteRTModulePaths(target)
-	writes := 0
-	injected := errors.New("injected later-file failure")
-	err := applyLiteRTCompatibilityWithWriter(target, contract, func(path string, data []byte, mode os.FileMode) error {
-		writes++
-		if writes == 3 {
-			return injected
-		}
-		return atomicReplaceFile(path, data, mode)
-	})
-	if !errors.Is(err, injected) {
-		t.Fatalf("apply error = %v, want injected failure", err)
-	}
-	for _, path := range paths {
-		if got := mustReadBytes(t, path); !bytes.Equal(got, source) {
-			t.Fatalf("module %q was not rolled back: %q", path, got)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(target, liteRTCompatibilityMarker)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("receipt exists after rollback: %v", err)
-	}
-}
-
-func TestApplyLiteRTCompatibilityRollsBackReceiptFailure(t *testing.T) {
-	target := t.TempDir()
-	contract, source, _ := testLiteRTCompatibilityContract(t)
-	writeLiteRTEngineFixture(t, target, source)
-	injected := errors.New("injected receipt failure")
-	err := applyLiteRTCompatibilityWithWriter(target, contract, func(path string, data []byte, mode os.FileMode) error {
-		if path == filepath.Join(target, liteRTCompatibilityMarker) {
-			return injected
-		}
-		return atomicReplaceFile(path, data, mode)
-	})
-	if !errors.Is(err, injected) {
-		t.Fatalf("apply error = %v, want injected failure", err)
-	}
-	for _, path := range testLiteRTModulePaths(target) {
-		if got := mustReadBytes(t, path); !bytes.Equal(got, source) {
-			t.Fatalf("module %q was not rolled back: %q", path, got)
-		}
-	}
-}
-
-func TestValidateLiteRTCompatibilityDetectsEveryPatchedFileTamper(t *testing.T) {
+func TestValidateLiteRTIntegrityDetectsEveryModuleTamper(t *testing.T) {
 	contract, source, _ := testLiteRTCompatibilityContract(t)
 	for index := range testLiteRTInstalledModulePaths {
-		t.Run(filepath.Base(testLiteRTInstalledModulePaths[index]), func(t *testing.T) {
+		t.Run(testLiteRTInstalledModulePaths[index], func(t *testing.T) {
 			target := t.TempDir()
 			writeLiteRTEngineFixture(t, target, source)
-			if err := applyLiteRTCompatibility(target, contract); err != nil {
+			if err := recordLiteRTIntegrity(target, contract); err != nil {
 				t.Fatal(err)
 			}
-			path := testLiteRTModulePaths(target)[index]
-			if err := os.WriteFile(path, []byte("tampered\n"), 0o644); err != nil {
+			if err := os.WriteFile(testLiteRTModulePaths(target)[index], []byte("tampered"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := validateLiteRTCompatibility(target, contract); err == nil || !strings.Contains(err.Error(), "source SHA-256") {
-				t.Fatalf("tampered module error = %v", err)
+			if err := validateLiteRTIntegrity(target, contract); err == nil || !strings.Contains(err.Error(), "source SHA-256") {
+				t.Fatalf("tamper error = %v", err)
 			}
 		})
 	}
 }
 
-func TestApplyLiteRTCompatibilityRequiresOfficialUpstreamCommit(t *testing.T) {
+func TestRecordLiteRTIntegrityRequiresOfficialUpstreamCommit(t *testing.T) {
 	target := t.TempDir()
 	contract, source, _ := testLiteRTCompatibilityContract(t)
 	var decoded map[string]any
@@ -1845,59 +1565,12 @@ func TestApplyLiteRTCompatibilityRequiresOfficialUpstreamCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLiteRTEngineFixture(t, target, source)
-
-	if err := applyLiteRTCompatibility(target, contract); err == nil || !strings.Contains(err.Error(), "upstream commit") {
-		t.Fatalf("wrong upstream commit error = %v", err)
+	if err := recordLiteRTIntegrity(target, contract); err == nil || !strings.Contains(err.Error(), "upstream commit") {
+		t.Fatalf("upstream commit error = %v", err)
 	}
 }
 
-func TestApplyLiteRTCompatibilityRequiresExactPostimageHash(t *testing.T) {
-	target := t.TempDir()
-	contract, source, _ := testLiteRTCompatibilityContract(t)
-	var decoded map[string]any
-	if err := json.Unmarshal(contract, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	patches := decoded["patches"].([]any)
-	patches[0].(map[string]any)["afterSha256"] = strings.Repeat("0", sha256.Size*2)
-	contract, err := json.Marshal(decoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeLiteRTEngineFixture(t, target, source)
-
-	if err := applyLiteRTCompatibility(target, contract); err == nil || !strings.Contains(err.Error(), "patched source SHA-256") {
-		t.Fatalf("wrong postimage error = %v", err)
-	}
-}
-
-func TestApplyLiteRTCompatibilityRequiresOneExactReplacement(t *testing.T) {
-	target := t.TempDir()
-	old := "before engine creation\n"
-	newValue := "apply gpu decode steps\nbefore engine creation\n"
-	source := []byte(old + old)
-	patched := bytes.Replace(source, []byte(old), []byte(newValue), 1)
-	before := sha256.Sum256(source)
-	after := sha256.Sum256(patched)
-	patches := testLiteRTCompatibilityPatches(source, patched)
-	patches[0]["beforeSha256"] = hex.EncodeToString(before[:])
-	patches[0]["afterSha256"] = hex.EncodeToString(after[:])
-	patches[0]["replacements"] = []map[string]string{{"old": old, "new": newValue}}
-	contract, err := json.Marshal(map[string]any{
-		"schemaVersion": 2, "packageVersion": managedLiteRTVersion, "upstreamCommit": managedLiteRTCommit,
-		"patches": patches,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeLiteRTEngineFixture(t, target, source)
-
-	if err := applyLiteRTCompatibility(target, contract); err == nil || !strings.Contains(err.Error(), "is 2, want 1") {
-		t.Fatalf("duplicate replacement error = %v", err)
-	}
-}
-
-func TestApplyLiteRTCompatibilityRejectsSymlinkedManagedPath(t *testing.T) {
+func TestRecordLiteRTIntegrityRejectsSymlinkedManagedPath(t *testing.T) {
 	target := t.TempDir()
 	victim := t.TempDir()
 	contract, source, _ := testLiteRTCompatibilityContract(t)
@@ -1905,12 +1578,12 @@ func TestApplyLiteRTCompatibilityRejectsSymlinkedManagedPath(t *testing.T) {
 	if err := os.Symlink(filepath.Join(victim, "tool"), filepath.Join(target, "tool")); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyLiteRTCompatibility(target, contract); err == nil || !strings.Contains(err.Error(), "symlink") {
+	if err := recordLiteRTIntegrity(target, contract); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("symlinked source error = %v", err)
 	}
 }
 
-func TestApplyLiteRTCompatibilityRejectsSymlinkedReceipt(t *testing.T) {
+func TestRecordLiteRTIntegrityRejectsSymlinkedReceipt(t *testing.T) {
 	target := t.TempDir()
 	victim := filepath.Join(t.TempDir(), "receipt.json")
 	contract, source, _ := testLiteRTCompatibilityContract(t)
@@ -1921,7 +1594,7 @@ func TestApplyLiteRTCompatibilityRejectsSymlinkedReceipt(t *testing.T) {
 	if err := os.Symlink(victim, filepath.Join(target, liteRTCompatibilityMarker)); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyLiteRTCompatibility(target, contract); err == nil || !strings.Contains(err.Error(), "receipt is not a regular file") {
+	if err := recordLiteRTIntegrity(target, contract); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("symlinked receipt error = %v", err)
 	}
 	if got := readFile(t, victim); got != "victim\n" {
@@ -1929,7 +1602,7 @@ func TestApplyLiteRTCompatibilityRejectsSymlinkedReceipt(t *testing.T) {
 	}
 }
 
-func TestApplyLiteRTCompatibilityRejectsUnsafeAndAmbiguousModulePaths(t *testing.T) {
+func TestRecordLiteRTIntegrityRejectsUnsafeAndAmbiguousModulePaths(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		mutate  func(map[string]any)
@@ -1939,14 +1612,14 @@ func TestApplyLiteRTCompatibilityRejectsUnsafeAndAmbiguousModulePaths(t *testing
 		{
 			name: "traversal",
 			mutate: func(contract map[string]any) {
-				contract["patches"].([]any)[0].(map[string]any)["installedModulePath"] = "../engine.py"
+				contract["modules"].([]any)[0].(map[string]any)["installedModulePath"] = "../engine.py"
 			},
 			match: "module path",
 		},
 		{
 			name: "duplicate",
 			mutate: func(contract map[string]any) {
-				patches := contract["patches"].([]any)
+				patches := contract["modules"].([]any)
 				patches[1].(map[string]any)["installedModulePath"] = patches[0].(map[string]any)["installedModulePath"]
 			},
 			match: "duplicate",
@@ -1982,7 +1655,7 @@ func TestApplyLiteRTCompatibilityRejectsUnsafeAndAmbiguousModulePaths(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := applyLiteRTCompatibility(target, contractData); err == nil || !strings.Contains(err.Error(), test.match) {
+			if err := recordLiteRTIntegrity(target, contractData); err == nil || !strings.Contains(err.Error(), test.match) {
 				t.Fatalf("unsafe contract error = %v, want %q", err, test.match)
 			}
 		})
@@ -1993,49 +1666,33 @@ var testLiteRTInstalledModulePaths = []string{
 	"litert_lm/engine.py",
 	"litert_lm_cli/config_schema.json",
 	"litert_lm_cli/config.py",
-	"litert_lm_cli/commands/serve_util.py",
+	"litert_lm_cli/commands/serve/util.py",
+	"litert_lm/embedding_engine.py",
+	"litert_lm_cli/commands/serve/openai_embeddings.py",
 }
 
 var testLiteRTSourcePaths = []string{
 	"python/litert_lm/engine.py",
 	"python/litert_lm_cli/config_schema.json",
 	"python/litert_lm_cli/config.py",
-	"python/litert_lm_cli/commands/serve_util.py",
+	"python/litert_lm_cli/commands/serve/util.py",
+	"python/litert_lm/embedding_engine.py",
+	"python/litert_lm_cli/commands/serve/openai_embeddings.py",
 }
 
 func testLiteRTCompatibilityContract(t *testing.T) ([]byte, []byte, []byte) {
 	t.Helper()
-	source := []byte("before engine creation\n")
-	patched := []byte("apply gpu decode steps\nbefore engine creation\n")
-	contract := map[string]any{
-		"schemaVersion":  2,
-		"packageVersion": "0.15.0",
-		"upstreamCommit": "2117fc4314670e00047bc8469783f02a68c33f0c",
-		"patches":        testLiteRTCompatibilityPatches(source, patched),
+	source := []byte("official upstream engine creation\n")
+	digest := sha256.Sum256(source)
+	modules := make([]map[string]any, len(testLiteRTInstalledModulePaths))
+	for index := range modules {
+		modules[index] = map[string]any{"sourcePath": testLiteRTSourcePaths[index], "installedModulePath": testLiteRTInstalledModulePaths[index], "sha256": hex.EncodeToString(digest[:])}
 	}
-	data, err := json.Marshal(contract)
+	data, err := json.Marshal(map[string]any{"schemaVersion": 3, "packageVersion": managedLiteRTVersion, "upstreamCommit": managedLiteRTCommit, "modules": modules})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return data, source, patched
-}
-
-func testLiteRTCompatibilityPatches(source, patched []byte) []map[string]any {
-	before := sha256.Sum256(source)
-	after := sha256.Sum256(patched)
-	patches := make([]map[string]any, len(testLiteRTInstalledModulePaths))
-	for index := range patches {
-		patches[index] = map[string]any{
-			"sourcePath":          testLiteRTSourcePaths[index],
-			"installedModulePath": testLiteRTInstalledModulePaths[index],
-			"beforeSha256":        hex.EncodeToString(before[:]),
-			"afterSha256":         hex.EncodeToString(after[:]),
-			"replacements": []map[string]string{{
-				"old": "before engine creation\n", "new": "apply gpu decode steps\nbefore engine creation\n",
-			}},
-		}
-	}
-	return patches
+	return data, source, source
 }
 
 func writeLiteRTGenerationSelectionFixture(t *testing.T, root, candidate string) string {
@@ -2148,9 +1805,9 @@ func readFile(t *testing.T, path string) string {
 
 func validLiteRTInspectCommand(_ context.Context, _ string, args []string, _ []string) (string, error) {
 	if len(args) == 1 && args[0] == "--version" {
-		return "litert-lm, version 0.15.0\n", nil
+		return "litert-lm, version 0.18.1\n", nil
 	}
-	return "litert-lm-api=0.15.0\nlitert-lm-builder=0.15.0\n", nil
+	return "litert-lm-api=0.18.1\nlitert-lm-builder=0.18.1\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 }
 
 func llamaTarGz(t *testing.T) []byte {
@@ -2202,6 +1859,28 @@ func TestExtractTarEntryRejectsWriteThroughSymlink(t *testing.T) {
 	}
 }
 
+func tarGzArchive(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, content := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func zipArchive(t *testing.T, files map[string]string) []byte {
 	t.Helper()
 	var buffer bytes.Buffer
@@ -2244,146 +1923,4 @@ func zipArchiveWithModes(t *testing.T, files map[string]string, modes map[string
 		t.Fatal(err)
 	}
 	return buffer.Bytes()
-}
-
-func embeddingArtifactFixtureOutputNames(t *testing.T, goos, goarch string) []string {
-	t.Helper()
-	var libraries []string
-	switch goos + "/" + goarch {
-	case "darwin/arm64":
-		libraries = []string{
-			"lib/libGemmaModelConstraintProvider.dylib",
-			"lib/libLiteRt.dylib",
-			"lib/libLiteRtMetalAccelerator.dylib",
-			"lib/libLiteRtTopKMetalSampler.dylib",
-			"lib/libLiteRtTopKWebGpuSampler.dylib",
-			"lib/libLiteRtWebGpuAccelerator.dylib",
-			"lib/libwebgpu_dawn.dylib",
-		}
-	case "linux/amd64", "linux/arm64":
-		libraries = []string{
-			"lib/libGemmaModelConstraintProvider.so",
-			"lib/libLiteRt.so",
-			"lib/libLiteRtTopKWebGpuSampler.so",
-			"lib/libLiteRtWebGpuAccelerator.so",
-			"lib/libwebgpu_dawn.so",
-		}
-	case "windows/amd64":
-		libraries = []string{
-			"lib/libGemmaModelConstraintProvider.dll",
-			"lib/libLiteRt.dll",
-			"lib/libLiteRtTopKWebGpuSampler.dll",
-			"lib/libLiteRtWebGpuAccelerator.dll",
-			"lib/libwebgpu_dawn.dll",
-		}
-	default:
-		t.Fatalf("unsupported fixture platform %s/%s", goos, goarch)
-	}
-	outputs := []string{
-		"LICENSES/LiteRT-LM.txt",
-		"THIRD_PARTY_NOTICES.txt",
-		filepath.ToSlash(filepath.Join("bin", executableNameForOS("g0litellama-litert-embedding", goos))),
-		filepath.ToSlash(filepath.Join("bin", executableNameForOS("litert-embedding-engine", goos))),
-	}
-	return append(outputs, libraries...)
-}
-
-func embeddingArtifactFiles(t *testing.T, goos, goarch string) map[string]string {
-	t.Helper()
-	names := embeddingArtifactFixtureOutputNames(t, goos, goarch)
-	files := make(map[string]string, len(names))
-	for _, name := range names {
-		files[name] = "content for " + name
-	}
-	files[filepath.ToSlash(filepath.Join("bin", executableNameForOS("g0litellama-litert-embedding", goos)))] = "bridge"
-	files[filepath.ToSlash(filepath.Join("bin", executableNameForOS("litert-embedding-engine", goos)))] = "engine"
-	files["LICENSES/LiteRT-LM.txt"] = "Apache License 2.0"
-	files["THIRD_PARTY_NOTICES.txt"] = "generated third-party notices"
-	return files
-}
-
-func embeddingChecksums(files map[string]string) string {
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	var lines []string
-	for _, name := range names {
-		sum := sha256.Sum256([]byte(files[name]))
-		lines = append(lines, hex.EncodeToString(sum[:])+"  "+name)
-	}
-	return strings.Join(lines, "\n") + "\n"
-}
-
-func embeddingProvenance(t *testing.T, goos, goarch string, files map[string]string) string {
-	t.Helper()
-	deploymentTarget := any(nil)
-	flags := []string{}
-	if goos == "darwin" {
-		deploymentTarget = "12.0"
-		flags = []string{
-			"--macos_minimum_os=12.0",
-			"--host_macos_minimum_os=12.0",
-			"--action_env=MACOSX_DEPLOYMENT_TARGET=12.0",
-			"--host_action_env=MACOSX_DEPLOYMENT_TARGET=12.0",
-			"--copt=-mmacosx-version-min=12.0",
-			"--linkopt=-mmacosx-version-min=12.0",
-		}
-	} else if goos == "windows" {
-		flags = []string{"--experimental_output_paths=strip"}
-	}
-	outputNames := embeddingArtifactFixtureOutputNames(t, goos, goarch)
-	outputs := make([]map[string]string, 0, len(outputNames))
-	for _, name := range outputNames {
-		sum := sha256.Sum256([]byte(files[name]))
-		mode := "0644"
-		if strings.HasPrefix(name, "bin/") {
-			mode = "0755"
-		}
-		outputs = append(outputs, map[string]string{"path": name, "sha256": hex.EncodeToString(sum[:]), "mode": mode})
-	}
-	value := map[string]any{
-		"schemaVersion": 2,
-		"platform":      map[string]any{"os": goos, "arch": goarch, "deploymentTarget": deploymentTarget},
-		"upstream":      map[string]any{"repository": "https://github.com/google-ai-edge/LiteRT-LM", "tag": "v0.15.0", "commit": "2117fc4314670e00047bc8469783f02a68c33f0c"},
-		"inputs": map[string]any{
-			"overlay": embeddingProvenanceInputs("python/g0litellama_embedding/BUILD", "python/g0litellama_embedding/main.cc"),
-			"go":      embeddingProvenanceInputs("cmd/g0litellama-litert-embedding/main.go", "go.mod", "go.sum", "internal/litertembedding/bridge.go"),
-			"build": embeddingProvenanceInputs(
-				"native/litert-embedding/notice-exclusions.json",
-				"native/litert-embedding/source-contract.json",
-				"scripts/build-litert-embedding-fixture.sh",
-				"scripts/check-litert-v015-source-contract.py",
-				"scripts/litert-embedding-artifact.py",
-			),
-		},
-		"toolchains": map[string]any{
-			"bazel":  map[string]any{"path": "/toolchains/bazel", "version": "bazel 9.2.0", "sha256": strings.Repeat("2", 64)},
-			"go":     map[string]any{"path": "/toolchains/go", "version": "go1.26.4", "sha256": strings.Repeat("3", 64)},
-			"python": map[string]any{"path": "/toolchains/python3", "version": "Python 3.9", "sha256": strings.Repeat("4", 64)},
-		},
-		"bazel":   map[string]any{"target": "//python/g0litellama_embedding:litert-embedding-engine", "flags": flags, "closureLabelsSha256": strings.Repeat("1", 64)},
-		"outputs": outputs,
-	}
-	data, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
-
-func embeddingProvenanceInputs(paths ...string) map[string]any {
-	files := make([]map[string]string, 0, len(paths))
-	aggregate := sha256.New()
-	for _, name := range paths {
-		sum := sha256.Sum256([]byte(name))
-		digest := hex.EncodeToString(sum[:])
-		files = append(files, map[string]string{"path": name, "sha256": digest})
-		_, _ = aggregate.Write([]byte(name))
-		_, _ = aggregate.Write([]byte{0})
-		_, _ = aggregate.Write([]byte(digest))
-		_, _ = aggregate.Write([]byte{'\n'})
-	}
-	return map[string]any{"sha256": hex.EncodeToString(aggregate.Sum(nil)), "files": files}
 }

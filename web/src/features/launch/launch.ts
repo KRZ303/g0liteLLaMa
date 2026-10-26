@@ -146,16 +146,6 @@ export interface LaunchAPI {
   recover(confirmationId: string): Promise<RecoveryResult>;
 }
 
-export function validateGPUDecodeSteps(value: string): string {
-  value = value.trim();
-  if (value === '') return '';
-  if (!/^-?\d+$/.test(value)) return 'GPU decode steps must be an integer.';
-  const steps = BigInt(value);
-  if (steps < 1n) return 'GPU decode steps must be at least 1.';
-  if (steps > 9223372036854775807n) return 'GPU decode steps exceed the supported integer range.';
-  return '';
-}
-
 export function createLaunchAPI(client: ApiClient): LaunchAPI {
   const json = (body: unknown): RequestInit => ({
     method: 'POST',

@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"g0litellama/tui/apidata"
 )
 
 func (m Model) updateChatMouse(x int, y int) (tea.Model, tea.Cmd) {
@@ -227,7 +228,7 @@ func (m Model) updateChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handleChatSettingsKey(msg tea.KeyPressMsg) bool {
-	if !m.chatWorkspace.state.settingsOpen {
+	if !m.chatWorkspace.state.settingsOpen && m.chatWorkspace.state.settingsDropdown == "" {
 		return false
 	}
 	if msg.Key().Code != tea.KeyUp && msg.Key().Code != tea.KeyDown && msg.Key().Code != tea.KeyTab && msg.Key().Code != tea.KeyEnter {
@@ -271,41 +272,12 @@ func (m *Model) handleChatSettingsKey(msg tea.KeyPressMsg) bool {
 	return true
 }
 
-func (m *Model) cycleChatTarget(delta int) {
-	roles := []string{"main", "embedding", "reranking"}
-	current := 0
-	for index, role := range roles {
-		if role == m.chatTarget() {
-			current = index
-			break
-		}
-	}
-	next := (current + delta + len(roles)) % len(roles)
-	m.chatWorkspace.state.targetRole = roles[next]
-	m.chatWorkspace.state.targetDropdown = false
-}
-
-func (m *Model) selectChatTargetByKey(value string) bool {
-	targets := map[string]string{
-		"1": "main",
-		"m": "main",
-		"2": "embedding",
-		"e": "embedding",
-		"3": "reranking",
-		"r": "reranking",
-	}
-	role, ok := targets[strings.ToLower(value)]
-	if !ok {
-		return false
-	}
-	m.chatWorkspace.state.targetRole = role
-	m.chatWorkspace.state.targetDropdown = false
-	return true
-}
-
 func (m Model) chatStatusLine() string {
-	route := runnerRoleRoute(m.chatTarget())
+	route := runnerRoleRoute("main")
 	modelID := "not configured"
+	if m.chatTarget() != "main" {
+		modelID = "legacy " + m.chatTarget() + "; choose a main runner"
+	}
 	if runner, ok := m.selectedChatRunner(); ok {
 		modelID = fallback(runner.ModelID, runner.ID) + " " + runner.ID
 	}
@@ -368,47 +340,6 @@ func (m Model) chatManagedBodyHeight(top string, footer string) int {
 		return 0
 	}
 	return bodyHeight
-}
-
-func (m Model) chatRunnerLines() []string {
-	runner, ok := m.selectedChatRunner()
-	if !ok {
-		return []string{
-			"Target " + strings.Join(m.chatTargetTokens(), " "),
-			"Selected runner: none",
-			"Create or start a " + m.chatTarget() + " runner from Launch Wizard.",
-			tabStyle.Render(formatKV("Thinking", boolOnOff(m.chatWorkspace.state.thinking)) + "    Settings [?]"),
-		}
-	}
-
-	return []string{
-		"Target " + strings.Join(m.chatTargetTokens(), " "),
-		formatKV("Selected runner", runner.ID),
-		formatKV("Route", runnerRoleRoute(runner.Role)),
-		formatKV("Model", fallback(runner.ModelID, "not configured")),
-		tabStyle.Render(formatKV("Thinking", boolOnOff(m.chatWorkspace.state.thinking)) + "    Settings [?]"),
-	}
-}
-
-func (m Model) chatTargetTokens() []string {
-	roles := []string{"main", "embedding", "reranking"}
-	tokens := make([]string, 0, len(roles))
-	for _, role := range roles {
-		tokens = append(tokens, selectedToken(role, role == m.chatTarget()))
-	}
-	return tokens
-}
-
-func (m Model) chatTargetLines() []string {
-	lines := make([]string, 0, 3)
-	for index, role := range []string{"main", "embedding", "reranking"} {
-		marker := " "
-		if role == m.chatTarget() {
-			marker = "●"
-		}
-		lines = append(lines, fmt.Sprintf("%s %d %s", marker, index+1, role))
-	}
-	return lines
 }
 
 func (m Model) chatComposerTitle() string {
@@ -480,23 +411,6 @@ func (m Model) chatMessageLines() []string {
 	return lines
 }
 
-func (m Model) chatParityLines() []string {
-	lines := []string{
-		"TUI Enter -> POST " + m.chatEndpoint,
-		"/v1/chat/completions -> main route",
-		"/v1/embeddings -> embedding route",
-		"/v1/rerank -> reranking route",
-	}
-	if runner, ok := m.selectedChatRunner(); ok {
-		lines = append(
-			lines,
-			"Selected runner: "+runner.ID,
-			"Route: "+m.chatTarget()+" -> "+runner.ID,
-		)
-	}
-	return lines
-}
-
 func (m Model) chatSettingsLines() []string {
 	settings := m.chatSettingsSpecs()
 	lines := make([]string, 0, len(settings))
@@ -514,7 +428,7 @@ func (m Model) chatSettingsSpecs() []actionButtonHitSpec {
 		systemPrompt = systemPrompt[:77] + "..."
 	}
 	settings := []actionButtonHitSpec{
-		{label: "Target: " + m.chatTarget(), action: "chat-setting", payload: "target"},
+		{label: "Runner: " + fallback(m.chatWorkspace.state.runnerID, "choose main"), action: "chat-setting", payload: "runner"},
 		{label: "System: " + systemPrompt, action: "chat-setting", payload: "system"},
 		{label: "Temperature: " + m.chatWorkspace.state.temperature, action: "chat-setting", payload: "temperature"},
 		{label: "Top P: " + m.chatWorkspace.state.topP, action: "chat-setting", payload: "top-p"},
@@ -704,16 +618,24 @@ type chatDropdownOption struct {
 	value string
 }
 
+func (m Model) chatRunners() []apidata.RunnerSnapshot {
+	runners := []apidata.RunnerSnapshot{}
+	for _, runner := range m.snapshot.Runners {
+		if chatRunnerEligible(runner) {
+			runners = append(runners, runner)
+		}
+	}
+	return runners
+}
+
 func (m Model) chatDropdownOptions() []chatDropdownOption {
 	switch m.chatWorkspace.state.settingsDropdown {
 	case "thinking":
 		return []chatDropdownOption{{"on", "thinking:on"}, {"off", "thinking:off"}}
 	case "reasoning":
 		return []chatDropdownOption{{"default", "reasoning:"}, {"none", "reasoning:none"}, {"minimal", "reasoning:minimal"}, {"low", "reasoning:low"}, {"medium", "reasoning:medium"}, {"high", "reasoning:high"}, {"xhigh", "reasoning:xhigh"}}
-	case "target":
-		return []chatDropdownOption{{"main", "target:main"}, {"embedding", "target:embedding"}, {"reranking", "target:reranking"}}
 	case "runner":
-		runners := m.runnersForRole(m.chatTarget())
+		runners := m.chatRunners()
 		options := make([]chatDropdownOption, 0, len(runners))
 		for _, runner := range runners {
 			options = append(options, chatDropdownOption{m.runnerDisplayLabel(runner) + " " + runner.ID, "runner:" + runner.ID})
@@ -775,6 +697,29 @@ func (m *Model) applyChatDropdownOption(payload string) {
 	if !ok {
 		return
 	}
+	if field == "runner" {
+		runner, ok := m.runnerByID(value)
+		if !ok || !chatRunnerEligible(runner) {
+			return
+		}
+		sessionID := m.activeChatSessionID()
+		cached, hasCached := m.chatSessionByID(sessionID)
+		m.chatWorkspace.state.targetRole = "main"
+		m.chatWorkspace.state.runnerID = value
+		patch := map[string]any{"targetRole": "main", "runnerId": value}
+		if !hasCached || m.chatWorkspace.state.draft != cached.Draft {
+			patch["draft"] = m.chatWorkspace.state.draft
+		}
+		if strings.EqualFold(runner.Runtime, "llamacpp") {
+			m.chatWorkspace.state.reasoningEffort = ""
+			patch["reasoningEffort"] = ""
+		}
+		m.queueChatPersist("select chat runner", sessionID, false, func(chatSessionSnapshot) (map[string]any, bool) {
+			return patch, true
+		})
+		m.chatWorkspace.state.settingsDropdown = ""
+		return
+	}
 	if value == "custom" && (field == "temp" || field == "top-p" || field == "top-k" || field == "seed" || field == "max") {
 		m.chatWorkspace.state.customField = field
 		m.chatWorkspace.state.customValue = ""
@@ -788,18 +733,6 @@ func (m *Model) applyChatDropdownOption(payload string) {
 			next.chatWorkspace.state.reasoningEffort = chatReasoningEffortValue(value)
 			if value != "" {
 				next.chatWorkspace.state.thinking = value != "none"
-			}
-		case "target":
-			if isWizardRole(value) {
-				next.chatWorkspace.state.targetRole = value
-				next.chatWorkspace.state.runnerID = ""
-			}
-		case "runner":
-			if runner, ok := next.runnerByID(value); ok && runner.Role == next.chatTarget() {
-				next.chatWorkspace.state.runnerID = value
-				if strings.EqualFold(runner.Runtime, "llamacpp") {
-					next.chatWorkspace.state.reasoningEffort = ""
-				}
 			}
 		case "temp":
 			next.chatWorkspace.state.temperature = value

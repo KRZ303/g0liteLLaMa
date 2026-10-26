@@ -26,9 +26,11 @@ Primary implementation files:
 
 ## OpenAPI Source
 
-OpenAPI source lives at `docs/openapi/g0litellama.openapi.json`. It is
-maintained from this document by hand; generation is not fully automatic. When
-API surface changes, update both files in the same change and run:
+Go route registration defines the executable route surface. This document
+defines the human API contract. OpenAPI lives at
+`docs/openapi/g0litellama.openapi.json` and is maintained by hand.
+The checker compares both documents against registered routes.
+When the API surface changes, update both documents and run:
 
 ```bash
 python3 scripts/check-openapi.py
@@ -36,14 +38,20 @@ python3 scripts/check-openapi.py
 
 ## Launch Modes And Desktop Bootstrap
 
-The four mutually exclusive executable modes are:
+Executable defaults differ:
 
-- no mode flag: the existing interactive TUI and lazy runner behavior;
+- `g0litellama-tui` without a mode flag starts the interactive TUI with lazy runners;
+- `g0litellama` without a mode flag starts the headless service and its default runner.
+
+The launch wrappers select the TUI for interactive use. Explicit modes include:
+
 - `--headless`: the existing automation behavior and legacy default runner;
 - `--desktop`: launch the installed `g0litellama-desktop` companion, found
   relative to the executable/application bundle before `PATH`, then exit;
 - `--desktop-service`: internal companion-owned service with no Bubble Tea,
   interactive reset, or automatic managed-runner start.
+
+The root launcher and executable defaults are documented in `README.md`.
 
 Desktop-service defaults to `127.0.0.1:0`. It writes exactly one bounded JSON
 line to stdout after binding and before ordinary service logs:
@@ -122,46 +130,49 @@ appended under that base path without duplicate boundary slashes.
 Upstream error responses preserve the upstream status, headers, and body.
 Connection failures, invalid selected runner targets, and missing proxy
 configuration return `502`; paths without a routed runner return `501`.
+Each request resolves its runner once. A route change affects later requests,
+not a request already being forwarded.
 
-### Native LiteRT embedding bridge
+### LiteRT embedding runner
 
-The managed LiteRT embedding path uses a Go HTTP sidecar and one persistent
-native LiteRT-LM 0.15 `EmbeddingEngine` JSONL child. It accepts OpenAI string
-or string-array `input`, batches each array in one engine request, and reports
-tokenizer usage. `model` must equal the bridge model ID. Missing or different
-values return `400 invalid_request_error` with `param=model`.
+The optional `embeddinggemma2-litert` catalog entry uses native LiteRT-LM
+0.18.1 serving with the EmbeddingGemma 2 `.litertlm` model on CPU or GPU.
+It uses the managed CLI, supervisor-owned configuration, and ordinary model
+import lifecycle. `/v1/embeddings` preserves upstream responses, including
+`dimensions`, `encoding_format`, and upstream errors. Upstream currently
+reports zero token usage; this represents unavailable accounting.
+The new model ID does not replace existing embedding runners or indexes.
+Changing models requires re-embedding any existing search index.
 
-`encoding_format` may be omitted or set to `float`. `dimensions` may be omitted
-or equal the native vector dimension. The bridge rejects every other value.
-Invalid values return
-`400 invalid_request_error` with `param=dimensions`.
+The legacy `embeddinggemma-litert` entry continues using the single-graph
+EmbeddingGemma 300M seq512 `.tflite` model through core LiteRT.
+The following custom-server contract applies only to that legacy model.
 
-The bridge enforces these limits:
+The supervisor writes its embedded server script to the runner's private
+runtime directory and runs it with the managed LiteRT-LM runtime's Python. The
+managed install adds `ai-edge-litert==2.2.0` and `sentencepiece==0.2.2`. The
+only accepted command is:
 
-- The HTTP request body is at most 1 MiB.
-- One request contains at most 128 inputs.
-- Each decoded input is at most 32 KiB.
-- All decoded inputs contain at most 512 KiB.
-- Native output contains at most 128 vectors.
-- Each native vector contains at most 8192 dimensions.
-- One native response contains at most 300000 vector values.
-- Each native token usage value is between 0 and 1048576.
-- One native JSONL response is at most 16 MiB, excluding its newline.
-- One final HTTP JSON response is at most 8 MiB.
+```text
+<runtime python> <runtime dir>/<runner hash>/embedding_server.py
+  --host 127.0.0.1 --port <port> --model <model.tflite>
+  --tokenizer <sentencepiece.model> --model-id <id> --backend cpu|gpu
+  [--threads <n>]
+```
 
-Request and input limit violations return an OpenAI-shaped `413` error. Native
-protocol, vector, and response limit violations return an OpenAI-shaped `502`
-error. Practical batches of 128 vectors with 768 dimensions remain valid.
+Runner creation rejects any other command with `400`. The backend is `cpu` or
+`gpu`; `gpu` forces FP32, because FP16 GPU math returns zero vectors for this
+model. The `cpu-thread-count` launch option maps to `--threads`.
 
-`GET /v1/models` returns the model only while the child is ready. A canceled or
-broken request stops that child, so the route returns `503` until the next
-embedding request restarts the fixed engine command and reaches readiness.
-Clean bridge shutdown disables restart.
-
-This path is unavailable in the production catalog. The bridge artifact has
-no published URL or SHA-256. The official production EmbeddingGemma bundle
-also lacks the required `TF_LITE_EMBEDDER` and `TF_LITE_TEXT_ENCODER` graph
-pair. The default embedding runner remains llama.cpp.
+`POST /v1/embeddings` accepts `input` as a string or a list of up to 256
+non-empty strings, plus optional `dimensions` and `encoding_format`
+(`float` or `base64`). Each input gets BOS and EOS tokens, is truncated to the
+graph's 512-token length, and is padded with the pad token. Vectors are
+L2-normalized and have 768 dimensions. A smaller `dimensions` value returns a
+renormalized Matryoshka prefix. `usage.prompt_tokens` counts the tokens each
+input used, including BOS and EOS. `GET /v1/models` lists the runner's model
+ID. LiteRT has no `/v1/rerank` route; dedicated LiteRT reranking runners stay
+rejected. The default embedding runner remains llama.cpp.
 
 ### Main-model rerank adapter
 
@@ -196,7 +207,7 @@ Timeouts, redirects, and oversized upstream responses return an OpenAI-shaped
 `502`. Requests that fall through to the dedicated reranking runner keep normal
 proxy transport.
 
-For a LiteRT main runner, the adapter sends LiteRT-LM 0.15 fields:
+For a LiteRT main runner, the adapter sends LiteRT-LM fields:
 `reasoning_effort: "low"`, `max_completion_tokens`, and a strict JSON schema.
 The schema bounds the index count and range. The adapter parser enforces
 uniqueness. The adapter does not send the legacy `thinking`, `max_tokens`, or
@@ -224,7 +235,8 @@ role. The user prompt JSON-encodes the
 query and documents, marks document text as untrusted data, requests one JSON
 array containing every zero-based document index in best-to-worst order, and
 allows at least 16,384 output tokens. Markdown fences around an otherwise valid
-array are accepted. A non-empty partial ranking is completed by appending
+array are accepted. Indexes may be JSON integers or digit-only decimal
+strings, including mixed arrays. A non-empty partial ranking is completed by appending
 omitted documents in input order. Empty, duplicate, out-of-range, or malformed
 indexes return an OpenAI-shaped `502` error. `relevance_score` is a deterministic
 positional score in `(0, 1]`, not a calibrated probability.
@@ -401,22 +413,18 @@ Unknown, expired, stale, changed, concurrently consumed, and already consumed
 plan identities all return the same generic `409 launch_plan_stale` response so
 capability existence is not disclosed.
 
-LiteRT-LM 0.15 plans freeze `backend`, `maxNumTokens`, `cache`, `cachePath`,
+LiteRT-LM plans for main and embedding runners freeze `backend`, `maxNumTokens`, `cache`, `cachePath`,
 `cpuThreadCount`, `gpuDecodeStepsPerSync`, `speculativeDecoding`, `activationDataType`,
 `visionBackend`, `audioBackend`, `thinking`, and `thinkingBudget`.
-`upstreamDefaults` explicitly names settings left to LiteRT-LM. The API never
-places `gpuDecodeStepsPerSync` on CPU or NPU profiles. Omission keeps the
-upstream default. An explicit value must be at least `1`. The managed 0.15
-installer patches the exact official normal engine so it calls the native
-setter before engine creation. The native setter changes only Artisan GPU
-configuration and ignores generic GPU configuration. Disk cache requires a
-clean absolute `cachePath`. Launch planning defaults it to
-`<model-directory>/.g0litellama-cache`. Managed 0.15 configuration forwards it
-as `cache_dir`. The supervisor creates missing path components with mode `0700`
-and rejects symlink components. Restart preserves the path and cache files;
-runner close removes only the private runner configuration. Explicit
-`cache=memory` requires the CPU backend. GPU and NPU plans must use disk, no
-cache, or the upstream default.
+`upstreamDefaults` explicitly names settings left to LiteRT-LM.
+Unmodified LiteRT-LM uses its default disk cache location beside imported
+models. The deprecated `cachePath` field remains empty in current plans.
+The deprecated `gpuDecodeStepsPerSync` field remains zero and uses the
+upstream default. New explicit overrides of either control are rejected.
+Restored legacy runner settings are normalized to these upstream defaults.
+Existing model files and cache directories are preserved.
+Explicit `cache=memory` requires the CPU backend. GPU and NPU plans must use
+disk, no cache, or the upstream default.
 
 Example managed GPU selection:
 
@@ -427,7 +435,7 @@ Example managed GPU selection:
   "role": "main",
   "modelId": "gemma4-litert",
   "offloadMode": "fit-to-memory",
-  "optionOverrides": {"gpu-decode-steps-per-sync": "7"},
+  "optionOverrides": {"cache": "disk"},
   "customArgs": [],
   "removedDefaults": [],
   "portAuto": true,
@@ -435,8 +443,7 @@ Example managed GPU selection:
 }
 ```
 
-The private upstream model entry contains
-`"gpu_decode_steps_per_sync": 7`. If the option is absent, that key is absent.
+The private upstream model entry omits `gpu_decode_steps_per_sync` and `cache_dir`.
 
 LiteRT boolean option overrides have three states. An absent override uses the
 upstream default. `true` or `on` freezes true. `false` or `off` freezes false.
@@ -728,7 +735,9 @@ A duplicate start returns `409 benchmark_active`. Accepted work returns `202`:
 ```
 
 The task reports bounded progress with `completed`, `total`, `percent`, and a
-short message. Partial rankings are never returned as final metrics. Cancel
+short message. Main-model rankings accept JSON integers or digit-only decimal
+strings, including mixed arrays. Rankings must contain every index once.
+Partial rankings are never returned as final metrics. Cancel
 through `POST /g0litellama/v1/tasks/{id}/cancel`. Stopping, restarting, or
 closing the selected runner cancels its active benchmark. Upstream failures
 produce one terminal failed task.
@@ -845,9 +854,10 @@ Returns:
 }
 ```
 
-Known model states: `missing`, `present`, `downloading`, `unavailable`, `error`.
-`unavailable` is permanent and non-retryable until a new catalog release changes
-the entry. Its exact reason is in `unavailableReason`, not `lastError`.
+Known model states: `missing`, `present`, `downloading`, `error`.
+An entry with `companions`, such as the `embeddinggemma-litert` tokenizer,
+downloads, verifies, and deletes those files with the model. The entry is
+`present` only when every companion is present and matches its digest.
 `source` reports the source used for the current attempt (`huggingface` or
 `nextcloud`). `sha256` is the pinned expected digest. Downloads stream-verify that digest
 before atomically replacing the final file; missing or mismatched digests return
@@ -881,8 +891,6 @@ leave the catalog entry retryable. Both HTTP and TUI requests use the same
 `modelDownload` operation, progress, cancellation, and terminal task state.
 Accepted HTTP work continues after renderer navigation, reload, or window hide;
 full application Quit cancels it. A duplicate active download returns `409`.
-A permanently unavailable entry also returns `409` with its exact
-`unavailableReason`. This rejection occurs before task creation or network use.
 Ordinary download failures remain `error` entries and can be retried.
 
 Returns:
@@ -951,11 +959,12 @@ llama.cpp candidates:
       "kind": "llamacpp",
       "backend": "metal",
       "platform": "darwin/arm64",
-      "version": "latest",
-      "updateState": "check-on-update",
-      "label": "macOS Apple Silicon",
+      "version": "b11669",
+      "updateState": "not-installed",
+      "label": "llama.cpp macOS Apple Silicon",
       "targetFolder": "llama-runtimes/llama-macos-arm64",
-      "sourceUrl": "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest",
+      "sourceUrl": "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-macos-arm64.tar.gz",
+      "sha256": "<pinned release asset digest>",
       "installed": false,
       "selected": false,
       "missingPrerequisites": []
@@ -964,9 +973,9 @@ llama.cpp candidates:
 }
 ```
 
-LiteRT-LM candidates use `sourcePackage`, currently `litert-lm==0.15.0`.
+LiteRT-LM candidates use `sourcePackage`, currently `litert-lm==0.18.1`.
 Installation pins `litert-lm`, `litert-lm-api`, and `litert-lm-builder` to
-`0.15.0`. Candidates exist only where the API wheel exists: macOS arm64,
+`0.18.1`. Candidates exist only where the API wheel exists: macOS arm64,
 Linux amd64/arm64, and Windows amd64. Each install creates one immutable
 generation under `litert-runtimes/.generations/<candidate>/`. `uv` creates its
 tool and launcher directly in that final generation. The installer validates
@@ -979,35 +988,46 @@ Listing and selection repeat the version validation. A stale runtime directory
 reports `installed: false`, `selected: false`, `updateState: "update-needed"`,
 and a `diagnostic`; it cannot become the managed default.
 
-The managed 0.15 installer accepts only the official normal engine source with
-SHA-256 `80b0ad2fe287979890986b2f53713a32bc112c737f88270c39a680a586069895`.
-It atomically replaces that file with the guarded compatibility result,
-SHA-256 `5aa7866ae22f0bec226a12ec3d64d7a58bfc2486a2120826f616b0c2014893dd`,
-and writes an idempotent contract receipt. A source, version, result, or receipt
-mismatch marks the candidate stale and blocks selection. Install failure or
-pre-commit cancellation restores the previous runtime and selection. This
-mechanism never touches caller-supplied executables or unrelated site-packages.
-
-`litert-embedding` candidates describe the native bridge artifact separately.
-They are platform-gated to macOS arm64, Linux amd64/arm64, and Windows amd64.
-Until a release exists, they omit source URL and SHA-256 fields and expose
-`unavailableReason`, and install returns that same reason without downloading.
-A future archive must include both executables, `LICENSES/LiteRT-LM.txt`,
-`PROVENANCE.json`, `THIRD_PARTY_NOTICES.txt`, and complete `SHA256SUMS` payload coverage. The
-installer validates all files and checksums before replacing a runtime. It
-also requires executable mode on both native binaries for POSIX targets.
+The managed 0.18.1 installer validates pinned official module hashes and
+writes an integrity receipt. It does not modify upstream source.
+The receipt binds the normal engine, embedding engine, CLI configuration,
+server lifecycle, and embedding handler to the supported upstream revision.
+A source, version, or receipt mismatch blocks selection.
+The legacy identity keys `patchedEngine` and `compatibilityReceipt` remain
+for wire compatibility. They now identify the unchanged upstream engine and
+its integrity receipt, respectively; they do not imply patch application.
+This mechanism never changes caller-supplied executables or unrelated files.
 
 `platform` is the filtered Go OS/architecture pair. `version` is the pinned
-package version or `latest` for release-channel llama.cpp artifacts.
-`updateState` is `not-installed`, `update-needed`, `current`, or
-`check-on-update`. Installed latest-channel candidates expose Update because
-the release is resolved only when that operation starts.
+LiteRT-LM package version or the pinned llama.cpp release tag.
+`updateState` is `not-installed`, `update-needed`, or `current`. An installed
+llama.cpp runtime without the current release marker reports `update-needed`
+and stays usable until it is reinstalled.
 
-llama.cpp candidates resolve the latest compatible official release asset when
-the install task starts, verify GitHub's SHA-256 asset digest, extract through a
-temporary directory, then move the extracted tree under
-`llama-runtimes/<folder>`. Windows OpenVINO installs also fetch the matching
-official OpenVINO wheel and copy only `openvino/libs` beside `llama-server.exe`.
+Every llama.cpp candidate pins one official release, currently `b11669`. Each
+candidate records the exact asset URL and the GitHub SHA-256 asset digest.
+Installs run no release lookup. They download the pinned archives, verify each
+digest, extract through a temporary directory, write the
+`.g0litellama-llama-release` marker, then move the tree under
+`llama-runtimes/<folder>`. CUDA candidates also install the matching official
+`cudart` archive. Linux `cudart` archives unpack into their own directory, so
+the installer moves their libraries next to `llama-server`. Windows OpenVINO
+installs also fetch the matching official OpenVINO wheel and copy only
+`openvino/libs` beside `llama-server.exe`. Linux OpenVINO archives already
+bundle the OpenVINO libraries.
+
+Pinned llama.cpp targets:
+
+| Host | Backends |
+| --- | --- |
+| macOS arm64, amd64 | Metal |
+| Windows amd64 | CPU, CUDA 12.4, CUDA 13.4, Vulkan, OpenVINO, SYCL, ROCm 10.0 |
+| Windows arm64 | CPU, CUDA 13.4, OpenCL Adreno |
+| Linux amd64 | CPU, CUDA 12.8, CUDA 13.4, Vulkan, OpenVINO, SYCL FP16, SYCL FP32, ROCm 10.0 |
+| Linux arm64 | CPU, CUDA 13.4, Vulkan, Snapdragon |
+
+Linux archives are the official Ubuntu builds. They need a compatible glibc and
+the GPU driver stack for the chosen backend.
 A checksum, network, archive, or uv error does not update `.selected`.
 After replacement commits, obsolete backup cleanup failure does not fail or
 roll back the install. The returned and subsequently listed candidate exposes
@@ -1168,15 +1188,14 @@ apply when `PATCH` changes an external LiteRT runner to `"launch": true`.
 Explicit request values always win.
 
 Managed LiteRT main runners expose the same effective `litert` object as a
-launch plan. The supervisor writes its 0.15 model config with mode `0600` in a
+launch plan. The supervisor writes its model config with mode `0600` in a
 private per-runner runtime directory. It passes that directory through
 the plan's exact `--config` argument. It reuses identical config bytes on
-restart and removes the directory on runner close. LiteRT-LM does not serve
-embeddings or native reranking. A launch plan can create a managed LiteRT
-embedding runner only from one installed platform bridge artifact and one
-compatible catalog bundle. The supervisor requires the plan's fixed sidecar,
-engine, loopback, port, model, model ID, and backend arguments. A dedicated
-managed LiteRT reranking runner is rejected;
+restart and removes the directory on runner close. A native `.litertlm` embedding runner uses the same configuration lifecycle.
+A legacy `.tflite` embedding runner has no `litert` object.
+The supervisor writes its legacy embedding server script into a private directory
+and removes that directory on runner close; see LiteRT embedding runner. LiteRT-LM does not
+serve native reranking. A dedicated managed LiteRT reranking runner is rejected;
 `/v1/rerank` uses the selected main runner adapter. External runners remain
 valid when `launch` is false and `upstream` is explicit.
 
@@ -1186,15 +1205,14 @@ cache, or the upstream default. CPU memory cache remains valid.
 
 Registry restore discards only prior supervisor-owned `--config` arguments.
 It rebuilds the command with the current runtime root and preserves other args.
-An explicit GPU decode value is written as `gpu_decode_steps_per_sync` before
-the normal engine starts. An omitted value does not enter the upstream config.
+Registry restore clears deprecated GPU decode and custom cache-directory settings.
+New explicit values are rejected because upstream does not support those controls.
 
 For external runners (`"launch": false`), `upstream` must be an absolute
 `http` or `https` URL with a scheme and host. Invalid external upstreams return
 `400` and are not stored.
 
-> **Trust boundary.** Except for the fixed managed LiteRT embedding command,
-> the caller-supplied `executable`, `command`, and
+> **Trust boundary.** The caller-supplied `executable`, `command`, and
 > `commandLine` fields on `POST /g0litellama/v1/runners` (and the subsequent
 > `.../start` and `.../restart` actions) are passed through to the operating
 > system and executed as-is. There is no allow-list. TUI/headless compatibility

@@ -246,7 +246,7 @@ func TestVersionProbeRemainsDiagnosticWithoutCreatingEvidence(t *testing.T) {
 	prober := New(Config{
 		BackendConfigPath: path,
 		RunCommand: func(context.Context, string, []string) (string, error) {
-			return "litert-lm 0.15.0", nil
+			return "litert-lm 0.18.1", nil
 		},
 	})
 
@@ -263,7 +263,7 @@ func TestVersionProbeRemainsDiagnosticWithoutCreatingEvidence(t *testing.T) {
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if result, ok := status.Result("litert", "gpu"); !ok || result.Output != "litert-lm 0.15.0" {
+	if result, ok := status.Result("litert", "gpu"); !ok || result.Output != "litert-lm 0.18.1" {
 		t.Fatalf("version diagnostic = %#v ok=%v", result, ok)
 	}
 	if _, ok := status.AuthoritativeResult("litert", "gpu"); ok {
@@ -451,7 +451,7 @@ func managedRuntimeFixture(t *testing.T, root, modelID string) ManagedRuntime {
 	model := filepath.Join(root, "model.litertlm")
 	receipt := filepath.Join(target, ".complete.json")
 	engine := filepath.Join(target, "tool", "litert-lm", "lib", "python3.13", "site-packages", "litert_lm", "engine.py")
-	compatibility := filepath.Join(target, ".g0litellama-litert-v015-compat.json")
+	compatibility := filepath.Join(target, ".g0litellama-litert-compat.json")
 	for path, contents := range map[string]string{
 		executable: "managed runtime", model: "exact model", receipt: "generation receipt",
 		engine: "patched engine", compatibility: "compatibility receipt",
@@ -479,7 +479,7 @@ func managedRuntimeFixture(t *testing.T, root, modelID string) ManagedRuntime {
 		Identity: runtimeinstaller.ManagedLiteRTIdentity{
 			Candidate: candidate, Generation: generation,
 			GenerationReceipt: identity(receipt), PatchedEngine: identity(engine), CompatibilityReceipt: identity(compatibility),
-			RuntimeVersion: "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0",
+			RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1",
 		},
 	}
 }

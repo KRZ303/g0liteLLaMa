@@ -603,7 +603,16 @@ func (s *Server) runRunnerOperation(ctx context.Context, start func(control.Oper
 		return control.RunnerSnapshot{}, err
 	}
 	op.Start()
-	result := <-op.Done
+	var result control.OperationResult
+	select {
+	case result = <-op.Done:
+	case <-ctx.Done():
+		go func() {
+			<-op.Done
+			op.Finish()
+		}()
+		return control.RunnerSnapshot{}, ctx.Err()
+	}
 	op.Finish()
 	var panicErr *control.OperationPanicError
 	if errors.As(result.Err, &panicErr) {
@@ -753,11 +762,11 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upstream proxy is not configured", http.StatusBadGateway)
 		return
 	}
-	if !s.proxy.HasTargetForPath(r.URL.Path) {
+	target, available, err := s.proxy.ResolveTarget(r)
+	if !available {
 		http.Error(w, "no routed runner for "+r.URL.Path, http.StatusNotImplemented)
 		return
 	}
-	target, err := s.proxy.TargetForPathURL(r.URL.Path)
 	if err != nil {
 		http.Error(w, "invalid upstream target", http.StatusBadGateway)
 		return
@@ -767,7 +776,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.proxy.ServeHTTP(w, r)
+	s.proxy.ServeResolvedTarget(w, r, target)
 }
 
 func (s *Server) handleModelDownload(w http.ResponseWriter, r *http.Request) {
@@ -800,7 +809,7 @@ func (s *Server) handleModelDownload(w http.ResponseWriter, r *http.Request) {
 	entry, err := s.modelCatalog.PreflightDownload(request.ID)
 	if err != nil {
 		status := http.StatusBadRequest
-		if entry.State == catalog.StateDownloading || entry.State == catalog.StateUnavailable {
+		if entry.State == catalog.StateDownloading {
 			status = http.StatusConflict
 		}
 		WriteActionAPIError(w, actionAPIError(status, err.Error()))

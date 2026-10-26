@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -603,6 +604,18 @@ func (s *Supervisor) UpdateRunner(id string, patch RunnerPatch) error {
 	return nil
 }
 
+// writeLiteRTEmbeddingScript installs the embedded server script at the
+// supervisor-owned path that command validation already pinned.
+func writeLiteRTEmbeddingScript(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create LiteRT embedding runner directory: %w", err)
+	}
+	if err := os.WriteFile(path, litert.EmbeddingServerScript, 0o600); err != nil {
+		return fmt.Errorf("write LiteRT embedding server script: %w", err)
+	}
+	return nil
+}
+
 func (s *Supervisor) withLiteRTDefaults(spec RunnerSpec) RunnerSpec {
 	if !spec.Launch || spec.Runtime != RuntimeLiteRT {
 		return spec
@@ -610,20 +623,18 @@ func (s *Supervisor) withLiteRTDefaults(spec RunnerSpec) RunnerSpec {
 	if strings.TrimSpace(spec.Executable) == "" {
 		spec.Executable = s.defaultLiteRT.Executable
 	}
-	if strings.TrimSpace(spec.ModelPath) == "" {
+	// Embedding runners never inherit the main model: importing under the main
+	// model ID would repoint the shared LiteRT registry entry.
+	if spec.Role != RoleEmbedding && strings.TrimSpace(spec.ModelPath) == "" {
 		spec.ModelPath = s.defaultLiteRT.ModelFile
 	}
-	if strings.TrimSpace(spec.ModelID) == "" {
+	if spec.Role != RoleEmbedding && strings.TrimSpace(spec.ModelID) == "" {
 		spec.ModelID = firstNonEmpty(s.defaultLiteRT.ModelID, litert.DefaultModelID)
 	}
-	if spec.Role == RoleMain && spec.LiteRT == nil {
+	if (spec.Role == RoleMain || litert.IsNativeEmbeddingModel(spec.ModelPath)) && spec.LiteRT == nil {
 		spec.LiteRT = defaultLiteRTSettings(string(spec.Backend), "")
 	}
 	if spec.Role == RoleMain && spec.LiteRT != nil {
-		defaults := spec.LiteRT.UpstreamDefaults
-		if spec.LiteRT.Cache == "disk" && !slices.Contains(defaults, "cache") && strings.TrimSpace(spec.LiteRT.CachePath) == "" {
-			spec.LiteRT.CachePath = litert.DefaultDiskCachePath(spec.ModelPath)
-		}
 		if spec.Backend == BackendNPU {
 			if slices.Contains(spec.LiteRT.UpstreamDefaults, "visionBackend") {
 				spec.LiteRT.VisionBackend = string(BackendNPU)
@@ -803,6 +814,11 @@ func (s *Supervisor) CloseRunner(ctx context.Context, id string) (RunnerSnapshot
 	s.mu.Unlock()
 	if err := removeLiteRTRuntimeDir(closed.LiteRT); err != nil {
 		return RunnerSnapshot{}, err
+	}
+	if closed.Launch && closed.Runtime == RuntimeLiteRT && closed.Role == RoleEmbedding {
+		if err := os.RemoveAll(filepath.Dir(litert.EmbeddingServerScriptPath(s.runnerRuntimeDir, id))); err != nil {
+			return RunnerSnapshot{}, fmt.Errorf("remove LiteRT embedding runner directory: %w", err)
+		}
 	}
 	s.publishStatusChange()
 	return closed, nil
@@ -1096,7 +1112,12 @@ func (s *Supervisor) startLiteRTRunner(
 		return s.startStoppedError(snapshot.ID)
 	}
 
-	if config.importModel && snapshot.Role == RoleMain {
+	if snapshot.Role == RoleEmbedding && !litert.IsNativeEmbeddingModel(snapshot.ModelPath) {
+		if err := writeLiteRTEmbeddingScript(command[1]); err != nil {
+			s.markStartUnavailable(record, startSeq, err)
+			return err
+		}
+	} else if config.importModel || snapshot.Role == RoleEmbedding {
 		err := litert.EnsureModelImportedWithHuggingFaceToken(
 			ctx,
 			exe,

@@ -18,8 +18,8 @@ const productionAdapter = appAdapter.split('#[cfg(test)]', 1)[0];
 const scripts = object(packageJson.scripts, 'package scripts');
 const dependencies = object(packageJson.devDependencies, 'package devDependencies');
 const expectedPackages: Record<string, string> = {
-  '@tauri-apps/api': '2.11.1',
-  '@tauri-apps/cli': '2.11.4',
+  '@tauri-apps/api': '2.12.4',
+  '@tauri-apps/cli': '2.12.4',
 };
 for (const [name, version] of Object.entries(expectedPackages)) {
   equal(dependencies[name], version, `${name} pin`);
@@ -39,15 +39,15 @@ const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 equal(tauri.version, cargoVersion, 'Tauri/Cargo version synchronization');
 
 for (const pin of [
-  'tauri = { version = "=2.11.5"',
-  'tauri-build = { version = "=2.6.3"',
-  'tauri-plugin-dialog = "=2.7.2"',
-  'tauri-plugin-shell = "=2.3.5"',
-  'tauri-plugin-single-instance = "=2.4.3"',
+  'tauri = { version = "=2.12.5"',
+  'tauri-build = { version = "=2.7.4"',
+  'tauri-plugin-dialog = "=2.8.3"',
+  'tauri-plugin-shell = "=2.5.0"',
+  'tauri-plugin-single-instance = "=2.5.4"',
   'serde = { version = "=1.0.229"',
-  'serde_json = "=1.0.151"',
-  'sysinfo = { version = "=0.36.1", default-features = false, features = ["system"] }',
-  'tokio = { version = "=1.53.1"',
+  'serde_json = "=1.0.154"',
+  'sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }',
+  'tokio = { version = "=1.54.1"',
   'url = "=2.5.8"',
 ]) {
   deny(!cargo.includes(pin), `Cargo pin drifted: ${pin}`);

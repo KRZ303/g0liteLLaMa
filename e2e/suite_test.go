@@ -177,8 +177,8 @@ func writeLiteRTEvidenceFixture(t *testing.T, root string) (string, string) {
 	for path, contents := range map[string]string{
 		model: "model", executable: "#!/bin/sh\n",
 		filepath.Join(target, ".complete.json"):                                                                    "generation receipt",
-		filepath.Join(target, ".g0litellama-litert-v015-compat.json"):                                              "compatibility receipt",
-		filepath.Join(target, "tool", "litert-lm", "lib", "python3.13", "site-packages", "litert_lm", "engine.py"): "patched engine",
+		filepath.Join(target, ".g0litellama-litert-compat.json"):                                                   "compatibility receipt",
+		filepath.Join(target, "tool", "litert-lm", "lib", "python3.13", "site-packages", "litert_lm", "engine.py"): "upstream engine",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -213,8 +213,8 @@ func fixtureManagedIdentity(t *testing.T, executable string) *runtimeconfig.Mana
 	return &runtimeconfig.ManagedRuntimeIdentity{
 		Candidate: candidate, Generation: filepath.ToSlash(generation),
 		GenerationReceipt: identity(filepath.Join(target, ".complete.json")), PatchedEngine: identity(engines[0]),
-		CompatibilityReceipt: identity(filepath.Join(target, ".g0litellama-litert-v015-compat.json")),
-		RuntimeVersion:       "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0",
+		CompatibilityReceipt: identity(filepath.Join(target, ".g0litellama-litert-compat.json")),
+		RuntimeVersion:       "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1",
 	}
 }
 
@@ -382,36 +382,34 @@ func TestPlanRuntimeBackendCombosUsesSelectedImmutableLiteRTGeneration(t *testin
 func newLiteRTFixtureInstaller(t *testing.T, root string) *runtimeinstaller.Installer {
 	t.Helper()
 	source := []byte("before engine creation\n")
-	patched := []byte("apply gpu decode steps\nbefore engine creation\n")
 	sourcePaths := []string{
 		"python/litert_lm/engine.py",
 		"python/litert_lm_cli/config_schema.json",
 		"python/litert_lm_cli/config.py",
-		"python/litert_lm_cli/commands/serve_util.py",
+		"python/litert_lm_cli/commands/serve/util.py",
+		"python/litert_lm/embedding_engine.py",
+		"python/litert_lm_cli/commands/serve/openai_embeddings.py",
 	}
 	installedModulePaths := []string{
 		"litert_lm/engine.py",
 		"litert_lm_cli/config_schema.json",
 		"litert_lm_cli/config.py",
-		"litert_lm_cli/commands/serve_util.py",
+		"litert_lm_cli/commands/serve/util.py",
+		"litert_lm/embedding_engine.py",
+		"litert_lm_cli/commands/serve/openai_embeddings.py",
 	}
-	patches := make([]map[string]any, len(sourcePaths))
+	modules := make([]map[string]any, len(sourcePaths))
 	for index := range sourcePaths {
-		patches[index] = map[string]any{
+		modules[index] = map[string]any{
 			"sourcePath":          sourcePaths[index],
 			"installedModulePath": installedModulePaths[index],
-			"beforeSha256":        fmt.Sprintf("%x", sha256.Sum256(source)),
-			"afterSha256":         fmt.Sprintf("%x", sha256.Sum256(patched)),
-			"replacements": []map[string]string{{
-				"old": string(source),
-				"new": string(patched),
-			}},
+			"sha256":              fmt.Sprintf("%x", sha256.Sum256(source)),
 		}
 	}
 	contract, err := json.Marshal(map[string]any{
-		"schemaVersion": 2, "packageVersion": "0.15.0",
-		"upstreamCommit": "2117fc4314670e00047bc8469783f02a68c33f0c",
-		"patches":        patches,
+		"schemaVersion": 3, "packageVersion": "0.18.1",
+		"upstreamCommit": "bda624851d74be34d4e1f7fac1fc4155939539c7",
+		"modules":        modules,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -448,9 +446,9 @@ func newLiteRTFixtureInstaller(t *testing.T, root string) *runtimeinstaller.Inst
 		},
 		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.15.0\n", nil
+				return "litert-lm, version 0.18.1\n", nil
 			}
-			return "litert-lm-api=0.15.0\nlitert-lm-builder=0.15.0\n", nil
+			return "litert-lm-api=0.18.1\nlitert-lm-builder=0.18.1\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 }
@@ -604,7 +602,7 @@ func TestConfiguredRuntimeExecutableValidatesRuntimePathAndVersion(t *testing.T)
 		}
 	}
 	validIdentity := runtimeconfig.ManagedRuntimeIdentity{
-		RuntimeVersion: "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0",
+		RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1",
 	}
 	validResult := func(path string) runtimeconfig.BackendResult {
 		identity := validIdentity
@@ -677,14 +675,14 @@ func TestConfiguredRuntimeExecutableValidatesRuntimePathAndVersion(t *testing.T)
 	})
 
 	versionTests := map[string]runtimeconfig.ManagedRuntimeIdentity{
-		"runtime": {RuntimeVersion: "0.14.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0"},
-		"api":     {RuntimeVersion: "0.15.0", APIVersion: "0.14.0", BuilderVersion: "0.15.0"},
-		"builder": {RuntimeVersion: "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.14.0"},
+		"runtime": {RuntimeVersion: "0.14.0", APIVersion: "0.18.1", BuilderVersion: "0.18.1"},
+		"api":     {RuntimeVersion: "0.18.1", APIVersion: "0.14.0", BuilderVersion: "0.18.1"},
+		"builder": {RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.14.0"},
 	}
 	for name, identity := range versionTests {
 		t.Run(name+" version", func(t *testing.T) {
 			result := runtimeconfig.BackendResult{RuntimeExecutable: litertExecutable, ManagedRuntime: &identity}
-			if _, reason, configured := configuredRuntimeExecutable("litert", result); !configured || !strings.Contains(reason, "validated 0.15.0") {
+			if _, reason, configured := configuredRuntimeExecutable("litert", result); !configured || !strings.Contains(reason, "validated 0.18.1") {
 				t.Fatalf("version validation = %q, %t", reason, configured)
 			}
 		})
@@ -1059,7 +1057,7 @@ exit 1
 	}
 	if receipt == nil || !strings.Contains(receipt.Classification, "direct/unsupervised") ||
 		!strings.Contains(receipt.Classification, "selected managed generation managed-generation") ||
-		!strings.Contains(receipt.Classification, "supervised managed-runner cache receipt is separate") ||
+		!strings.Contains(receipt.Classification, "shares the isolated registry cache with the subsequent supervised runner") ||
 		!slices.Contains(receipt.Command, "--cache=disk") {
 		t.Fatalf("external probe receipt = %#v", receipt)
 	}

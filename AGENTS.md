@@ -16,7 +16,11 @@ them in Git.
 
 - Treat the Svelte and Tauri UI as a desktop-only application.
 - Design and verify landscape layouts only.
-- Use a 1920x1080 Full HD laptop screen as the minimum supported screen.
+- Use an FHD-equivalent landscape laptop display as the minimum supported screen.
+- The Retina MacBook at 1512x982 logical pixels and 2x scale qualifies.
+- Use the native logical work area; do not require 1920x1080 logical content pixels.
+- Allow OS chrome, the Dock, and the taskbar to reduce the usable content area.
+- Record the logical display size, usable area, content viewport, and device scale during native verification.
 - Do not design, implement, or test mobile, portrait, tablet, or narrower layouts.
 - Agents that change visible Web or Tauri UI MUST regenerate every corresponding
   screenshot under `docs/screenshots/current/` through the live Tauri MCP.
@@ -36,6 +40,7 @@ them in Git.
 - `API.md` - canonical HTTP, WebSocket, action bus, and proxy API surface.
 - `go.mod` - Go module definition.
 - `docs/loop-factory.md` - spec queue operation and Loop Factory commands.
+- `docs/roadmap.md` - approved work order, current status, and deferred decisions.
 
 API changes MUST update `API.md` in the same change. This includes HTTP routes,
 WebSocket messages, action types, proxy routing, request/response schemas, and
@@ -119,6 +124,7 @@ well as keyboard-accessible.
 1. Confirm repository state with `git rev-parse --is-inside-work-tree`, then
    inspect `git status --short`.
 2. Read `README.md` before edits.
+   Read `docs/roadmap.md` before choosing implementation work.
 3. Preserve user changes. Do not reset, clean, stash, or discard work unless
    the user explicitly asks.
 4. Keep model files, generated release binaries, dependency folders, build
@@ -131,7 +137,7 @@ well as keyboard-accessible.
   model files, or model caches.
 - Keep Hugging Face auth env-only (`HF_TOKEN` or `HUGGING_FACE_HUB_TOKEN`).
 - Keep model catalog and installer selector aligned. The default installer
-  model selection is `gemma4-litert`, `embeddinggemma-litert`, and
+  model selection is `gemma4-litert`, `qwen3-embedding-iq4-mungert`, and
   `qwen3-reranker-q4km`.
 - Never commit generated files under `dist/` except `dist/README.md`.
 - Never commit downloaded runtimes under `litert-runtimes/` or
@@ -168,4 +174,11 @@ well as keyboard-accessible.
 
 ## Pending Plans
 
-- None.
+- Follow `docs/roadmap.md` and the active Loop Factory spec.
+- Resume the sole active spec before selecting an inbox spec.
+- Require accepted predecessors before activating dependent work.
+- Keep specs with `dispatch: blocked` inactive until their recorded prerequisites are verified.
+- Do not mark a spec accepted from implementation, directory placement, or skipped checks alone.
+- Update the roadmap and spec together after independent review and required verification.
+- The September 6 request authorizes the planning commit and push, not implementation of the queued product changes.
+- When later work is explicitly authorized, reuse that scope; ask only for missing authority.

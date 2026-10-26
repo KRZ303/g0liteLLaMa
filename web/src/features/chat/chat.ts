@@ -154,17 +154,24 @@ export function removePendingChatTurn(messages: readonly ChatMessage[], prompt: 
 }
 
 export function runnerAvailability(session: ChatSession | undefined, runners: readonly Runner[]): RunnerAvailability {
+  if (session !== undefined && session.targetRole !== 'main') {
+    return { state: 'incompatible', detail: `Legacy ${session.targetRole} target requires a main runner. Choose one to keep this session and its history.` };
+  }
   if (session === undefined || session.runnerId === '') {
     return { state: 'unselected', detail: 'Choose a concrete main runner. Global routes will not change.' };
   }
   const runner = runners.find((candidate) => candidate.id === session.runnerId);
   if (runner === undefined) return { state: 'missing', detail: `Runner ${session.runnerId} is no longer registered.` };
-  if (session.targetRole !== 'main' || runner.role !== session.targetRole || !runner.launch || runner.capabilities?.chat === 'false') {
+  if (!chatRunnerEligible(runner)) {
     return { state: 'incompatible', detail: `${runner.id} cannot serve ${session.targetRole || 'chat'} requests.`, runner };
   }
   if (runner.state !== 'running') return { state: 'stopped', detail: `${runner.id} is ${runner.state}; start it before sending.`, runner };
-  if (runner.health !== 'healthy') return { state: 'unready', detail: `${runner.id} health is ${runner.health || 'unknown'}.`, runner };
+  if (runner.health !== 'healthy' && runner.health !== 'degraded') return { state: 'unready', detail: `${runner.id} health is ${runner.health || 'unknown'}.`, runner };
   return { state: 'ready', detail: `${runner.id} is ready for direct chat inference.`, runner };
+}
+
+export function chatRunnerEligible(runner: Runner): boolean {
+  return runner.role === 'main' && runner.launch && runner.capabilities?.chat !== 'false';
 }
 
 export function buildChatCompletionRequest(session: ChatSession, runner: Runner): Record<string, unknown> {

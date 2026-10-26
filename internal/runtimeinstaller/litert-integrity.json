@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 3,
+  "packageVersion": "0.18.1",
+  "upstreamCommit": "bda624851d74be34d4e1f7fac1fc4155939539c7",
+  "modules": [
+    {
+      "sourcePath": "python/litert_lm/engine.py",
+      "installedModulePath": "litert_lm/engine.py",
+      "sha256": "5a4b3dbc6749086334e084d132c6d34596a0572a694b2ea039211f85d4f7b0c3"
+    },
+    {
+      "sourcePath": "python/litert_lm_cli/config_schema.json",
+      "installedModulePath": "litert_lm_cli/config_schema.json",
+      "sha256": "ff45b3fe1fab6a1993e32197c55e6926583f30ea20ff0b4af1811be3d5af9155"
+    },
+    {
+      "sourcePath": "python/litert_lm_cli/config.py",
+      "installedModulePath": "litert_lm_cli/config.py",
+      "sha256": "6c2b5ebe21e7871cf6a4b5c7ccacbd2080d8fd617a8a9efb8a0c557d2558c091"
+    },
+    {
+      "sourcePath": "python/litert_lm_cli/commands/serve/util.py",
+      "installedModulePath": "litert_lm_cli/commands/serve/util.py",
+      "sha256": "2c540f9a65f0ccf81067d6028799b6e536945f2690d2545c1471f1272a7cf27a"
+    },
+    {
+      "sourcePath": "python/litert_lm/embedding_engine.py",
+      "installedModulePath": "litert_lm/embedding_engine.py",
+      "sha256": "c299c71137bf2aa43755322f3837bf5512141b42cfce07c9f0f454376571737f"
+    },
+    {
+      "sourcePath": "python/litert_lm_cli/commands/serve/openai_embeddings.py",
+      "installedModulePath": "litert_lm_cli/commands/serve/openai_embeddings.py",
+      "sha256": "9f82250bb4e3bacd75c5b0e3b8eeda3a278b69ebd0723b521abe4f2c60cc09b6"
+    }
+  ]
+}

@@ -11,7 +11,7 @@ const launchScreenshotDir = '/tmp/g0litellama-spec-076';
 const benchmarkScreenshotDir = '/tmp/g0litellama-spec-077';
 const resourceScreenshotDir = '/tmp/g0litellama-spec-078';
 const systemScreenshotDir = '/tmp/g0litellama-spec-079';
-const liteRTScreenshotDir = 'docs/screenshots/litert-015';
+const liteRTScreenshotDir = '/tmp/g0litellama-litert-015';
 
 interface MockChatMessage {
   role: string;
@@ -56,7 +56,7 @@ interface WorkspaceOptions {
   chatRunnerFailure?: boolean;
   chatSSEUpdate?: boolean;
   chatStreamDelayMs?: number;
-  chatTarget?: 'ready' | 'unselected' | 'missing' | 'stopped' | 'incompatible';
+  chatTarget?: 'ready' | 'unselected' | 'missing' | 'stopped' | 'incompatible' | 'legacy';
   chatTranscriptMessages?: number;
 	 chatRuntime?: 'litert' | 'llamacpp';
   failAction?: string;
@@ -184,8 +184,8 @@ async function mockWorkspace(page: Page, options: WorkspaceOptions = {}) {
     sessions: {
       'chat-1': {
         id: 'chat-1', label: 'Primary session', source: 'tui', revision: 3, messages: transcript, draft: '',
-        systemPrompt: 'Be precise and cite measured state.', targetRole: 'main',
-        runnerId: options.chatTarget === 'unselected' ? '' : options.chatTarget === 'missing' ? 'missing-runner' : options.chatTarget === 'stopped' ? 'warming-runner' : options.chatTarget === 'incompatible' ? 'embed-runner' : 'main-runner',
+        systemPrompt: 'Be precise and cite measured state.', targetRole: options.chatTarget === 'legacy' ? 'embedding' : 'main',
+        runnerId: options.chatTarget === 'unselected' ? '' : options.chatTarget === 'missing' ? 'missing-runner' : options.chatTarget === 'stopped' ? 'warming-runner' : options.chatTarget === 'incompatible' || options.chatTarget === 'legacy' ? 'embed-runner' : 'main-runner',
 		temperature: 0.4, topP: 0.9, topK: 24, seed: 0, maxTokens: 512, stream: true, thinking: true, reasoningEffort: options.chatRuntime === 'litert' ? 'high' : '',
         thinkingText: 'Existing reasoning evidence.', showThinking: true, busy: false, status: 'idle', assistantIndex: -1,
         createdAt: '2026-07-22T09:00:00Z', updatedAt: '2026-07-22T10:00:00Z',
@@ -491,8 +491,8 @@ async function mockLaunch(
       { id: 'ctx-size', runtime: 'llamacpp', backends: [], roles: [], short: '-c', long: '--ctx-size', kind: 'int', defaultText: '4096', enums: [], description: 'Context size.' },
       { id: 'flash-attn', runtime: 'llamacpp', backends: ['metal', 'cuda12', 'vulkan'], roles: [], short: '-fa', long: '--flash-attn', kind: 'enum', defaultText: 'auto', enums: ['on', 'off', 'auto'], description: 'Flash Attention mode.' },
       { id: 'verbose', runtime: 'litert', backends: [], roles: [], short: '', long: '--verbose', kind: 'bool', defaultText: 'off', enums: [], description: 'Verbose server logging.' },
+      { id: 'cpu-thread-count', runtime: 'litert', backends: [], roles: ['main', 'embedding'], short: '', long: '', kind: 'int', defaultText: 'upstream default', enums: [], description: 'CPU worker thread count.' },
 	  { id: 'speculative-decoding', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'bool', defaultText: 'upstream default', enums: [], description: 'LiteRT-LM speculative decoding mode.' },
-	  { id: 'gpu-decode-steps-per-sync', runtime: 'litert', backends: ['gpu'], roles: ['main'], short: '', long: '', kind: 'int', defaultText: 'upstream default', enums: [], description: 'Decode steps per host sync for supported Artisan GPU models.' },
 	  { id: 'audio-backend', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'enum', defaultText: 'upstream default', enums: ['cpu', 'gpu', 'npu'], description: 'Audio encoder backend.' },
 	  { id: 'thinking', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'bool', defaultText: 'upstream default', enums: [], description: 'Default thinking mode.' },
 	  { id: 'thinking-budget', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'int', defaultText: 'upstream default', enums: [], description: 'Default thinking token budget.' },
@@ -559,9 +559,8 @@ async function mockLaunch(
 		...(selection.runtime === 'litert' ? { litert: {
 			thinking: optionOverrides?.thinking === 'true',
 			speculativeDecoding: optionOverrides?.['speculative-decoding'] === 'true',
-			gpuDecodeStepsPerSync: optionOverrides?.['gpu-decode-steps-per-sync'] === undefined
-				? 0 : Number(optionOverrides['gpu-decode-steps-per-sync']),
-			upstreamDefaults: optionOverrides?.['gpu-decode-steps-per-sync'] === undefined ? ['gpuDecodeStepsPerSync'] : [],
+			gpuDecodeStepsPerSync: 0,
+			upstreamDefaults: ['gpuDecodeStepsPerSync'],
 		} } : {}),
 	  },
       argv: ['/safe/llama-server', '--host', '127.0.0.1', '--port', String(plannedPort)],
@@ -627,9 +626,8 @@ async function mockResources(page: Page, workspace: Awaited<ReturnType<typeof mo
     configPath: '/Users/example/.g0liteLLaMa/config.json',
   };
   const runtimes = [
-    { key: 'litert-embedding-macos-arm64', kind: 'litert-embedding', backend: 'cpu', platform: 'darwin/arm64', version: 'latest', updateState: 'not-installed', label: 'LiteRT-LM embedding bridge macOS Apple Silicon (unpublished)', targetFolder: '/Users/example/override-home/litert-runtimes/embedding-bridge/litert-embedding-macos-arm64', installed: false, selected: false, missingPrerequisites: ['LiteRT-LM 0.15 embedding bridge artifact is unpublished; no release URL or SHA-256 is available'], unavailableReason: 'LiteRT-LM 0.15 embedding bridge artifact is unpublished; no release URL or SHA-256 is available' },
-    { key: 'litert-macos-arm64', kind: 'litert', backend: 'cpu', platform: 'darwin/arm64', version: '0.15.0', updateState: 'current', label: 'LiteRT-LM Apple Silicon', targetFolder: '/Users/example/override-home/litert-runtimes/litert-macos-arm64', sourcePackage: 'litert-lm==0.15.0', installed: true, selected: true, missingPrerequisites: [] },
-    { key: 'macos-arm64', kind: 'llamacpp', backend: 'metal', platform: 'darwin/arm64', version: 'latest', updateState: 'check-on-update', label: 'llama.cpp Metal', targetFolder: '/Volumes/Runtime Store/llama-macos-arm64', installed: true, selected: false, missingPrerequisites: [] },
+    { key: 'litert-macos-arm64', kind: 'litert', backend: 'cpu', platform: 'darwin/arm64', version: '0.18.1', updateState: 'current', label: 'LiteRT-LM Apple Silicon', targetFolder: '/Users/example/override-home/litert-runtimes/litert-macos-arm64', sourcePackage: 'litert-lm==0.18.1', installed: true, selected: true, missingPrerequisites: [] },
+    { key: 'macos-arm64', kind: 'llamacpp', backend: 'metal', platform: 'darwin/arm64', version: 'b11669', updateState: 'current', label: 'llama.cpp Metal', targetFolder: '/Volumes/Runtime Store/llama-macos-arm64', installed: true, selected: false, missingPrerequisites: [] },
     { key: 'macos-vulkan-arm64', kind: 'llamacpp', backend: 'vulkan', platform: 'darwin/arm64', version: 'latest', updateState: 'not-installed', label: 'llama.cpp Vulkan', targetFolder: '/Volumes/Runtime Store/llama-macos-vulkan-arm64', installed: false, selected: false, missingPrerequisites: [] },
   ];
   const models = [
@@ -883,8 +881,8 @@ async function closeShellPanels(page: Page): Promise<void> {
   if (await logs.isVisible()) await logs.click();
 }
 
-test('System screenshots show readiness, probe task, override warning, and destructive confirmation', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 2200 });
+test('System screenshots show readiness and confirmation at supported landscape sizes', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
   await openSystem(page); await closeShellPanels(page);
   await expect(page.getByLabel('Backend probes').getByText('Testing llama.cpp Metal')).toBeVisible();
   await expect(page.getByText(/Operator override changes Launch visibility/).first()).toBeVisible();
@@ -893,13 +891,13 @@ test('System screenshots show readiness, probe task, override warning, and destr
   await reset.click();
   await expect(page.getByRole('dialog', { name: 'Factory Reset confirmation' })).toBeVisible();
   await mkdir(systemScreenshotDir, { recursive: true });
-  await page.screenshot({ path: `${systemScreenshotDir}/system-wide.png`, fullPage: true, animations: 'disabled' });
+  await page.screenshot({ path: `${systemScreenshotDir}/system-full-hd.png`, fullPage: true, animations: 'disabled' });
   await page.keyboard.press('Escape');
-  await page.setViewportSize({ width: 760, height: 3600 });
+  await page.setViewportSize({ width: 2560, height: 1440 });
   await reset.click();
   await expect(page.getByRole('dialog', { name: 'Factory Reset confirmation' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await page.screenshot({ path: `${systemScreenshotDir}/system-narrow.png`, fullPage: true, animations: 'disabled' });
+  await page.screenshot({ path: `${systemScreenshotDir}/system-large.png`, fullPage: true, animations: 'disabled' });
 });
 
 test('workspace actions and cards retain visual chrome', async ({ page }) => {
@@ -1057,28 +1055,20 @@ test('mounted Launch refreshes backend choices after a TUI override event', asyn
   await expect(backend.locator('option[value="metal"]')).toHaveCount(0);
 });
 
-test('Resources renders storage override and active download at wide and narrow sizes', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 2600 });
+test('Resources renders storage override and active download at supported landscape sizes', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
   await openResources(page);
   await closeShellPanels(page);
   await expect(page.getByText('Restart required').first()).toBeVisible();
   await expect(page.getByText('environment · active override')).toBeVisible();
   await expect(page.locator('.resource-section').filter({ has: page.getByRole('heading', { name: 'Models' }) }).getByText('Verifying model bytes')).toBeVisible();
   await mkdir(resourceScreenshotDir, { recursive: true });
-  await page.screenshot({ path: `${resourceScreenshotDir}/resources-wide.png`, fullPage: true, animations: 'disabled' });
+  await page.screenshot({ path: `${resourceScreenshotDir}/resources-full-hd.png`, fullPage: true, animations: 'disabled' });
 
-  await page.setViewportSize({ width: 760, height: 4600 });
+  await page.setViewportSize({ width: 2560, height: 1440 });
   await expect(page.getByRole('heading', { name: 'Storage' })).toBeVisible();
   await expect(page.locator('.resource-section').filter({ has: page.getByRole('heading', { name: 'Models' }) }).getByText('Verifying model bytes')).toBeVisible();
-  await page.screenshot({ path: `${resourceScreenshotDir}/resources-narrow.png`, fullPage: true, animations: 'disabled' });
-});
-
-test('Resources marks unpublished runtimes unavailable without an install action', async ({ page }) => {
-  await openResources(page);
-  const bridge = page.locator('.resource-card').filter({ has: page.getByRole('heading', { name: /embedding bridge.*unpublished/i }) });
-  await expect(bridge.getByText('Unavailable', { exact: true })).toBeVisible();
-  await expect(bridge.getByText('LiteRT-LM 0.15 embedding bridge artifact is unpublished; no release URL or SHA-256 is available')).toBeVisible();
-  await expect(bridge.getByRole('button', { name: 'Install' })).toHaveCount(0);
+  await page.screenshot({ path: `${resourceScreenshotDir}/resources-large.png`, fullPage: true, animations: 'disabled' });
 });
 
 test('Resources controls reuse tasks, validate confirmations, and recover after navigation and reload', async ({ page }) => {
@@ -1385,7 +1375,7 @@ test('launch modal keeps dependent role-model state, advanced profiles, and exac
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("'/safe/llama-server' '--host' '127.0.0.1' '--port' '9485'");
 });
 
-test('launch renders LiteRT 0.15 discovery options without runtime-specific duplicate controls', async ({ page }) => {
+test('launch renders LiteRT discovery options without runtime-specific duplicate controls', async ({ page }) => {
 	const fixture = await openLaunchForRuntime(page, 'litert');
 	const launch = page.getByLabel('Launch Runner workspace');
 	await launch.getByLabel('Local model', { exact: true }).selectOption('gemma-main');
@@ -1434,58 +1424,25 @@ test('launch renders LiteRT 0.15 discovery options without runtime-specific dupl
 	await expect(speculative.getByRole('combobox', { name: 'speculative-decoding' })).toHaveValue('false');
 });
 
-test('LiteRT GPU decode steps validate locally and round-trip through plans and profiles', async ({ page }) => {
+test('LiteRT advanced controls omit GPU decode tuning and save supported CPU threads', async ({ page }) => {
 	const fixture = await openLaunchForRuntime(page, 'litert');
 	const launch = page.getByLabel('Launch Runner workspace');
 	await launch.getByLabel('Local model', { exact: true }).selectOption('gemma-main');
-	await expect(launch.getByRole('button', { name: 'Advanced options' })).toBeDisabled();
-	await expect(launch.getByLabel('gpu-decode-steps-per-sync')).toHaveCount(0);
-	await launch.getByLabel('Backend', { exact: true }).selectOption('cpu');
-	await expect(launch.getByLabel('gpu-decode-steps-per-sync')).toHaveCount(0);
 	await launch.getByLabel('Backend', { exact: true }).selectOption('gpu');
 	await launch.getByText(/Advanced options/).click();
-
-	const input = launch.getByLabel('gpu-decode-steps-per-sync');
-	const savedProfiles = fixture.launch.calls.profileSaves.length;
+	await expect(launch.getByLabel('gpu-decode-steps-per-sync')).toHaveCount(0);
+	const input = launch.getByLabel('cpu-thread-count');
 	await expect(input).toBeVisible();
-	for (const [value, error] of [
-		['0', 'GPU decode steps must be at least 1.'],
-		['-1', 'GPU decode steps must be at least 1.'],
-		['1.5', 'GPU decode steps must be an integer.'],
-		['999999999999999999999999999999', 'GPU decode steps exceed the supported integer range.'],
-	] as const) {
-		await input.fill(value);
-		await expect(input).toHaveValue(value);
-		await expect(input).toHaveAttribute('aria-invalid', 'true');
-		await expect(input).toHaveAttribute('aria-describedby', 'gpu-decode-steps-per-sync-error');
-		await expect(launch.getByText(error)).toHaveAttribute('aria-live', 'polite');
-	}
-	await launch.getByRole('button', { name: 'Save profile' }).click();
-	expect(fixture.launch.calls.profileSaves).toHaveLength(savedProfiles);
-	await expect(input).toHaveValue('999999999999999999999999999999');
-
-	await input.fill('7');
-	await expect(input).not.toHaveAttribute('aria-invalid', 'true');
+	await input.fill('4');
 	await expect.poll(() => fixture.launch.calls.plans.at(-1)?.optionOverrides).toMatchObject({
-		'gpu-decode-steps-per-sync': '7',
-	});
-	expect(fixture.launch.calls.planResponses.at(-1)).toMatchObject({
-		spec: { litert: { gpuDecodeStepsPerSync: 7 } },
+		'cpu-thread-count': '4',
 	});
 	await launch.getByRole('button', { name: 'Save profile' }).click();
 	await expect(launch.getByText('Selected profile saved.')).toBeVisible();
-	expect(fixture.launch.calls.profileSaves.at(-1)).toMatchObject({
-		optionOverrides: { 'gpu-decode-steps-per-sync': '7' },
-	});
-
+	expect(fixture.launch.calls.profileSaves.at(-1)?.optionOverrides).toEqual({ 'cpu-thread-count': '4' });
 	await input.fill('');
 	await expect.poll(() => fixture.launch.calls.plans.at(-1)?.optionOverrides).toEqual({});
-	expect(fixture.launch.calls.planResponses.at(-1)).toMatchObject({
-		spec: { litert: { gpuDecodeStepsPerSync: 0, upstreamDefaults: expect.arrayContaining(['gpuDecodeStepsPerSync']) } },
-	});
-	await launch.getByRole('button', { name: 'Save profile' }).click();
-	await expect(launch.getByText('Selected profile saved.')).toBeVisible();
-	expect(fixture.launch.calls.profileSaves.at(-1)?.optionOverrides).toEqual({});
+	await expect(launch.getByLabel('gpu-decode-steps-per-sync')).toHaveCount(0);
 });
 
 test('stale plans replan and successful task completion opens the exact new runner', async ({ page }) => {
@@ -1610,12 +1567,11 @@ test('chat settings and multiline send use one fixed concrete-runner route', asy
   const settings = chat.getByLabel('Chat settings');
   await expect(settings.getByRole('checkbox', { name: /Show reasoning/ })).toHaveCount(0);
   await settings.getByLabel('System prompt').fill('Answer from measured evidence.');
-  await settings.getByLabel('Target role').selectOption('embedding');
-  await expect(chat.locator('.chat-recovery')).toContainText('cannot serve embedding requests');
+  await expect(settings.getByLabel('Concrete main runner').locator('option')).toHaveText([
+    'Choose runner', 'main-runner · running', 'warming-runner · starting',
+  ]);
   await expect(composer).toHaveValue('first line\nsecond line');
-  await expect(chat.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
-  await settings.getByLabel('Target role').selectOption('main');
-  await settings.getByLabel('Concrete runner').selectOption('main-runner');
+  await settings.getByLabel('Concrete main runner').selectOption('main-runner');
   await settings.getByLabel('Temperature').fill('0.2');
   await settings.getByLabel('Top P').fill('0.8');
   await settings.getByLabel('Max tokens').fill('128');
@@ -1693,7 +1649,7 @@ test('chat runtime switching clears LiteRT reasoning effort without restoring st
 	await page.goto('/chat');
 
 	const settings = page.getByLabel('Chat settings');
-	const runner = settings.getByLabel('Concrete runner');
+	const runner = settings.getByLabel('Concrete main runner');
 	await expect(settings.getByLabel('Reasoning effort')).toHaveValue('high');
 	await runner.selectOption('warming-runner');
 	await expect.poll(() => fixture.chatState.sessions['chat-1'].reasoningEffort).toBe('');
@@ -1744,13 +1700,41 @@ test('invalid Top K and Seed edits preserve committed values until correction or
 	await expect.poll(() => fixture.chatState.sessions['chat-1'].seed).toBeUndefined();
 });
 
+test.describe('Retina Chat settings layout', () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  test('paired numeric inputs fit the settings panel at supported logical sizes', async ({ page }) => {
+    await installMockWebSocket(page);
+    await mockHealth(page);
+    await mockWorkspace(page, { chatRuntime: 'litert' });
+    await page.goto('/chat');
+    const settings = page.getByLabel('Chat settings');
+
+    for (const viewport of [{ width: 1440, height: 917 }, { width: 1280, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      expect(await page.evaluate(() => window.devicePixelRatio)).toBe(2);
+      const panel = await settings.boundingBox();
+      expect(panel).not.toBeNull();
+      for (const field of ['Temperature', 'Top P', 'Top K', 'Seed']) {
+        const input = await settings.getByLabel(field).boundingBox();
+        expect(input).not.toBeNull();
+        expect(input!.x).toBeGreaterThanOrEqual(panel!.x);
+        expect(input!.x + input!.width).toBeLessThanOrEqual(panel!.x + panel!.width + 1);
+      }
+      expect(await settings.evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(
+        await settings.evaluate((element) => element.clientWidth),
+      );
+    }
+  });
+});
+
 test('chat preselects the healthy routed main runner for an unselected session', async ({ page }) => {
   await installMockWebSocket(page);
   await mockHealth(page);
   const fixture = await mockWorkspace(page, { chatTarget: 'unselected' });
   await page.goto('/chat');
   const chat = page.getByLabel('Chat workspace');
-  await expect(chat.getByLabel('Chat settings').getByLabel('Concrete runner')).toHaveValue('main-runner');
+  await expect(chat.getByLabel('Chat settings').getByLabel('Concrete main runner')).toHaveValue('main-runner');
   await expect.poll(() => fixture.chatState.sessions['chat-1'].runnerId).toBe('main-runner');
 });
 
@@ -1884,15 +1868,37 @@ test('missing stopped and incompatible chat targets preserve draft and routes', 
   await expect(chat.locator('.chat-recovery')).toContainText('missing-runner is no longer registered');
   await expect(chat.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
 
-  const runner = chat.getByLabel('Chat settings').getByLabel('Concrete runner');
+  const runner = chat.getByLabel('Chat settings').getByLabel('Concrete main runner');
   await runner.selectOption('warming-runner');
   await expect(chat.locator('.chat-recovery')).toContainText('warming-runner is starting');
   await chat.getByRole('button', { name: 'Start chosen runner' }).click();
   await expect.poll(() => fixture.calls.actions.filter((value) => value === 'warming-runner:start').length).toBe(1);
-  await runner.selectOption('embed-runner');
-  await expect(chat.locator('.chat-recovery')).toContainText('embed-runner cannot serve main requests');
+  await expect(runner.locator('option[value="embed-runner"]')).toHaveCount(0);
+  await runner.selectOption('main-runner');
+  await expect(chat.locator('.chat-recovery')).toHaveCount(0);
   await expect(composer).toHaveValue('draft must survive target recovery');
   expect(fixture.runnerState.routes).toEqual({ main: 'main-runner', embedding: 'embed-runner', reranking: 'remote-rerank' });
+});
+
+test('legacy non-main Chat keeps history until explicit main runner selection', async ({ page }) => {
+  await installMockWebSocket(page);
+  await mockHealth(page);
+  const fixture = await mockWorkspace(page, { chatTarget: 'legacy' });
+  await page.goto('/chat');
+  const chat = page.getByLabel('Chat workspace');
+  const composer = chat.getByLabel('Message');
+  await composer.fill('keep this draft');
+  await expect(chat.locator('.chat-recovery')).toContainText('Legacy embedding target requires a main runner');
+  await expect(chat.getByText('Summarize the local runner contract.')).toBeVisible();
+  await expect(chat.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+  expect(fixture.chatState.sessions['chat-1'].targetRole).toBe('embedding');
+  const runner = chat.getByLabel('Chat settings').getByLabel('Concrete main runner');
+  await expect(runner.locator('option[value="embed-runner"]')).toHaveCount(0);
+  await runner.selectOption('main-runner');
+  await expect(chat.locator('.chat-recovery')).toHaveCount(0);
+  await expect(composer).toHaveValue('keep this draft');
+  await expect(chat.getByText('Summarize the local runner contract.')).toBeVisible();
+  await expect.poll(() => fixture.calls.chatPatches.some(({ body }) => body.targetRole === 'main' && body.runnerId === 'main-runner')).toBe(true);
 });
 
 test('chat abort marks partial output and a later stream continues while hidden', async ({ page }) => {
@@ -2325,7 +2331,7 @@ test('runner sorting, selection, and inspector state work by pointer and keyboar
   await page.locator('.topbar').getByRole('button', { name: 'Close Activity & Logs' }).click();
   await expect(configuration).toHaveAttribute('aria-selected', 'true');
   await configuration.focus();
-  await page.setViewportSize({ width: 760, height: 960 });
+  await page.setViewportSize({ width: 2560, height: 1440 });
   await expect(configuration).toBeFocused();
   await expect(page.getByRole('complementary', { name: 'embed-runner inspector' })).toBeVisible();
 });
@@ -2380,8 +2386,8 @@ test('invalid saved panel dimensions reset and keyboard resize persists', async 
   await page.addInitScript(() => {
     const invalid = JSON.stringify({
       value: 9999,
-      viewportWidth: 1440,
-      viewportHeight: 960,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
       dpr: 1,
     });
     if (localStorage.getItem('g0litellama.shell.inspector-size.v1') === null) {
@@ -2525,8 +2531,8 @@ test('every accent keeps AA contrast in both themes, persists, and stays off the
   await expect(page.locator('html')).toHaveAttribute('data-accent', 'peony');
 });
 
-test('wide viewports fill the workspace, scale the shell, and navigate without a fade', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 960 });
+test('supported landscape viewports fill the workspace, scale the shell, and navigate without a fade', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
   await openOnlineShell(page);
   await closeShellPanels(page);
   const baseFont = await page.evaluate(() => Number.parseFloat(getComputedStyle(document.body).fontSize));
@@ -2602,14 +2608,14 @@ test('captures fresh default, advanced, and recovery-confirm Launch screenshots'
   await openLaunch(page);
   await mkdir(launchScreenshotDir, { recursive: true });
   await closeShellPanels(page);
-  await page.screenshot({ path: `${launchScreenshotDir}/launch-default-1440x960.png` });
+  await page.screenshot({ path: `${launchScreenshotDir}/launch-default-1920x1080.png` });
 
   const launch = page.getByLabel('Launch Runner workspace');
   await launch.getByLabel('Backend', { exact: true }).selectOption('metal');
   await launch.getByLabel('Installed variant').selectOption('macos-arm64');
   await launch.getByText(/Advanced options/).click();
   await expect(launch.getByLabel('ctx-size')).toBeVisible();
-  await page.screenshot({ path: `${launchScreenshotDir}/launch-advanced-1440x960.png` });
+  await page.screenshot({ path: `${launchScreenshotDir}/launch-advanced-1920x1080.png` });
 
   const recoveryPage = await context.newPage();
   await recoveryPage.emulateMedia({ reducedMotion: 'reduce' });
@@ -2621,20 +2627,20 @@ test('captures fresh default, advanced, and recovery-confirm Launch screenshots'
   const recoveryBox = await recoveryDialog.boundingBox();
   expect(recoveryBox).not.toBeNull();
   expect(recoveryBox!.height).toBeLessThan(520);
-  await recoveryPage.screenshot({ path: `${launchScreenshotDir}/launch-recovery-confirm-1440x960.png` });
+  await recoveryPage.screenshot({ path: `${launchScreenshotDir}/launch-recovery-confirm-1920x1080.png` });
   await recoveryPage.close();
 });
 
-test('captures fresh wide and narrow running and result Benchmark screenshots', async ({ page, context }) => {
+test('captures Full HD and larger landscape running and result Benchmark screenshots', async ({ page, context }) => {
   await mkdir(benchmarkScreenshotDir, { recursive: true });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const running = await openBenchmarks(page, { benchmarkStatus: 'running' });
   await closeShellPanels(page);
   await running.benchmarks.getByRole('button', { name: 'Run benchmark' }).click();
   await expect(running.benchmarks.getByText('5 of 12 queries complete')).toBeVisible();
-  await page.screenshot({ path: `${benchmarkScreenshotDir}/benchmark-running-wide-1440x960.png` });
-  await page.setViewportSize({ width: 860, height: 1200 });
-  await page.screenshot({ path: `${benchmarkScreenshotDir}/benchmark-running-narrow-860x1200.png` });
+  await page.screenshot({ path: `${benchmarkScreenshotDir}/benchmark-running-1920x1080.png` });
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  await page.screenshot({ path: `${benchmarkScreenshotDir}/benchmark-running-2560x1440.png` });
 
   const resultPage = await context.newPage();
   await resultPage.emulateMedia({ reducedMotion: 'reduce' });
@@ -2642,9 +2648,9 @@ test('captures fresh wide and narrow running and result Benchmark screenshots', 
   await closeShellPanels(resultPage);
   await result.benchmarks.getByRole('button', { name: 'Run benchmark' }).click();
   await expect(result.benchmarks.getByText('0.917', { exact: true })).toBeVisible();
-  await resultPage.screenshot({ path: `${benchmarkScreenshotDir}/benchmark-result-wide-1440x960.png` });
-  await resultPage.setViewportSize({ width: 860, height: 1200 });
-  await resultPage.screenshot({ path: `${benchmarkScreenshotDir}/benchmark-result-narrow-860x1200.png` });
+  await resultPage.screenshot({ path: `${benchmarkScreenshotDir}/benchmark-result-1920x1080.png` });
+  await resultPage.setViewportSize({ width: 2560, height: 1440 });
+  await resultPage.screenshot({ path: `${benchmarkScreenshotDir}/benchmark-result-2560x1440.png` });
   await resultPage.close();
 });
 

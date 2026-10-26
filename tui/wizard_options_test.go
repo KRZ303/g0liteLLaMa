@@ -2,7 +2,6 @@ package tui
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 
 	"g0litellama/internal/launch"
@@ -31,70 +30,32 @@ func TestLiteRTFallbackOptionsMirrorDiscoveryCatalog(t *testing.T) {
 	}
 }
 
-func TestGPUDecodeStepsAreVisibleOnlyForLiteRTGPU(t *testing.T) {
-	for _, test := range []struct {
-		runtime, backend, role string
-		want                   bool
-	}{
-		{"litert", "gpu", "main", true},
-		{"litert", "cpu", "main", false},
-		{"litert", "npu", "main", false},
-		{"llamacpp", "gpu", "main", false},
-		{"litert", "gpu", "embedding", false},
-	} {
-		got := false
-		for _, id := range wizardOptionIDsFor(test.runtime, test.backend, test.role) {
-			got = got || id == "gpu-decode-steps-per-sync"
-		}
-		if got != test.want {
-			t.Fatalf("gpu decode visibility for %s/%s/%s = %t, want %t", test.runtime, test.backend, test.role, got, test.want)
+func TestUnsupportedGPUDecodeStepsAreAbsentFromWizard(t *testing.T) {
+	if _, ok := wizardOptionByID("gpu-decode-steps-per-sync"); ok {
+		t.Fatal("unsupported GPU decode option remains in the fallback catalog")
+	}
+	for _, backend := range []string{"cpu", "gpu", "npu"} {
+		for _, id := range wizardOptionIDsFor("litert", backend, "main") {
+			if id == "gpu-decode-steps-per-sync" {
+				t.Fatalf("unsupported GPU decode option remains visible for %s", backend)
+			}
 		}
 	}
 }
 
-func TestGPUDecodeStepsRejectInvalidModalDraftsWithoutSaving(t *testing.T) {
-	option, ok := wizardOptionByID("gpu-decode-steps-per-sync")
+func TestCPUThreadsSaveThroughOptionModal(t *testing.T) {
+	option, ok := wizardOptionByID("cpu-thread-count")
 	if !ok {
-		t.Fatal("missing GPU decode option")
-	}
-	for _, test := range []struct {
-		value, message string
-	}{
-		{"0", "must be at least 1"},
-		{"-1", "must be at least 1"},
-		{"1.5", "must be an integer"},
-		{"999999999999999999999999999999", "exceed the supported integer range"},
-	} {
-		model := sized(t, newTestModel(t, newFakeCore(t)))
-		model.launchWorkspace.state.backend = "gpu"
-		model.openOptionModal(option)
-		model.saveOptionModalValue(test.value)
-		if model.launchWorkspace.state.optionModal == nil {
-			t.Fatalf("invalid value %q closed the modal", test.value)
-		}
-		if !strings.Contains(model.launchWorkspace.state.optionModal.error, test.message) {
-			t.Fatalf("invalid value %q error = %q", test.value, model.launchWorkspace.state.optionModal.error)
-		}
-		if _, present := model.launchWorkspace.state.optionOverrides[option.ID]; present {
-			t.Fatalf("invalid value %q mutated the profile", test.value)
-		}
-	}
-}
-
-func TestGPUDecodeStepsRejectNonGPULiteRTProfileWithoutSaving(t *testing.T) {
-	option, ok := wizardOptionByID("gpu-decode-steps-per-sync")
-	if !ok {
-		t.Fatal("missing GPU decode option")
+		t.Fatal("missing CPU thread option")
 	}
 	model := sized(t, newTestModel(t, newFakeCore(t)))
-	model.launchWorkspace.state.backend = "cpu"
 	model.openOptionModal(option)
-	model.saveOptionModalValue("7")
-	if model.launchWorkspace.state.optionModal == nil || !strings.Contains(model.launchWorkspace.state.optionModal.error, "LiteRT GPU main profile") {
-		t.Fatalf("wrong backend error = %#v", model.launchWorkspace.state.optionModal)
+	model.saveOptionModalValue("4")
+	if model.launchWorkspace.state.optionModal != nil {
+		t.Fatal("saving the CPU thread option did not close its modal")
 	}
-	if _, present := model.launchWorkspace.state.optionOverrides[option.ID]; present {
-		t.Fatal("wrong backend mutated the profile")
+	if got := model.launchWorkspace.state.optionOverrides[option.ID]; got != "4" {
+		t.Fatalf("CPU thread override = %q, want 4", got)
 	}
 }
 

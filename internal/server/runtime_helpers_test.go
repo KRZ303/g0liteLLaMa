@@ -24,7 +24,7 @@ func TestReportBackendsUsesCompleteLiveProbeEvidence(t *testing.T) {
 	model := filepath.Join(root, "model.litertlm")
 	receipt := filepath.Join(generationRoot, ".complete.json")
 	engine := filepath.Join(generationRoot, "tool", "litert-lm", "lib", "python3.13", "site-packages", "litert_lm", "engine.py")
-	compatibility := filepath.Join(generationRoot, ".g0litellama-litert-v015-compat.json")
+	compatibility := filepath.Join(generationRoot, ".g0litellama-litert-compat.json")
 	runtimeBytes, modelBytes := []byte("runtime"), []byte("model")
 	for name, contents := range map[string][]byte{
 		executable: runtimeBytes, model: modelBytes, receipt: []byte("receipt"),
@@ -58,7 +58,7 @@ func TestReportBackendsUsesCompleteLiveProbeEvidence(t *testing.T) {
 		ManagedRuntime: &runtimeconfig.ManagedRuntimeIdentity{
 			Candidate: candidate, Generation: generation,
 			GenerationReceipt: fileIdentity(receipt), PatchedEngine: fileIdentity(engine), CompatibilityReceipt: fileIdentity(compatibility),
-			RuntimeVersion: "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0",
+			RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1",
 		},
 	})
 	if err != nil {

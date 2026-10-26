@@ -1,12 +1,79 @@
 # g0liteLLaMa UI & Component Analysis Report
 
-This report maps historical captures and current LiteRT-LM 0.15 control evidence.
+This report preserves historical captures and the last recorded UI evidence.
 Canonical live Tauri screenshots are under `docs/screenshots/current/`. Stable
 LiteRT-LM 0.15 evidence remains under `docs/screenshots/litert-015/`.
 
+## October 26 runtime upgrade evidence
+
+The launch workspace now exposes only settings supported by unmodified LiteRT-LM 0.18.1.
+GPU decode tuning is absent from both desktop and TUI controls.
+Saved profiles discard that retired override when loaded.
+The Resources catalog lists optional `embeddinggemma2-litert` separately from legacy `embeddinggemma-litert`.
+Neither model replaces existing embedding indexes or the default model selection.
+
+![Supported desktop launch options](docs/screenshots/current/launch-advanced.png)
+
+![Separate embedding models](docs/screenshots/current/resources-native-embedding.png)
+
+![Supported TUI launch options](docs/screenshots/current/tui-launch-options.png)
+
+The screenshot manifest records the actual display, window, viewport, scale, and scripted actions.
+The Resources captures were refreshed after the dependency batch with both managed runtimes selected.
+The updated Svelte and Tauri dependencies passed the same browser suites and live desktop inspection.
+Native captures used the live Tauri application and an isolated managed runtime installation.
+The TUI image uses the actual model renderer with an HTTP fixture.
+Physical CPU/GPU inference is recorded separately in the [upgrade receipt](docs/litert-0181-unpatched-experiment.md).
+Older GPU decode descriptions below document historical behavior and no longer describe the current controls.
+
+## Current Reading Guide — 2026-09-26
+
+The desktop has five workspaces: Dashboard, Chat, Benchmarks, Resources, and System.
+Dashboard owns runner management and the launch modal. There is no separate Runners destination.
+The [screenshot manifest](docs/screenshots/current/README.md) identifies the retained current-state captures.
+The historical analyses below preserve older names, examples, and styling descriptions.
+Their 23-entry inventory is not the current navigation or a fresh acceptance result.
+
+The current stylesheet uses Instrument Sans, Bricolage Grotesque, and JetBrains Mono.
+Theme and accent are independent: system/dark/light and bone/iris/peony.
+`web/src/app.css` defines semantic colors; old literal color and class examples below are historical.
+
+WU-15 implementation offers managed main runners with Chat capability in desktop and TUI Chat.
+Legacy embedding and reranking sessions retain their saved history and draft.
+Recovery requires explicit main-runner selection and preserves global routes.
+The TUI exposes the runner picker through its bottom bar, settings, and session menu.
+The desktop labels the selector **Concrete main runner** and explains legacy recovery beside the composer.
+
+The fresh TUI captures below use actual `Model.View().Content` at 140 columns by 40 rows.
+The repository ANSI renderer produced both images; they are UI fixtures, not inference evidence.
+
+![TUI legacy session with preserved history and draft](docs/screenshots/tui-chat-legacy.png)
+
+![TUI main runner picker](docs/screenshots/tui-chat-runner-picker.png)
+
+The September 26 live Tauri captures show the final WU-15 UI on an FHD-equivalent Retina MacBook.
+The display measures 1512x982 logical pixels and 3024x1964 physical pixels at 2x scale.
+The maximized window fits its 1440x949 work area and provides 1440x917 content pixels.
+The 1280x800 minimum window provides 1280x768 content pixels, including native title chrome.
+Paired sampling fields remain inside the settings panel at both sizes.
+
+![Legacy Chat recovery](docs/screenshots/current/chat-legacy-recovery.png)
+
+![Recovered Chat with preserved draft](docs/screenshots/current/chat-recovered.png)
+
+![Chat at the minimum native window size](docs/screenshots/current/chat-window-minimum.png)
+
+Live recovery kept both saved messages and the draft until explicit selection.
+Keyboard Enter and mouse Send completed through the selected main HTTP fixture.
+The captures use an isolated application home and demonstrate UI behavior, not model inference.
+All 18 canonical captures were refreshed; personal paths were redacted without saving application data.
+Finite CSS animations were finished for stable captures while the host was locked.
+The [native receipt](docs/desktop-acceptance.md) records measurements, checks, and automation limits.
+WU-16 owns candidate acceptance, native OS interaction, and performance after WU-15 passes.
+
 ---
 
-## Architecture & Global Design System
+## Historical Architecture & Global Design System
 
 - **Framework**: Svelte 5 + Vite Desktop App / Web UI (`web/src`)
 - **Layout Shell**: `web/src/App.svelte` (`.app-shell` CSS Grid layout with collapsible `.rail` sidebar navigation, `.topbar` header, dynamic `.workspace` main content area, `.activity-drawer` bottom drawer, and `.inspector` slide-over panel).
@@ -134,7 +201,7 @@ LiteRT-LM 0.15 evidence remains under `docs/screenshots/litert-015/`.
 
 ![Main Chat Workspace](docs/screenshots/current/chat.png)
 
-![Chat tabs and collapsed thinking row](docs/screenshots/current/chat-thinking.png)
+![Chat tabs and expanded thinking row](docs/screenshots/current/chat-thinking.png)
 
 ![LiteRT Chat controls](docs/screenshots/litert-015/web-chat-litert-controls-1920x1080.png)
 
@@ -143,8 +210,8 @@ LiteRT-LM 0.15 evidence remains under `docs/screenshots/litert-015/`.
 Stable Web artifact: `docs/screenshots/litert-015/web-chat-litert-controls-1920x1080.png`.
 Stable TUI artifact: `docs/screenshots/litert-015/tui-litert-chat-controls.png`.
 Stable chat artifact: `docs/screenshots/current/chat-thinking.png`.
-The chat artifact was captured through Tauri MCP at 1920x1080 logical pixels.
-Both captures show Top K `24`, Seed `0`, and Reasoning Effort `high` for LiteRT.
+The current Chat artifact uses live Tauri at a 1440x917 logical viewport and 2x scale.
+The historical LiteRT Web and TUI captures show Top K `24`, Seed `0`, and Reasoning Effort `high`.
 
 * **Visible Elements**:
   - The Web workspace uses a conversation column and a session settings column.
@@ -291,7 +358,7 @@ The 1920x1080 capture shows the selected `gpu` backend, the optional GPU decode 
   - Launch Runner workspace form view with "Advanced CLI options" accordion expanded.
   - Advanced controls come from launch discovery metadata for the selected runtime, backend, and role.
   - GPU decode steps accept an optional positive integer. An empty field preserves the LiteRT upstream default.
-  - LiteRT discovery exposes every effective 0.15 option, including cache, CPU threads, multimodal backends, thinking, and speculative decoding.
+  - LiteRT discovery exposes every effective LiteRT-LM 0.17.1 option, including cache, CPU threads, multimodal backends, thinking, and speculative decoding.
   - Boolean controls expose Use default, On, and Off without collapsing explicit Off into the default state.
   - The form renders boolean, enum, integer, and text controls from each discovered option's declared kind.
   - Switching the runtime, backend, or role filters the option list instead of retaining unrelated backend controls.
@@ -347,12 +414,7 @@ The 1920x1080 capture shows the selected `gpu` backend, the optional GPU decode 
 
 ![Resources Page](docs/screenshots/current/resources.png)
 
-
-![Unavailable unpublished runtime](docs/screenshots/resources-unavailable-runtime.png)
-
 Fresh macOS Tauri evidence from 2026-08-23 shows the native folder picker saving `/Users/example/Models` for the next start. The current path remains active until restart, and the page shows the restart-required state without an error alert.
-
-Fresh macOS Tauri evidence from 2026-08-23 shows the unpublished LiteRT-LM embedding bridge as `UNAVAILABLE`. The card keeps the release URL and SHA-256 blocker visible and does not offer an Install action.
 
 * **Visible Elements**:
   - Resources management workspace overview.
@@ -553,7 +615,7 @@ Fresh macOS Tauri evidence from 2026-08-23 shows the unpublished LiteRT-LM embed
 
 ---
 
-## Current TUI LiteRT Launch Control Evidence
+## Recorded TUI LiteRT Launch Control Evidence
 
 ![TUI LiteRT Launch controls](docs/screenshots/litert-015/tui-litert-launch-controls.png)
 

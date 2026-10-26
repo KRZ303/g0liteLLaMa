@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"g0litellama/internal/proxyroute"
+	"g0litellama/internal/ranking"
 )
 
 const (
@@ -332,11 +333,11 @@ func (s *Service) requestMainRerank(ctx context.Context, runner Runner, query st
 	if start < 0 || end < start {
 		return nil, errors.New("main model rerank response did not contain a JSON ranking")
 	}
-	var ranking []int
-	if err := json.Unmarshal([]byte(content[start:end+1]), &ranking); err != nil {
+	ranked, err := ranking.DecodeTokens([]byte(content[start : end+1]))
+	if err != nil {
 		return nil, fmt.Errorf("decode main model ranking: %w", err)
 	}
-	return validateRanking(ranking)
+	return validateRanking(ranked)
 }
 
 func validateRanking(ranking []int) ([]int, error) {

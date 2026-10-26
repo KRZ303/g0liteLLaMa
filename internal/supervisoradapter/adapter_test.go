@@ -131,7 +131,7 @@ func TestRunnerControllerPersistsCloseWithoutRemovingReplacementRoute(t *testing
 	}
 }
 
-func TestRunnerControllerPersistsAndRestoresGPUDecodeStepsPerSync(t *testing.T) {
+func TestRunnerControllerRestoresLegacyGPUDecodeAsUpstreamDefault(t *testing.T) {
 	executable := filepath.Join(t.TempDir(), "litert-lm")
 	model := filepath.Join(t.TempDir(), "model.litertlm")
 	if err := os.WriteFile(executable, []byte("runtime"), 0o755); err != nil {
@@ -149,7 +149,7 @@ func TestRunnerControllerPersistsAndRestoresGPUDecodeStepsPerSync(t *testing.T) 
 		return nil
 	})
 	settings := &control.LiteRTSettings{
-		Backend: "gpu", GPUDecodeStepsPerSync: 7,
+		Backend: "gpu", GPUDecodeStepsPerSync: 0,
 		UpstreamDefaults: []string{"maxNumTokens", "cache", "cpuThreadCount", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"},
 	}
 	if _, err := controller.CreateRunner(context.Background(), control.RunnerSpec{
@@ -158,6 +158,8 @@ func TestRunnerControllerPersistsAndRestoresGPUDecodeStepsPerSync(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate the persisted settings written by the previous runtime version.
+	persisted.Runners[0].LiteRT.GPUDecodeStepsPerSync = 7
 	original.Close()
 
 	restored := supervisor.New(supervisor.Config{
@@ -168,7 +170,7 @@ func TestRunnerControllerPersistsAndRestoresGPUDecodeStepsPerSync(t *testing.T) 
 		t.Fatalf("restore issues = %#v", issues)
 	}
 	runner, ok := restored.Runner("gpu-main")
-	if !ok || runner.LiteRT == nil || runner.LiteRT.GPUDecodeStepsPerSync != 7 {
+	if !ok || runner.LiteRT == nil || runner.LiteRT.GPUDecodeStepsPerSync != 0 {
 		t.Fatalf("restored LiteRT settings = %#v", runner.LiteRT)
 	}
 }

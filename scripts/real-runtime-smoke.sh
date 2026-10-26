@@ -228,6 +228,7 @@ printf 'Building g0liteLLaMa...\n'
 
 g0liteLLaMa_args=(
   --headless
+  -app-root "${G0LITELLAMA_HOME:-"$work_dir/app-home"}"
   -addr "$g0liteLLaMa_addr"
   -upstream "$upstream_url"
   -runtime-exe "$runtime_exe"
@@ -256,10 +257,10 @@ os.execvp(sys.argv[1], sys.argv[1:])' "$@"
   exec "$@"
 }
 
-printf 'Starting g0liteLLaMa at %s with isolated HOME=%s...\n' "$g0liteLLaMa_url" "$litert_home"
+printf 'Starting g0liteLLaMa at %s with isolated registry=%s...\n' "$g0liteLLaMa_url" "$litert_home/.litert-lm"
 (
   cd "$root"
-  HOME="$litert_home" start_isolated_process_group "$g0liteLLaMa_bin" "${g0liteLLaMa_args[@]}"
+  LITERT_LM_DIR="$litert_home/.litert-lm" start_isolated_process_group "$g0liteLLaMa_bin" "${g0liteLLaMa_args[@]}"
 ) >"$g0liteLLaMa_log" 2>&1 &
 g0liteLLaMa_pid="$!"
 owned_pids=("$g0liteLLaMa_pid")

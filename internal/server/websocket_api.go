@@ -304,7 +304,8 @@ func (s *Server) proxyWebSocketAPIRequest(
 		)
 		return
 	}
-	if !s.proxy.HasTargetForPath(requestPath.Path) {
+	target, available, err := s.proxy.ResolveTarget(&http.Request{URL: requestPath})
+	if !available {
 		_ = writer.sendAPITextResponse(
 			message.ID,
 			http.StatusNotImplemented,
@@ -313,7 +314,6 @@ func (s *Server) proxyWebSocketAPIRequest(
 		return
 	}
 
-	target, err := s.proxy.TargetForPathURL(requestPath.Path)
 	if err != nil {
 		_ = writer.sendAPITextResponse(message.ID, http.StatusBadGateway, "invalid upstream target\n")
 		return

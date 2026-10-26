@@ -24,7 +24,7 @@ func TestBackendEvidenceFromProbesRequiresCompleteLiveProof(t *testing.T) {
 	model := filepath.Join(root, "gemma.litertlm")
 	receipt := filepath.Join(generationRoot, ".complete.json")
 	engine := filepath.Join(generationRoot, "tool", "litert-lm", "lib", "python3.13", "site-packages", "litert_lm", "engine.py")
-	compatibility := filepath.Join(generationRoot, ".g0litellama-litert-v015-compat.json")
+	compatibility := filepath.Join(generationRoot, ".g0litellama-litert-compat.json")
 	runtimeBytes, modelBytes := []byte("runtime"), []byte("model")
 	for name, contents := range map[string][]byte{
 		executable: runtimeBytes, model: modelBytes, receipt: []byte("receipt"),
@@ -57,14 +57,14 @@ func TestBackendEvidenceFromProbesRequiresCompleteLiveProof(t *testing.T) {
 		ManagedRuntime: &runtimeconfig.ManagedRuntimeIdentity{
 			Candidate: candidate, Generation: generation,
 			GenerationReceipt: fileIdentity(receipt), PatchedEngine: fileIdentity(engine), CompatibilityReceipt: fileIdentity(compatibility),
-			RuntimeVersion: "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0",
+			RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1",
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := runtimeconfig.SetBackendResult(path, "litert", "gpu", runtimeconfig.BackendResult{
 		Working: true, Command: "litert-lm --version", Model: "gemma4",
-		Tested: "2026-08-08T10:00:00Z", Output: "litert-lm 0.15.0",
+		Tested: "2026-08-08T10:00:00Z", Output: "litert-lm 0.18.1",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestBackendEvidenceFromProbesRequiresCompleteLiveProof(t *testing.T) {
 	assertBackendEvidence(t, evidence, "gpu", "unavailable")
 	assertBackendEvidence(t, evidence, "npu", "unavailable")
 	assertBackendEvidence(t, evidence, "cuda", "not-a-litert-backend")
-	if detail := backendDetail(t, evidence, "gpu"); !strings.Contains(detail, "0.15.0") {
+	if detail := backendDetail(t, evidence, "gpu"); !strings.Contains(detail, "0.18.1") {
 		t.Fatalf("gpu detail = %q, want rejected version output", detail)
 	}
 	if detail := backendDetail(t, evidence, "npu"); !strings.Contains(detail, "delegate rejected model") {

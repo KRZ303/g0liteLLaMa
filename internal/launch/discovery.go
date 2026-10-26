@@ -112,18 +112,14 @@ func DiscoverWith(input DiscoveryInput) Discovery {
 	variants = FilterRuntimeVariants(variants, input.BackendStatus)
 	models := presentModels(input.Models)
 	profiles := CloneProfiles(input.Profiles)
-	defaults := NormalizeSelection(SelectionFromProfile(input.DefaultProfile))
+	defaults := NormalizeSelection(SelectionFromProfile(normalizeStoredProfile(input.DefaultProfile)))
 	defaults = ResolveSelectionDefaults(defaults, variants, models, input.BackendStatus)
 
 	litertExecutable := strings.TrimSpace(input.LiteRTExecutable)
 	litertInstalled := litertExecutable != ""
-	embeddingBridgeInstalled := false
 	for _, candidate := range input.RuntimeCandidates {
 		if candidate.Kind == runtimeinstaller.KindLiteRT && candidate.Installed {
 			litertInstalled = true
-		}
-		if candidate.Kind == runtimeinstaller.KindLiteRTEmbedding && candidate.Installed {
-			embeddingBridgeInstalled = true
 		}
 	}
 	embeddingModelPresent := false
@@ -134,7 +130,7 @@ func DiscoverWith(input DiscoveryInput) Discovery {
 		}
 	}
 	litertRoles := []string{RoleMain}
-	if embeddingBridgeInstalled && embeddingModelPresent {
+	if embeddingModelPresent {
 		litertRoles = append(litertRoles, RoleEmbedding)
 	}
 	llamaInstalled := len(variants) > 0
@@ -164,19 +160,6 @@ func DiscoverWith(input DiscoveryInput) Discovery {
 	if !hasRuntimeModel(models, RuntimeLiteRT) {
 		runtimes[0].Ready = false
 		problems = append(problems, "No downloaded LiteRT-LM model is available.")
-	}
-	for _, model := range input.Models {
-		if model.Runtime == RuntimeLiteRT && model.Role == RoleEmbedding && model.UnavailableReason != "" {
-			problems = append(problems, model.UnavailableReason)
-		}
-	}
-	if !embeddingBridgeInstalled {
-		for _, model := range input.Models {
-			if model.Runtime == RuntimeLiteRT && model.Role == RoleEmbedding {
-				problems = append(problems, runtimeinstaller.LiteRTEmbeddingArtifactUnavailable)
-				break
-			}
-		}
 	}
 	if !llamaInstalled {
 		runtimes[1].Error = "Install a llama.cpp runtime variant."
@@ -374,7 +357,7 @@ func RuntimeBackend(name string) string {
 		return "sycl"
 	case strings.Contains(lower, "vulkan"):
 		return "vulkan"
-	case strings.Contains(lower, "hip"), strings.Contains(lower, "radeon"), strings.Contains(lower, "opencl"):
+	case strings.Contains(lower, "hip"), strings.Contains(lower, "radeon"), strings.Contains(lower, "rocm"), strings.Contains(lower, "opencl"), strings.Contains(lower, "snapdragon"):
 		return "gpu"
 	default:
 		return "cpu"
@@ -392,7 +375,7 @@ func RuntimeBackendFamily(name string) string {
 		return "openvino"
 	case strings.Contains(lower, "sycl"):
 		return "sycl"
-	case strings.Contains(lower, "hip"), strings.Contains(lower, "radeon"), strings.Contains(lower, "opencl"):
+	case strings.Contains(lower, "hip"), strings.Contains(lower, "radeon"), strings.Contains(lower, "rocm"), strings.Contains(lower, "opencl"), strings.Contains(lower, "snapdragon"):
 		return "gpu"
 	case strings.Contains(lower, "macos"):
 		return "metal"
@@ -564,7 +547,7 @@ func devicePrefix(backend, runtimeName string) string {
 	switch {
 	case strings.Contains(lower, "vulkan"):
 		return "Vulkan"
-	case strings.Contains(lower, "hip"), strings.Contains(lower, "radeon"):
+	case strings.Contains(lower, "hip"), strings.Contains(lower, "radeon"), strings.Contains(lower, "rocm"):
 		return "ROCm"
 	case strings.Contains(lower, "opencl"):
 		return "OpenCL"

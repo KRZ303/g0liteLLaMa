@@ -164,10 +164,10 @@ func authoritativeTestResult(t *testing.T, root, modelContents string) BackendRe
 	model := filepath.Join(root, "model.litertlm")
 	receipt := filepath.Join(generationRoot, ".complete.json")
 	engine := filepath.Join(generationRoot, "tool", "litert-lm", "lib", "python3.13", "site-packages", "litert_lm", "engine.py")
-	compatibility := filepath.Join(generationRoot, ".g0litellama-litert-v015-compat.json")
+	compatibility := filepath.Join(generationRoot, ".g0litellama-litert-compat.json")
 	for path, contents := range map[string]string{
 		executable: "runtime", model: modelContents,
-		receipt: `{"schemaVersion":1,"candidate":"litert-test","version":"0.15.0"}`,
+		receipt: `{"schemaVersion":1,"candidate":"litert-test","version":"0.18.1"}`,
 		engine:  "patched engine", compatibility: "compatibility receipt",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -208,7 +208,7 @@ func authoritativeTestResult(t *testing.T, root, modelContents string) BackendRe
 		ManagedRuntime: &ManagedRuntimeIdentity{
 			Candidate: candidate, Generation: generation,
 			GenerationReceipt: fileIdentity(receipt), PatchedEngine: fileIdentity(engine), CompatibilityReceipt: fileIdentity(compatibility),
-			RuntimeVersion: "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0",
+			RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1",
 		},
 	}
 }

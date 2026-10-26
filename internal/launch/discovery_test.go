@@ -1,8 +1,10 @@
 package launch
 
 import (
+	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -125,22 +127,17 @@ func TestDiscoverWithReturnsOnlyCompatiblePresentModelsAndServerDefaults(t *test
 	}
 }
 
-func TestDiscoverWithGatesLiteRTEmbeddingRoleOnBothArtifacts(t *testing.T) {
+func TestDiscoverWithGatesLiteRTEmbeddingRoleOnModelAvailability(t *testing.T) {
 	t.Parallel()
-	unavailable := DiscoverWith(DiscoveryInput{
-		Models: []catalog.Entry{{
-			ID: "embeddinggemma-litert-native", Runtime: RuntimeLiteRT, Role: RoleEmbedding,
-			State: catalog.StateError, UnavailableReason: catalog.LiteRTEmbeddingModelUnavailable,
-		}},
-		RuntimeCandidates: []runtimeinstaller.Candidate{{
-			Kind:              runtimeinstaller.KindLiteRTEmbedding,
-			UnavailableReason: runtimeinstaller.LiteRTEmbeddingArtifactUnavailable,
-		}},
+	missing := DiscoverWith(DiscoveryInput{
+		Models: []catalog.Entry{
+			{ID: "main", Runtime: RuntimeLiteRT, Role: RoleMain, State: catalog.StatePresent},
+			{ID: "embeddinggemma-litert", Runtime: RuntimeLiteRT, Role: RoleEmbedding, State: catalog.StateMissing},
+		},
+		LiteRTExecutable: "litert-lm",
 	})
-	if !reflect.DeepEqual(unavailable.Runtimes[0].SupportedRoles, []string{RoleMain}) ||
-		!contains(unavailable.Errors, catalog.LiteRTEmbeddingModelUnavailable) ||
-		!contains(unavailable.Errors, runtimeinstaller.LiteRTEmbeddingArtifactUnavailable) {
-		t.Fatalf("unavailable discovery = %#v", unavailable)
+	if !reflect.DeepEqual(missing.Runtimes[0].SupportedRoles, []string{RoleMain}) {
+		t.Fatalf("missing embedding model roles = %#v", missing.Runtimes[0].SupportedRoles)
 	}
 
 	available := DiscoverWith(DiscoveryInput{
@@ -148,8 +145,7 @@ func TestDiscoverWithGatesLiteRTEmbeddingRoleOnBothArtifacts(t *testing.T) {
 			{ID: "main", Runtime: RuntimeLiteRT, Role: RoleMain, State: catalog.StatePresent},
 			{ID: "embedding", Runtime: RuntimeLiteRT, Role: RoleEmbedding, State: catalog.StatePresent},
 		},
-		RuntimeCandidates: []runtimeinstaller.Candidate{{Kind: runtimeinstaller.KindLiteRTEmbedding, Installed: true}},
-		LiteRTExecutable:  "litert-lm",
+		LiteRTExecutable: "litert-lm",
 	})
 	if !reflect.DeepEqual(available.Runtimes[0].SupportedRoles, []string{RoleMain, RoleEmbedding}) {
 		t.Fatalf("supported roles = %#v", available.Runtimes[0].SupportedRoles)
@@ -163,4 +159,22 @@ func optionFixed(options []Option, id string) bool {
 		}
 	}
 	return false
+}
+
+func TestRuntimeBackendMatchesEveryPinnedLlamaFolder(t *testing.T) {
+	for _, platform := range [][2]string{{"darwin", "arm64"}, {"darwin", "amd64"}, {"windows", "amd64"}, {"windows", "arm64"}, {"linux", "amd64"}, {"linux", "arm64"}} {
+		installer := runtimeinstaller.New(runtimeinstaller.Config{Root: t.TempDir(), GOOS: platform[0], GOARCH: platform[1], LookupPath: func(string) (string, error) { return "", exec.ErrNotFound }})
+		candidates, err := installer.List(context.Background())
+		if err != nil {
+			t.Fatalf("list %s/%s: %v", platform[0], platform[1], err)
+		}
+		for _, candidate := range candidates {
+			if candidate.Kind != runtimeinstaller.KindLlamaCPP {
+				continue
+			}
+			if got := RuntimeBackend(filepath.Base(candidate.TargetFolder)); got != candidate.Backend {
+				t.Fatalf("%s folder %q infers backend %q, want %q", candidate.Key, filepath.Base(candidate.TargetFolder), got, candidate.Backend)
+			}
+		}
+	}
 }

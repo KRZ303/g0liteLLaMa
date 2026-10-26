@@ -210,6 +210,31 @@ func (p *Proxy) HasTargetForPath(path string) bool {
 	return ok
 }
 
+// ResolveTarget resolves one request's selected route for validation and forwarding.
+func (p *Proxy) ResolveTarget(r *http.Request) (*url.URL, bool, error) {
+	p.mu.RLock()
+	resolver := p.resolver
+	fallback := *p.target
+	p.mu.RUnlock()
+	if resolver == nil {
+		return &fallback, true, nil
+	}
+	raw, ok := resolver(r)
+	if !ok {
+		return nil, false, nil
+	}
+	if raw == "" {
+		return nil, true, ErrInvalidUpstreamTarget
+	}
+	target, err := ValidateTarget(raw)
+	return target, true, err
+}
+
+// ServeResolvedTarget forwards with a target already selected by ResolveTarget.
+func (p *Proxy) ServeResolvedTarget(w http.ResponseWriter, r *http.Request, target *url.URL) {
+	p.reverse.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), targetContextKey{}, target)))
+}
+
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	target, err := p.targetForRequest(r)
 	if err != nil {
@@ -217,7 +242,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrInvalidUpstreamTarget.Error(), http.StatusBadGateway)
 		return
 	}
-	p.reverse.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), targetContextKey{}, target)))
+	p.ServeResolvedTarget(w, r, target)
 }
 
 func (p *Proxy) LastError() string {
@@ -228,26 +253,12 @@ func (p *Proxy) LastError() string {
 }
 
 func (p *Proxy) targetForRequest(r *http.Request) (*url.URL, error) {
-	p.mu.RLock()
-	resolver := p.resolver
-	fallback := *p.target
-	p.mu.RUnlock()
-
-	if resolver == nil {
+	target, available, err := p.ResolveTarget(r)
+	if !available {
+		fallback := *p.target
 		return &fallback, nil
 	}
-
-	target, ok := resolver(r)
-	if !ok || target == "" {
-		return &fallback, nil
-	}
-
-	targetURL, err := ValidateTarget(target)
-	if err != nil {
-		return nil, err
-	}
-
-	return targetURL, nil
+	return target, err
 }
 
 func ValidateTarget(target string) (*url.URL, error) {

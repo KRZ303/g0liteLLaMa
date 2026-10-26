@@ -54,7 +54,7 @@ func TestDumpTUIScreen(t *testing.T) {
 		RunnerController:  newFakeRunnerController(nil),
 		Logs:              server.NewLogBroadcaster(8),
 		Catalog:           testCatalogWithPresentModels(t),
-		LlamaRuntimeRoot:  testLlamaRuntimeRoot(t, "llama-win-cuda-13.3-x64"),
+		LlamaRuntimeRoot:  testLlamaRuntimeRoot(t, "llama-win-cuda-13.4-x64"),
 		BackendConfigPath: filepath.Join(t.TempDir(), "missing-backends.json"),
 		ManagedScreen:     true,
 	})

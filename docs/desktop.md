@@ -120,5 +120,6 @@ screen-reader order, and representative native screenshots still require a
 fresh UI run on each priority platform. Linux remains secondary and is not a
 macOS/Windows substitute.
 
-See [desktop-acceptance.md](desktop-acceptance.md) for the exact evidence matrix
-and known native limits.
+See [desktop-acceptance.md](desktop-acceptance.md) for the historical evidence matrix
+and known native limits. Follow [the roadmap](roadmap.md) for current acceptance work.
+The shipped window bounds still predate the Full-HD support rule; WU-15 owns their alignment.

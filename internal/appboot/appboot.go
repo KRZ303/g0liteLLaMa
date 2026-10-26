@@ -118,6 +118,9 @@ func Boot(ctx context.Context, cfg Config) error {
 	if cfg.Mode == "" {
 		cfg.Mode = ModeHeadless
 	}
+	if cfg.Mode == ModeDesktopService {
+		cfg.LaunchRuntime = false
+	}
 	if err := ValidateListenAddr(cfg.Addr, cfg.AllowUnsafeBind, cfg.AllowEphemeralPort); err != nil {
 		return err
 	}

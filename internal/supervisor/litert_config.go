@@ -2,11 +2,9 @@ package supervisor
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 func resolveRunnerRuntimeDir(configured string) string {
@@ -39,18 +37,9 @@ func (s *Supervisor) writeLiteRTRunnerConfig(snapshot RunnerSnapshot) (string, e
 	}
 	if !defaults["cache"] {
 		model["cache"] = settings.Cache
-		if settings.Cache == "disk" {
-			if err := ensureLiteRTCacheDir(settings.CachePath); err != nil {
-				return "", err
-			}
-			model["cache_dir"] = settings.CachePath
-		}
 	}
 	if !defaults["cpuThreadCount"] {
 		model["cpu_thread_count"] = settings.CPUThreadCount
-	}
-	if !defaults["gpuDecodeStepsPerSync"] {
-		model["gpu_decode_steps_per_sync"] = settings.GPUDecodeStepsPerSync
 	}
 	if !defaults["speculativeDecoding"] {
 		model["speculative_decoding"] = settings.SpeculativeDecoding
@@ -100,38 +89,6 @@ func (s *Supervisor) writeLiteRTRunnerConfig(snapshot RunnerSnapshot) (string, e
 		}
 	}
 	return path, nil
-}
-
-func ensureLiteRTCacheDir(path string) error {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return errors.New("LiteRT disk cachePath must be clean and absolute")
-	}
-	root := filepath.VolumeName(path) + string(os.PathSeparator)
-	relative, err := filepath.Rel(root, path)
-	if err != nil || relative == "." {
-		return errors.New("LiteRT disk cachePath must name a directory below the filesystem root")
-	}
-	current := root
-	for _, component := range strings.Split(relative, string(os.PathSeparator)) {
-		current = filepath.Join(current, component)
-		info, statErr := os.Lstat(current)
-		if os.IsNotExist(statErr) {
-			if err := createPrivateLiteRTCacheDirectory(current); err != nil {
-				return fmt.Errorf("create LiteRT disk cache directory: %w", err)
-			}
-			continue
-		}
-		if statErr != nil {
-			return fmt.Errorf("inspect LiteRT disk cache directory: %w", statErr)
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("LiteRT disk cachePath component %q is not a real directory", current)
-		}
-	}
-	if err := securePrivateLiteRTCacheDirectory(path); err != nil {
-		return fmt.Errorf("secure LiteRT disk cache directory: %w", err)
-	}
-	return nil
 }
 
 func removeLiteRTRuntimeDir(settings *LiteRTSettings) error {

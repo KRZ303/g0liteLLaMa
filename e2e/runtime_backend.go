@@ -34,7 +34,7 @@ const (
 	timeoutEnv                  = "G0LITELLAMA_E2E_TIMEOUT_SECONDS"
 	liteRTBackendProbeSentinel  = "G0LITELLAMA_PROBE_OK"
 	liteRTOpenVINONPUDeviceLog  = "Using Intel OpenVINO device: NPU"
-	managedLiteRTRerankBoundary = "unsupported-upstream: LiteRT-LM 0.15 exposes no /v1/rerank"
+	managedLiteRTRerankBoundary = "unsupported-upstream: LiteRT-LM 0.18.1 exposes no /v1/rerank"
 )
 
 type RuntimeBackendResult struct {
@@ -465,7 +465,7 @@ func prepareRuntimeBackendCache(combo *RuntimeBackendCombo) (string, string, *su
 	if err != nil {
 		return "", "", nil, fmt.Errorf("resolve LiteRT cache receipt model: %w", err)
 	}
-	root, err := os.MkdirTemp(filepath.Dir(modelPath), ".g0litellama-e2e-default-cache.")
+	root, err := os.MkdirTemp("", "g0litellama-e2e-default-cache.")
 	if err != nil {
 		return "", "", nil, fmt.Errorf("create LiteRT cache receipt root: %w", err)
 	}
@@ -474,13 +474,13 @@ func prepareRuntimeBackendCache(combo *RuntimeBackendCombo) (string, string, *su
 		_ = os.RemoveAll(root)
 		return "", "", nil, fmt.Errorf("resolve LiteRT cache receipt root: %w", err)
 	}
-	linkedModel := filepath.Join(resolvedRoot, filepath.Base(modelPath))
-	if err := os.Link(modelPath, linkedModel); err != nil {
+	if err := litert.ValidateModelID(combo.ModelID); err != nil {
 		_ = os.RemoveAll(resolvedRoot)
-		return "", "", nil, fmt.Errorf("link LiteRT cache receipt model: %w", err)
+		return "", "", nil, fmt.Errorf("validate LiteRT cache receipt model ID: %w", err)
 	}
-	combo.ModelPath = linkedModel
-	cachePath := litert.DefaultDiskCachePath(linkedModel)
+	combo.ModelPath = modelPath
+	combo.liteRTRegistryDir = filepath.Join(resolvedRoot, "registry")
+	cachePath := filepath.Join(combo.liteRTRegistryDir, "models", strings.ReplaceAll(combo.ModelID, "/", "--"))
 	if _, err := os.Lstat(cachePath); !os.IsNotExist(err) {
 		_ = os.RemoveAll(resolvedRoot)
 		return "", "", nil, fmt.Errorf("LiteRT default cache path must start absent: %v", err)
@@ -525,8 +525,8 @@ func runtimeBackendCacheState(runner supervisor.RunnerSnapshot, cachePath string
 	if runner.LiteRT == nil || runner.LiteRT.ConfigPath == "" {
 		return RuntimeBackendCacheState{}, errors.New("managed LiteRT runner has no private config path")
 	}
-	if runner.LiteRT.CachePath != cachePath {
-		return RuntimeBackendCacheState{}, fmt.Errorf("runner cache path = %q, want %q", runner.LiteRT.CachePath, cachePath)
+	if runner.LiteRT.CachePath != "" {
+		return RuntimeBackendCacheState{}, fmt.Errorf("unpatched LiteRT runner must use the upstream cache directory, got cachePath %q", runner.LiteRT.CachePath)
 	}
 	if !runtimeBackendCommandUsesConfig(runner.Command, runner.LiteRT.ConfigPath) {
 		return RuntimeBackendCacheState{}, fmt.Errorf("runner command does not use private config %q", runner.LiteRT.ConfigPath)
@@ -537,13 +537,13 @@ func runtimeBackendCacheState(runner supervisor.RunnerSnapshot, cachePath string
 	}
 	var config struct {
 		Models map[string]struct {
-			Backend        string `json:"backend"`
-			VisionBackend  string `json:"vision_backend"`
-			AudioBackend   string `json:"audio_backend"`
-			MaxNumTokens   int    `json:"max_num_tokens"`
-			CPUThreadCount int    `json:"cpu_thread_count"`
-			Cache          string `json:"cache"`
-			CacheDir       string `json:"cache_dir"`
+			Backend        string          `json:"backend"`
+			VisionBackend  string          `json:"vision_backend"`
+			AudioBackend   string          `json:"audio_backend"`
+			MaxNumTokens   int             `json:"max_num_tokens"`
+			CPUThreadCount int             `json:"cpu_thread_count"`
+			Cache          string          `json:"cache"`
+			CacheDir       json.RawMessage `json:"cache_dir"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
@@ -571,8 +571,8 @@ func runtimeBackendCacheState(runner supervisor.RunnerSnapshot, cachePath string
 	if model.Cache != "disk" {
 		return RuntimeBackendCacheState{}, fmt.Errorf("private LiteRT cache = %q, want disk", model.Cache)
 	}
-	if model.CacheDir != cachePath {
-		return RuntimeBackendCacheState{}, fmt.Errorf("private LiteRT cache_dir = %q, want %q", model.CacheDir, cachePath)
+	if len(model.CacheDir) != 0 {
+		return RuntimeBackendCacheState{}, errors.New("unpatched LiteRT config must not contain cache_dir")
 	}
 	cacheInfo, err := os.Stat(cachePath)
 	if err != nil {
@@ -581,26 +581,25 @@ func runtimeBackendCacheState(runner supervisor.RunnerSnapshot, cachePath string
 	if !cacheInfo.IsDir() {
 		return RuntimeBackendCacheState{}, fmt.Errorf("LiteRT cache path is not a directory: %s", cachePath)
 	}
-	security, err := supervisor.InspectLiteRTCacheSecurity(cachePath)
-	if err != nil {
-		return RuntimeBackendCacheState{}, fmt.Errorf("validate LiteRT cache security: %w", err)
+	directoryMode := ""
+	if runtime.GOOS != "windows" {
+		directoryMode = fmt.Sprintf("%04o", cacheInfo.Mode().Perm())
 	}
 	files, err := runtimeBackendCacheFiles(cachePath)
 	if err != nil {
 		return RuntimeBackendCacheState{}, err
 	}
 	return RuntimeBackendCacheState{
-		ConfigPath:            runner.LiteRT.ConfigPath,
-		Backend:               model.Backend,
-		VisionBackend:         model.VisionBackend,
-		AudioBackend:          model.AudioBackend,
-		MaxNumTokens:          model.MaxNumTokens,
-		CPUThreadCount:        model.CPUThreadCount,
-		Mode:                  model.Cache,
-		CachePath:             model.CacheDir,
-		DirectoryMode:         security.DirectoryMode,
-		OwnerOnlyProtectedACL: security.OwnerOnlyProtectedACL,
-		Files:                 files,
+		ConfigPath:     runner.LiteRT.ConfigPath,
+		Backend:        model.Backend,
+		VisionBackend:  model.VisionBackend,
+		AudioBackend:   model.AudioBackend,
+		MaxNumTokens:   model.MaxNumTokens,
+		CPUThreadCount: model.CPUThreadCount,
+		Mode:           model.Cache,
+		CachePath:      cachePath,
+		DirectoryMode:  directoryMode,
+		Files:          files,
 	}, nil
 }
 
@@ -623,7 +622,8 @@ func runtimeBackendCacheFiles(cachePath string) ([]RuntimeBackendCacheFile, erro
 		if walkErr != nil {
 			return walkErr
 		}
-		if !info.Mode().IsRegular() {
+		if !info.Mode().IsRegular() ||
+			(!strings.Contains(info.Name(), ".xnnpack_cache") && !strings.Contains(info.Name(), "_mldrift_")) {
 			return nil
 		}
 		relative, err := filepath.Rel(cachePath, path)
@@ -733,7 +733,7 @@ func runLiteRTBackendProbe(ctx context.Context, combo RuntimeBackendCombo) (stri
 	}
 	receipt := &RuntimeBackendExternalProbeReceipt{
 		Command:        append([]string(nil), command.Args...),
-		Classification: "direct/unsupervised LiteRT-LM CLI probe using " + provenance + "; preserves upstream --cache=disk without custom cache_dir; supervised managed-runner cache receipt is separate",
+		Classification: "direct/unsupervised LiteRT-LM CLI probe using " + provenance + "; uses upstream --cache=disk without custom cache_dir; shares the isolated registry cache with the subsequent supervised runner, whose execution is recorded separately",
 	}
 	output, err := command.CombinedOutput()
 	if err != nil {
@@ -1310,25 +1310,24 @@ func withOptionalIsolatedHome(combo RuntimeBackendCombo, run func() error) error
 	if combo.Runtime != "litert" {
 		return run()
 	}
-	if strings.TrimSpace(os.Getenv("G0LITELLAMA_E2E_LITERT_HOME")) != "" {
-		return run()
+	registry := combo.liteRTRegistryDir
+	if registry == "" {
+		root, err := os.MkdirTemp("", "g0litellama-e2e-registry.")
+		if err != nil {
+			return fmt.Errorf("create isolated LiteRT registry: %w", err)
+		}
+		defer os.RemoveAll(root)
+		registry = filepath.Join(root, "registry")
 	}
-
-	home, err := os.MkdirTemp("", "g0litellama-e2e-home.")
-	if err != nil {
-		return fmt.Errorf("create isolated LiteRT home: %w", err)
-	}
-	defer os.RemoveAll(home)
-
-	previous, hadPrevious := os.LookupEnv("HOME")
-	if err := os.Setenv("HOME", home); err != nil {
-		return fmt.Errorf("set isolated HOME: %w", err)
+	previous, hadPrevious := os.LookupEnv("LITERT_LM_DIR")
+	if err := os.Setenv("LITERT_LM_DIR", registry); err != nil {
+		return fmt.Errorf("set isolated LiteRT registry: %w", err)
 	}
 	defer func() {
 		if hadPrevious {
-			_ = os.Setenv("HOME", previous)
+			_ = os.Setenv("LITERT_LM_DIR", previous)
 		} else {
-			_ = os.Unsetenv("HOME")
+			_ = os.Unsetenv("LITERT_LM_DIR")
 		}
 	}()
 	return run()

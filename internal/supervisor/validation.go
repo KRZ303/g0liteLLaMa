@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -133,12 +133,17 @@ func (s *Supervisor) normalizeRunnerSpec(spec RunnerSpec, fallbackID string) (Ru
 	}
 	normalized.LiteRT = cloneLiteRTSettings(normalized.LiteRT)
 	normalized = s.withLiteRTDefaults(normalized)
+	if normalized.Launch && normalized.Runtime == RuntimeLiteRT && normalized.Role == RoleEmbedding && !litert.IsNativeEmbeddingModel(normalized.ModelPath) {
+		if err := s.validateLiteRTEmbeddingCommand(normalized); err != nil {
+			return RunnerSpec{}, err
+		}
+	}
 	if normalized.Launch && normalized.Runtime == RuntimeLiteRT {
 		if err := litert.ValidateModelID(normalized.ModelID); err != nil {
 			return RunnerSpec{}, err
 		}
 	}
-	if normalized.Launch && normalized.Runtime == RuntimeLiteRT && normalized.Role == RoleMain {
+	if normalized.Launch && normalized.Runtime == RuntimeLiteRT && (normalized.Role == RoleMain || litert.IsNativeEmbeddingModel(normalized.ModelPath)) {
 		expected := liteRTRunnerConfigPath(s.runnerRuntimeDir, normalized.ID)
 		if normalized.LiteRT.ConfigPath != "" && filepath.Clean(normalized.LiteRT.ConfigPath) != expected {
 			return RunnerSpec{}, errors.New("LiteRT configPath is supervisor-owned")
@@ -205,27 +210,25 @@ func validateManagedRunnerCombination(spec RunnerSpec, goos, goarch string) erro
 		return nil
 	}
 	if !liteRTPlatformSupported(goos, goarch) {
-		return fmt.Errorf("managed LiteRT-LM 0.15 is not available on %s/%s", goos, goarch)
+		return fmt.Errorf("managed LiteRT-LM is not available on %s/%s", goos, goarch)
 	}
-	switch spec.Role {
-	case RoleMain:
-	case RoleEmbedding:
-		if len(spec.Command) == 0 {
-			return errors.New("managed LiteRT embedding requires an explicit bridge command; litert-lm serve has no embeddings endpoint")
-		}
-		if err := validateLiteRTEmbeddingBridgeCommand(spec, goos); err != nil {
-			return err
-		}
-	case RoleReranking:
+	if spec.Role == RoleReranking {
 		return errors.New("managed LiteRT reranking must use the selected main runner adapter; do not start a dedicated LiteRT reranker")
 	}
-	if spec.Backend != BackendCPU && spec.Backend != BackendGPU && spec.Backend != BackendNPU {
-		return fmt.Errorf("LiteRT-LM 0.15 backend %q is unsupported; use cpu, gpu, or npu", spec.Backend)
-	}
-	if spec.Role == RoleMain {
-		if err := validateLiteRTSettings(spec); err != nil {
-			return err
+	if spec.Role == RoleEmbedding {
+		if spec.Backend != BackendCPU && spec.Backend != BackendGPU {
+			return fmt.Errorf("LiteRT embedding backend %q is unsupported; use cpu or gpu", spec.Backend)
 		}
+		if litert.IsNativeEmbeddingModel(spec.ModelPath) {
+			return validateLiteRTSettings(spec)
+		}
+		return nil
+	}
+	if spec.Backend != BackendCPU && spec.Backend != BackendGPU && spec.Backend != BackendNPU {
+		return fmt.Errorf("LiteRT-LM backend %q is unsupported; use cpu, gpu, or npu", spec.Backend)
+	}
+	if err := validateLiteRTSettings(spec); err != nil {
+		return err
 	}
 	if spec.Backend == BackendNPU && (goos != "windows" || goarch != "amd64") {
 		return fmt.Errorf("managed LiteRT NPU is unavailable on %s/%s; Windows/amd64 Intel OpenVINO NPU is required", goos, goarch)
@@ -233,48 +236,30 @@ func validateManagedRunnerCombination(spec RunnerSpec, goos, goarch string) erro
 	return nil
 }
 
-func validateLiteRTEmbeddingBridgeCommand(spec RunnerSpec, goos string) error {
-	suffix := ""
-	if goos == "windows" {
-		suffix = ".exe"
+// validateLiteRTEmbeddingCommand accepts only the planner's core LiteRT
+// embedding server command with the supervisor-owned script path.
+func (s *Supervisor) validateLiteRTEmbeddingCommand(spec RunnerSpec) error {
+	command := spec.Command
+	if strings.TrimSuffix(strings.ToLower(filepath.Base(spec.Executable)), ".exe") != "python" || len(command) < 14 {
+		return errors.New("managed LiteRT embedding requires the managed runtime Python and the embedding server command")
 	}
-	bridgeName := "g0litellama-litert-embedding" + suffix
-	engineName := "litert-embedding-engine" + suffix
-	if portableBase(spec.Executable) != bridgeName || len(spec.Command) != 13 {
-		return fmt.Errorf("managed LiteRT embedding requires the fixed bridge command: executable %q, argument count %d", spec.Executable, len(spec.Command))
-	}
-	wantEngine := path.Join(portableDir(spec.Executable), engineName)
-	want := []string{
-		spec.Executable,
-		"-host", spec.Host,
-		"-port", strconv.Itoa(spec.Port),
-		"-engine", wantEngine,
-		"-model", spec.ModelPath,
-		"-model-id", spec.ModelID,
-		"-backend", string(spec.Backend),
-	}
-	for index := range want {
-		got, expected := spec.Command[index], want[index]
-		if index == 0 || index == 6 || index == 8 {
-			got, expected = portableClean(got), portableClean(expected)
+	threads := 0
+	if len(command) == 16 && command[14] == "--threads" {
+		var err error
+		if threads, err = strconv.Atoi(command[15]); err != nil || threads < 1 {
+			return errors.New("managed LiteRT embedding --threads must be a positive integer")
 		}
-		if got != expected {
-			return fmt.Errorf("managed LiteRT embedding requires the fixed bridge command: argument %d is %q, want %q", index, spec.Command[index], want[index])
-		}
+	}
+	tokenizer := command[9]
+	if !filepath.IsAbs(spec.ModelPath) || !filepath.IsAbs(tokenizer) {
+		return errors.New("managed LiteRT embedding requires absolute model and tokenizer paths")
+	}
+	want := litert.EmbeddingServerCommand(spec.Executable, litert.EmbeddingServerScriptPath(s.runnerRuntimeDir, spec.ID),
+		spec.Host, spec.Port, spec.ModelPath, tokenizer, spec.ModelID, string(spec.Backend), threads)
+	if !slices.Equal(command, want) {
+		return fmt.Errorf("managed LiteRT embedding command must be %q", want)
 	}
 	return nil
-}
-
-func portableClean(value string) string {
-	return path.Clean(strings.ReplaceAll(value, "\\", "/"))
-}
-
-func portableBase(value string) string {
-	return path.Base(portableClean(value))
-}
-
-func portableDir(value string) string {
-	return path.Dir(portableClean(value))
 }
 
 func liteRTPlatformSupported(goos, goarch string) bool {
@@ -286,7 +271,7 @@ func liteRTPlatformSupported(goos, goarch string) bool {
 func validateLiteRTSettings(spec RunnerSpec) error {
 	settings := spec.LiteRT
 	if settings == nil {
-		return errors.New("managed LiteRT main runner settings are required")
+		return errors.New("managed LiteRT runner settings are required")
 	}
 	if settings.Backend != string(spec.Backend) {
 		return fmt.Errorf("LiteRT settings backend %q does not match runner backend %q", settings.Backend, spec.Backend)
@@ -311,28 +296,15 @@ func validateLiteRTSettings(spec RunnerSpec) error {
 		if err := litert.ValidateCacheBackend(settings.Cache, string(spec.Backend)); err != nil {
 			return err
 		}
-		if settings.Cache == "disk" {
-			if !filepath.IsAbs(settings.CachePath) {
-				return errors.New("LiteRT-LM 0.15 disk cache requires an absolute cachePath")
-			}
-			if filepath.Clean(settings.CachePath) != settings.CachePath {
-				return errors.New("LiteRT-LM 0.15 disk cache requires a clean cachePath without traversal")
-			}
-		}
 	}
-	if settings.Cache != "disk" && settings.CachePath != "" {
-		return errors.New("LiteRT upstream-default, memory, and no-cache modes cannot set cachePath")
+	if settings.CachePath != "" {
+		return errors.New("LiteRT cachePath is unsupported by the unmodified runtime; use the upstream cache location")
 	}
 	if !defaults["cpuThreadCount"] && settings.CPUThreadCount < 1 {
 		return errors.New("LiteRT cpuThreadCount must be at least 1 or use upstream-default")
 	}
-	if !defaults["gpuDecodeStepsPerSync"] {
-		if spec.Backend != BackendGPU {
-			return errors.New("LiteRT gpuDecodeStepsPerSync is valid only for the GPU backend")
-		}
-		if settings.GPUDecodeStepsPerSync < 1 {
-			return errors.New("LiteRT gpuDecodeStepsPerSync must be at least 1 or use upstream-default")
-		}
+	if settings.GPUDecodeStepsPerSync != 0 {
+		return errors.New("LiteRT gpuDecodeStepsPerSync is unsupported by the unmodified runtime; use upstream-default")
 	}
 	if !defaults["activationDataType"] && !oneOf(settings.ActivationDataType, "fp32", "fp16", "int16", "int8") {
 		return fmt.Errorf("LiteRT activationDataType %q is unsupported", settings.ActivationDataType)

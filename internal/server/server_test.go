@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -504,7 +505,7 @@ func TestStatusMultimodalCapabilityRequiresEligibleRunnerAndLiveBackend(t *testi
 	modelPath := filepath.Join(root, "gemma.litertlm")
 	receiptPath := filepath.Join(target, ".complete.json")
 	enginePath := filepath.Join(target, "tool", "litert-lm", "lib", "python3.13", "site-packages", "litert_lm", "engine.py")
-	compatibilityPath := filepath.Join(target, ".g0litellama-litert-v015-compat.json")
+	compatibilityPath := filepath.Join(target, ".g0litellama-litert-compat.json")
 	runtimeBytes, modelBytes := []byte("runtime"), []byte("model")
 	for path, contents := range map[string][]byte{
 		runtimePath: runtimeBytes, modelPath: modelBytes, receiptPath: []byte("receipt"),
@@ -543,7 +544,7 @@ func TestStatusMultimodalCapabilityRequiresEligibleRunnerAndLiveBackend(t *testi
 		ManagedRuntime: &runtimeconfig.ManagedRuntimeIdentity{
 			Candidate: candidate, Generation: generation,
 			GenerationReceipt: fileIdentity(receiptPath), PatchedEngine: fileIdentity(enginePath), CompatibilityReceipt: fileIdentity(compatibilityPath),
-			RuntimeVersion: "0.15.0", APIVersion: "0.15.0", BuilderVersion: "0.15.0",
+			RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1",
 		},
 	}
 	textOnlyProof := proof
@@ -674,8 +675,8 @@ func TestModelsEndpointListsCatalog(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
 		t.Fatalf("decode models: %v", err)
 	}
-	if len(body.Models) != 8 {
-		t.Fatalf("models = %d, want 8", len(body.Models))
+	if len(body.Models) != 9 {
+		t.Fatalf("models = %d, want 9", len(body.Models))
 	}
 	if body.Models[0].ID == "" || body.Models[0].TargetPath == "" {
 		t.Fatalf("first model is incomplete: %#v", body.Models[0])
@@ -806,45 +807,6 @@ func TestModelDownloadEndpointRejectsMalformedSourceAsBadRequest(t *testing.T) {
 	assertStructuredActionError(t, rec, "invalid model download source: malformed nextcloud public share URL", ErrCodeBadRequest)
 	if strings.Contains(rec.Body.String(), "share-secret") {
 		t.Fatalf("response leaked source token: %s", rec.Body.String())
-	}
-}
-
-func TestModelDownloadEndpointRejectsPermanentlyUnavailableModelBeforeTask(t *testing.T) {
-	var networkRequests atomic.Int64
-	modelHost := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		networkRequests.Add(1)
-	}))
-	defer modelHost.Close()
-	modelCatalog := catalog.NewDefault(t.TempDir(), catalog.WithBaseURL(modelHost.URL))
-	var unavailable catalog.Entry
-	for _, entry := range modelCatalog.Entries() {
-		if entry.ID == "embeddinggemma-litert-native" {
-			unavailable = entry
-			break
-		}
-	}
-	if unavailable.State != "unavailable" || unavailable.UnavailableReason != catalog.LiteRTEmbeddingModelUnavailable || unavailable.LastError != "" {
-		t.Fatalf("unavailable catalog entry = %#v", unavailable)
-	}
-
-	bus := store.NewCommandBus(store.AppState{})
-	api := New(Options{ModelCatalog: modelCatalog, CommandBus: bus})
-	defer api.Close()
-	recorder := httptest.NewRecorder()
-	api.Handler().ServeHTTP(recorder, httptest.NewRequest(
-		http.MethodPost,
-		"/g0litellama/v1/models/download",
-		strings.NewReader(`{"id":"embeddinggemma-litert-native"}`),
-	))
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want %d: %s", recorder.Code, http.StatusConflict, recorder.Body.String())
-	}
-	assertStructuredActionError(t, recorder, catalog.LiteRTEmbeddingModelUnavailable, ErrCodeConflict)
-	if tasks := bus.State().Tasks.Items; len(tasks) != 0 {
-		t.Fatalf("unavailable download created tasks: %#v", tasks)
-	}
-	if requests := networkRequests.Load(); requests != 0 {
-		t.Fatalf("unavailable download made %d network requests", requests)
 	}
 }
 
@@ -1509,6 +1471,109 @@ func TestOpenAIProxyReturns501WithoutRoutedRunner(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "no routed runner") {
 		t.Fatalf("body = %q, want clear route error", rec.Body.String())
+	}
+}
+
+func TestOpenAIProxyResolvesOneTargetPerRequest(t *testing.T) {
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "first:"+r.URL.Path+"?"+r.URL.RawQuery)
+	}))
+	t.Cleanup(first.Close)
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "second:"+r.URL.Path+"?"+r.URL.RawQuery)
+	}))
+	t.Cleanup(second.Close)
+	upstreamProxy, err := proxy.New(second.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolutions := 0
+	upstreamProxy.SetTargetResolver(func(*http.Request) (string, bool) {
+		resolutions++
+		if resolutions == 1 {
+			return first.URL + "/base", true
+		}
+		return second.URL, true
+	})
+	handler := New(Options{Proxy: upstreamProxy}).Handler()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/chat/completions?stream=1", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "first:/base/v1/chat/completions?stream=1" || resolutions != 1 {
+		t.Fatalf("first response = %d %q; resolutions = %d", rec.Code, rec.Body.String(), resolutions)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "second:/v1/chat/completions?" || resolutions != 2 {
+		t.Fatalf("second response = %d %q; resolutions = %d", rec.Code, rec.Body.String(), resolutions)
+	}
+}
+
+func TestOpenAIProxyEmptySelectedTargetFailsClosed(t *testing.T) {
+	fallbackHits := 0
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fallbackHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fallback.Close()
+	upstreamProxy, err := proxy.New(fallback.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreamProxy.SetTargetResolver(func(*http.Request) (string, bool) { return "", true })
+	handler := New(Options{Proxy: upstreamProxy}).Handler()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil))
+	if rec.Code != http.StatusBadGateway || fallbackHits != 0 {
+		t.Fatalf("response = %d %q; fallback hits = %d", rec.Code, rec.Body.String(), fallbackHits)
+	}
+}
+
+func TestCancelledRunnerHTTPWaitLeavesOperationOwned(t *testing.T) {
+	bus := store.NewCommandBus(store.AppState{})
+	controller := newCloseBlockingRunnerController()
+	operations := control.NewOperations(control.OperationsOptions{CommandBus: bus, RunnerController: controller})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(controller.releaseCh) }) }
+	defer func() { release(); operations.Close() }()
+	s := New(Options{Operations: operations})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	taskID := make(chan store.TaskID, 1)
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.runRunnerOperation(ctx, func(request control.OperationRequest) (control.Operation, error) {
+			taskID <- store.TaskID(request.ID)
+			return operations.RunnerAction(ctx, request, "start", "runner")
+		})
+		done <- err
+	}()
+	select {
+	case <-controller.startedCh:
+	case <-time.After(time.Second):
+		t.Fatal("runner operation did not start")
+	}
+	id := <-taskID
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("handler error = %v, want context canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled handler remained blocked on operation")
+	}
+	controller.waitCancelled(t)
+	if !operations.Active(id) {
+		t.Fatal("operation ownership ended before runner returned")
+	}
+	release()
+	waitForTaskStatus(t, bus, string(id), store.TaskCancelled)
+	deadline := time.Now().Add(time.Second)
+	for operations.Active(id) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if operations.Active(id) {
+		t.Fatal("completed operation retained task ownership")
 	}
 }
 

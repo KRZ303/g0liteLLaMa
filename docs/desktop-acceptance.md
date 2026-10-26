@@ -1,8 +1,256 @@
 # Desktop Acceptance Evidence
 
-Evidence is revision-specific. Generated bundles, screenshots, traces, models,
-runtimes, and databases stay outside Git. Signing, notarization, updater, store,
-telemetry, and autostart claims are intentionally absent.
+Evidence is revision-specific. The WU-16 section records the current candidate.
+The later platform and performance sections preserve historical receipts.
+WU-16 in [the roadmap](roadmap.md) records the September 26 candidate acceptance.
+Generated bundles, traces, models, runtimes, and databases stay outside Git.
+Canonical UI screenshots are deliberate tracked evidence under `docs/screenshots/current/`.
+Signing, notarization, updater, store, telemetry, and autostart claims are absent.
+
+## Current Acceptance Boundary
+
+The September 6 review did not execute a native desktop or runtime acceptance run.
+Current instructions require an FHD-equivalent landscape display and live Tauri screenshot evidence.
+The user confirmed that the current Retina MacBook qualifies at its native scale.
+Record physical and logical dimensions separately; OS chrome and reserved areas reduce the content viewport.
+The historical narrow viewport checks below do not define supported layouts.
+Tauri starts maximized within the OS work area, with overflow prevention and a 1280x800 logical minimum window.
+Linux native bundle acceptance remains incomplete. Windows evidence below uses x64 emulation.
+Unsigned private packages do not require an updater, signing, or store publication.
+Native lifecycle and UI evidence still apply to every platform claimed by a candidate.
+
+### WU-15 Native Contract Verification — 2026-09-26
+
+These observations used `c9202c5` with the WU-15 diff on macOS 26.6.2, Apple M2 Pro arm64.
+They establish the UI contract; WU-16 must bind release acceptance to one committed source revision.
+The live Tauri MCP connected to the debug application and its isolated Go service.
+An empty application home exposed runtime resolution before the desktop no-autostart rule.
+The repair applies that rule first; its regression and rebuilt native startup passed without an installed runtime.
+
+The user confirmed that this Retina MacBook qualifies as an FHD-equivalent landscape display.
+The panel measures 3024x1964 physical pixels and 1512x982 logical pixels at 2x scale.
+`NSScreen.visibleFrame` measured 1440x949 logical pixels, accounting for the Dock and menu bar.
+CoreGraphics measured the startup window at top-left (72,33), width 1440, height 949.
+Tauri reported the corresponding physical bounds (144,66), width 2880, height 1898.
+The content viewport measured 1440x917; native title chrome accounts for 32 logical pixels.
+MCP resizing to 1280x800 produced a 1280x768 viewport, with the primary Chat controls inside the window.
+The configured minimum uses those 1280x800 logical dimensions.
+Direct MCP resizing can bypass native minimum constraints; no user-drag clamp result is claimed.
+
+The native WebView exposed intrinsic number-input overflow in the paired Chat settings.
+A shared grid fix now keeps Temperature, Top P, Top K, and Seed inside the settings panel.
+At both measured sizes, the panel's client width and scroll width matched at 274 pixels.
+Every numeric field ended before the panel edge; the document had no horizontal overflow.
+A DPR-2 browser regression covers the same 1440x917 and 1280x768 content dimensions.
+
+Live Tauri checks preserved the legacy session's two messages and draft before and after explicit main-runner selection.
+The recovery button focused the native selector, which listed only the eligible main fixture.
+MCP lacks native select keyboard defaults, so a focused value/change event exercised the Svelte selection handler.
+An MCP Enter event sent the preserved draft and produced an assistant response through the real Go Chat transport.
+A new session also completed a mouse-triggered Send, with two final messages and an empty draft.
+Console inspection returned no errors or warnings during those checks.
+The task used an isolated HTTP fixture; these results do not establish model inference readiness.
+
+All 18 canonical desktop images were refreshed through live Tauri MCP.
+The screenshot manifest records exact capture dimensions and fixture boundaries.
+Temporary rendered-text redaction removed personal paths without changing persisted data.
+Finite CSS animations were finished because the locked host suspended their progress.
+Native OS window controls, animation timing, tray behavior, and VoiceOver remain outside this UI receipt.
+The WU-16 receipt below records the later native acceptance checks.
+
+The final automated checks passed: validator, 47 rendered TUI tests, 65 web tests, 60 browser tests, and 20 Rust tests.
+Svelte, production build, desktop configuration, six bridge tests, TypeScript, and whitespace checks also passed.
+
+## WU-16 Candidate Receipt — 2026-09-26 — Accepted
+
+Tested source: `a1be33b069d09a48b20290b9145bb370472b898e` on `main`.
+WU-15 was independently accepted and archived before this candidate was declared from a clean checkout.
+The target is macOS 26.6.2 build 25G83, Apple M2 Pro arm64, with the configured LiteRT CPU/GPU paths.
+Tool versions were Go 1.27.1, Bun 1.3.14, and Rust 1.98.1.
+WU-13 capabilities and native execution of other architectures remain excluded.
+
+The first automated run differed from the candidate only in WU-16 queue and roadmap records.
+Those records were saved outside the checkout before native builds and physical tests, then restored afterward.
+Native builds, physical receipts, fresh Tauri inspection, and startup measurements used the exact clean source.
+The staged sidecar and rebuilt Go release binary report the candidate SHA and `vcs.modified=false`.
+No product source repair or replacement candidate was needed.
+This receipt is a later evidence-only change; it does not replace the tested source SHA.
+
+### Completed Commands And Native Inspection
+
+- `PYTHONDONTWRITEBYTECODE=1 scripts/validate.sh`: passed, including Go, race, OpenAPI, architecture, and 20 Python tests.
+- `bun run e2e:tui`: 47/47 passed.
+- `bun run web:check`: zero errors and warnings.
+- `bun run web:test`: 65/65 passed.
+- `bun run web:build`: passed.
+- `bun run web:e2e`: 60/60 passed.
+- `bun run desktop:check`: passed, including six bridge tests and TypeScript.
+- `cargo test --manifest-path desktop/src-tauri/Cargo.toml`: 20/20 passed.
+- `scripts/desktop-lifecycle-e2e.sh`: passed its automated process and WebView gate; it reported `UI_REQUIRED` afterward.
+- `G0LITELLAMA_E2E_REAL=1 scripts/runtime-backend-e2e.sh`: 66 passed, zero failures, zero skips, using the isolated configuration described below.
+- `G0LITELLAMA_VERSION=a1be33b069d09a48b20290b9145bb370472b898e scripts/build-release.sh dist`: passed for six Go target pairs.
+- `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_loop_factory`: 18/18 passed.
+- `scripts/build-desktop.sh dist aarch64-apple-darwin`: produced the native `.app` and development `.dmg`.
+- `scripts/desktop-packaged-smoke.sh aarch64-apple-darwin dist/desktop-aarch64-apple-darwin/g0liteLLaMa.app`: passed.
+- `git diff --check`: passed.
+
+Packaged smoke verified app/CLI launch, one service, second-instance exit, and sidecar exit after controller crash.
+The lifecycle fixture also covered bounded startup failures, port collision, long streaming, and Chat surviving native Hide/Show.
+These automated fixture results do not replace native tray interactions or screen-reader observations.
+
+Fresh live Tauri inspection covered Dashboard, Chat, Benchmarks, Resources, and System on the committed candidate.
+All five pages showed a connected service without document overflow at 1440x917 logical pixels and 2x scale.
+The outer window measured 2880x1898 physical pixels at (144,66), matching the WU-15 work-area measurement.
+The isolated UI home intentionally had no installed runtime; physical inference used the separate installed generation below.
+No visible source repair occurred, so the WU-15 canonical screenshots remain current.
+
+### Physical Runtime Inputs And Results
+
+The repository and application probe records had expired; the repository record also used the historical model alias.
+Fresh managed CPU and GPU probes used the installed application generation, an isolated database, and an isolated LiteRT registry.
+The probe process used `-app-root`, `-headless`, and `-launch-runtime=false`.
+`G0LITELLAMA_DB_PATH`, `RUNTIME_BACKEND_CONFIG`, and `LITERT_LM_DIR` pointed to task-owned paths.
+The request selected LiteRT CPU and GPU with `markFailed:false`.
+Both records returned `working:true` and the exact `G0LITELLAMA_PROBE_OK` sentinel.
+Their timestamps were 2026-09-26T18:01:06Z and 2026-09-26T18:01:15Z.
+
+The forced gate set `RUNTIME_BACKEND_CONFIG` to that fresh sealed record.
+It set `G0LITELLAMA_E2E_MODEL_ROOT` to the canonical model directory and `LITERT_RUNTIME_ROOT` to the existing managed runtime root.
+Both physical receipts recorded the full clean candidate SHA without a dirty suffix.
+
+| Input | Identity |
+| --- | --- |
+| Runtime | LiteRT-LM 0.15, `litert-macos-arm64`, generation `generation-3598837983` |
+| Model | `gemma4-litert`, `gemma-4-E2B-it.litertlm`, 2,588,147,712 bytes |
+| Selected marker SHA-256 | `69a8de466db807aedda9d0e3c193101cab69f15bec02c8e1508c2734d68f9c0d` |
+| Generation receipt SHA-256 | `2f0e4a4125375d91a9bdd215610adb817424ba6903f0cba5ad888a45e54a6926` |
+| Compatibility receipt SHA-256 | `214ed959e408173d99da320c2c87ac8a0c83e88074666b724ebd7338ca678f1f` |
+| Executable SHA-256 | `0f0e4efd540f96ff99f8cc5c27dc942d073da96d1b3703d6175682341c561005` |
+| Patched engine SHA-256 | `5aa7866ae22f0bec226a12ec3d64d7a58bfc2486a2120826f616b0c2014893dd` |
+| Model SHA-256 | `181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c` |
+
+Input hashes were unchanged after execution.
+GPU main and CPU six-thread requests returned HTTP 200 before and after a changed runner PID.
+GPU health was healthy; CPU health was transiently degraded while both requests succeeded.
+Chat, the main-model rerank adapter, private cache mode 0700, restart, retained cache files, and final cache removal passed.
+The image responses described the white PNG.
+Both audio responses declined audio processing; audio comprehension remains unaccepted.
+The macOS NPU test confirmed the upstream Windows-only error; it did not establish NPU support.
+No dedicated LiteRT reranker or WU-13 capability is accepted by these results.
+
+### Current Measurements
+
+Three fresh native processes used isolated homes and a warm filesystem cache while the Mac remained locked.
+Timing ended when the owned Go sidecar exposed its loopback listener.
+This is a listener proxy, not authenticated WebView interactive time.
+RSS was sampled five seconds after that observation; no inference process was active during the samples.
+
+| Sample | Listener latency | Controller RSS | Sidecar RSS | Combined RSS |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 5,652.99 ms | 92,400 KiB | 24,560 KiB | 116,960 KiB |
+| 2 | 5,162.54 ms | 91,264 KiB | 24,912 KiB | 116,176 KiB |
+| 3 | 5,153.49 ms | 93,008 KiB | 24,912 KiB | 117,920 KiB |
+
+Median listener latency was 5,162.54 ms, above the existing 300–650 ms soft target.
+Median combined RSS was 114.2 MiB, within the historical 85–155 MB soft range.
+The unlocked follow-up used the same staged binaries and measurement script.
+Its three listener measurements were 6,089.18, 5,910.25, and 5,626.74 ms; the median was 5,910.25 ms.
+Combined RSS measured 112,896, 101,920, and 122,832 KiB; the median was 110.3 MiB.
+The startup miss persists while unlocked; lock state alone does not explain it.
+The listener timing includes repeated `pgrep` and `lsof` observations and excludes authenticated interactive readiness.
+Three phase samples observed the sidecar after 324.10, 561.05, and 715.08 ms.
+They observed its listener after 5,989.38, 5,829.44, and 6,258.99 ms.
+The delay occurs mainly after sidecar creation and before listener bind.
+Most process probes took about 20 ms; their observation cost does not explain the full delay.
+Source inspection found synchronous model checksums during catalog creation before listener bind.
+A saved model folder applies even when the application home is isolated.
+An unchanged sidecar sample confirmed `Boot` → `newApplicationArtifacts` → `catalog.NewDefault` → `verifyExistingLocked` while no listener existed.
+The sampled threads were reading model data and computing SHA-256.
+The diagnostic used `/usr/bin/sample <sidecar-pid> 2 -file <receipt-path>` with an isolated application home and held control pipe.
+The diagnostic suppressed readiness output, then reaped the sidecar and removed its temporary home.
+Decision: retain this candidate with the measured soft-target miss; defer startup optimization to a focused follow-up.
+That follow-up must preserve model checksum verification before model use and document any asynchronous catalog state.
+
+| Asset | Raw bytes | Gzip-9 bytes |
+| --- | ---: | ---: |
+| Three JavaScript chunks | 265,720 | 80,990 |
+| CSS | 189,264 | 33,038 |
+| Total JS/CSS | 454,984 | 114,028 |
+
+Compression used level 9 with no filename and a zero timestamp; font files were excluded.
+The 111.4 KiB compressed total is below the historical 180–300 KB soft range.
+The four `.app` files total 34,973,819 logical bytes; the DMG contains 15,964,067 bytes.
+The controller has an ad hoc linker signature and no team identity or notarization claim.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Native controller | `b7b9e60572bf2d989b62b652da1e6a32c780c4bcaaa82013bbd7736b14e89fdb` |
+| Packaged Go sidecar | `55876835403907cb06598bf918d87b303f1abb5bc2aa8d39a7fdfd2e33278194` |
+| Native DMG | `2d8069de3a25ad47ffbc02d5110a2e465e4eb60ebe9085c5211a6421ad751ee7` |
+
+### Storage Capacity And Retention
+
+The isolated probe used production `sqlite.NewCommandBus` with a fixed 22-byte `ui:select-tab` payload.
+It kept the default snapshot interval of 50 and background flush interval of two seconds.
+Each reported checkpoint forced a flush; dispatch latency covers the preceding 100 calls.
+
+| Actions/events | Snapshots | DB + WAL + SHM bytes | Dispatch median/p95 | Checkpoint flush | Full-tail replay |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 / 1,000 | 1 | 399,456 | 7 / 11 µs | 5 ms | 1 ms |
+| 5,000 / 5,000 | 2 | 1,590,136 | 19 / 20 µs | 17 ms | 5 ms |
+| 10,000 / 10,000 | 3 | 3,254,616 | 20 / 21 µs | 23 ms | 11 ms |
+
+Latest-snapshot replay took under one millisecond at each checkpoint.
+Queries from midpoint revisions returned all 500, 2,500, and 5,000 expected events.
+The byte counts include live WAL/SHM allocation and are not stable compacted database sizes.
+This single fixed-state workload does not represent large Chat payloads or sustained production load.
+
+A separate control forced a flush every 1,000 actions to cross the four-snapshot limit.
+At 10,000 actions, snapshots remained at revisions 7,000, 8,000, 9,000, and 10,000.
+All 10,000 actions and events, including event revisions 1 through 10,000, remained retained.
+Its timing is excluded from the default-cadence comparison.
+
+Decision: keep the current indexed collision query; this workload does not justify a query rewrite.
+Action/event history remains unbounded despite snapshot pruning.
+A retention policy must define old-revision replay behavior before any production history is removed.
+No production pruning or retention implementation occurred.
+
+### Native Acceptance And Cleanup
+
+Independent review accepted the declared macOS arm64 candidate scope on September 26.
+The accepted inference scope covers configured LiteRT CPU/GPU text generation and the main-model rerank adapter.
+Audio comprehension, NPU, dedicated LiteRT reranking, native Windows/Linux, downloaded Gatekeeper behavior, and WU-13 remain unaccepted.
+The user unlocked the host for the September 26 follow-up.
+The unchanged staged release opened through its native executable with an authenticated service and no visible OS launch warning.
+The bundle had no `com.apple.quarantine` attribute; this observation does not establish first-download Gatekeeper behavior.
+Controller PID 47492 owned sidecar PID 47520 and its listener at `127.0.0.1:49230`.
+Native zoom changed the outer window from 1440x949 to 1280x820 logical pixels.
+A native drag below the minimum stopped at 1280x800; the desktop scale remained 2x.
+Closing the native window hid it while the controller, sidecar, and listener remained alive.
+VoiceOver was enabled temporarily from its original off state.
+Keyboard focus followed Skip to workspace, Dashboard, Chat, Benchmarks, Resources, System, Search, Accent, Theme, and Inspector.
+This focus observation does not establish VoiceOver speech order.
+Native automation cannot expose the global tray menu or VoiceOver captions through its available app controls.
+The user received this checklist: tray Show/Hide/Show, spoken Dashboard/Chat/Benchmarks/Resources/System order, then tray Quit.
+The user replied `accepted` to that checklist.
+Tray behavior and spoken order are user-observed results, not automated observations.
+Subsequent process checks found neither controller PID 47492 nor sidecar PID 47520.
+The listener on port 49230 was absent, and the attached app session exited with code zero.
+Native Settings showed VoiceOver off, matching its original state.
+
+The original default lifecycle command passed; the optional interactive `--ui` flow remains uncompleted.
+Native automation could not attach to its unbundled debug executable.
+A temporary bundle adaptation failed before fixture readiness; its failure log and script diff remain in the raw receipt.
+No adapted fixture pass is claimed, and no product source changed.
+Direct observations on the staged release can satisfy the native criteria alongside the required default lifecycle gate.
+WU-16 is accepted and archived; WU-17 stays inactive and WU-13 retains its external block.
+
+The earlier application, sidecars, test helpers, probe process, inference runners, and task listeners were stopped.
+The release session, diagnostic launches, and task settings windows exited after verification.
+Copied registries, databases, runner configuration, model-adjacent cache roots, and the task signing key were removed.
+Generated bundles and deliberate raw receipts remain under ignored `dist/` paths.
+`dist/wu16-evidence/` contains the measurement source, JSON, logs, sealed probe record, hashes, and candidate screenshot.
+No generated artifact or private key is staged for Git.
 
 ## Platform matrix
 
@@ -108,10 +356,10 @@ guardrail.
 
 ## Release checklist
 
-Run the verification commands listed in the active packaging spec. The current
-revision completed macOS arm64/amd64 bundles, Windows x64 installers, native
-installed lifecycle/uninstall checks, all seven browser workspaces, and the
-required CSS viewport/DPR matrix. A signed release still requires direct native
-inspection of tray/window behavior, unsigned OS warnings, and VoiceOver/Narrator
-announcement order. Finally remove temporary screenshots, bundles, test homes,
-processes, and listeners before archiving.
+Follow WU-16 candidate acceptance and WU-17 distribution in [the roadmap](roadmap.md).
+Record the exact candidate, artifact hashes, platform, commands, results, and exclusions.
+Do not carry the historical platform results forward as a current pass.
+Verify native tray/window behavior, OS warnings, and VoiceOver/Narrator order on claimed desktop platforms.
+Use the supported landscape boundary and record logical dimensions and device scale.
+Preserve canonical screenshots and deliberate receipts.
+Remove only task-created temporary artifacts and processes after verification.

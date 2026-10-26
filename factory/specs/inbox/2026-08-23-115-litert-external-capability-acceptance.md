@@ -2,6 +2,7 @@
 id: litert-external-capability-acceptance
 title: Accept externally gated LiteRT capabilities
 status: inbox
+dispatch: blocked
 agent: codex
 work-unit: WU-13
 verification:
@@ -18,6 +19,10 @@ verification:
 Prove the remaining LiteRT capabilities after compatible upstream contracts and target NPU hardware become available.
 
 ## Dependencies
+
+Dispatch remains blocked. Verify every prerequisite and remove the block only
+when activation is explicitly authorized. WU-12 acceptance satisfies only the first prerequisite.
+Follow `docs/roadmap.md`; this older filename must not preempt actionable work.
 
 - WU-12 must be accepted before this work unit activates.
 - Windows x64 Intel OpenVINO NPU hardware must be available.
@@ -46,7 +51,7 @@ Prove the remaining LiteRT capabilities after compatible upstream contracts and 
 - WHEN NPU inference runs, THE SYSTEM SHALL prove application-level NPU execution without CPU fallback.
 - WHEN NPU evidence is captured, THE SYSTEM SHALL record runtime, model, hardware, backend, command, PID, response, sentinel, and cleanup.
 - WHEN production embedding is evaluated, THE SYSTEM SHALL pin the exact runtime, model pair, tokenizer, license, source, and hashes.
-- WHEN embedding inference runs, THE SYSTEM SHALL use the production graph pair instead of the retained fixture.
+- WHEN embedding inference runs, THE SYSTEM SHALL use the production graph pair through LiteRT-LM `EmbeddingEngine` instead of the core LiteRT fallback.
 - WHEN embedding acceptance runs, THE SYSTEM SHALL prove single and batch requests through the application API.
 - WHEN dedicated reranking is evaluated, THE SYSTEM SHALL pin an upstream `/v1/rerank` contract and compatible model.
 - WHEN dedicated reranking runs, THE SYSTEM SHALL prove deterministic complete rankings without the main-model adapter.

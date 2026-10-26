@@ -73,7 +73,7 @@ type RuntimeStatus struct {
 	Detail      string
 }
 
-// LiteRTSettings is one immutable LiteRT-LM 0.15 model configuration.
+// LiteRTSettings is one immutable LiteRT-LM model configuration.
 // UpstreamDefaults names unset fields whose values remain owned by LiteRT-LM.
 type LiteRTSettings struct {
 	Backend               string   `json:"backend"`

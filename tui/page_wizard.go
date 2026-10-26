@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -524,24 +523,6 @@ func (m *Model) saveOptionModalValue(value string) {
 	if m.launchWorkspace.state.optionOverrides == nil {
 		m.launchWorkspace.state.optionOverrides = map[string]string{}
 	}
-	if m.launchWorkspace.state.optionModal.option.ID == "gpu-decode-steps-per-sync" {
-		if m.launchWorkspace.state.runtime != "litert" || m.launchWorkspace.state.backend != "gpu" || m.launchWorkspace.state.role != "main" {
-			m.launchWorkspace.state.optionModal.error = "GPU decode steps are valid only for the LiteRT GPU main profile."
-			m.refreshOptionModalBody()
-			return
-		}
-		if validationError := validateGPUDecodeSteps(value); validationError != "" {
-			m.launchWorkspace.state.optionModal.error = validationError
-			m.refreshOptionModalBody()
-			return
-		}
-		if value == "" {
-			delete(m.launchWorkspace.state.optionOverrides, m.launchWorkspace.state.optionModal.option.ID)
-			m.launchWorkspace.state.optionModal = nil
-			m.dispatchWizardState()
-			return
-		}
-	}
 	if m.launchWorkspace.state.optionModal.option.Kind == "bool" && value == "" {
 		delete(m.launchWorkspace.state.optionOverrides, m.launchWorkspace.state.optionModal.option.ID)
 		m.launchWorkspace.state.optionModal = nil
@@ -551,23 +532,6 @@ func (m *Model) saveOptionModalValue(value string) {
 	m.launchWorkspace.state.optionOverrides[m.launchWorkspace.state.optionModal.option.ID] = value
 	m.launchWorkspace.state.optionModal = nil
 	m.dispatchWizardState()
-}
-
-func validateGPUDecodeSteps(value string) string {
-	if value == "" {
-		return ""
-	}
-	steps, err := strconv.Atoi(value)
-	if err != nil {
-		if errors.Is(err, strconv.ErrRange) {
-			return "GPU decode steps exceed the supported integer range."
-		}
-		return "GPU decode steps must be an integer."
-	}
-	if steps < 1 {
-		return "GPU decode steps must be at least 1."
-	}
-	return ""
 }
 
 func (m *Model) saveWizardCommandEdit() {

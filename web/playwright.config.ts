@@ -12,7 +12,7 @@ export default defineConfig({
     baseURL: 'http://127.0.0.1:4173',
     browserName: 'chromium',
     colorScheme: 'dark',
-    viewport: { width: 1440, height: 960 },
+    viewport: { width: 1920, height: 1080 },
     trace: 'retain-on-failure',
   },
   webServer: {

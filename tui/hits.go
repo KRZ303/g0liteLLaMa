@@ -274,7 +274,7 @@ func (m Model) chatExplicitHits() []buttonHit {
 	}
 
 	statusRow := m.chatScreenRow(1)
-	statusPrefix := runnerRoleRoute(m.chatTarget()) + " | " + m.chatVisibleStatus() + " | " + m.chatThroughputText() + " "
+	statusPrefix := runnerRoleRoute("main") + " | " + m.chatVisibleStatus() + " | " + m.chatThroughputText() + " "
 	statusHits := m.actionButtonHits(statusRow, ansi.StringWidth(statusPrefix), "", actionButtonHitSpec{label: "Settings", action: "chat-settings", selected: m.chatWorkspace.state.settingsOpen})
 	hits = append(hits, statusHits...)
 	if runner, ok := m.selectedChatRunner(); ok && len(statusHits) > 0 {
@@ -565,12 +565,6 @@ func (m Model) handleButtonHit(hit buttonHit) (Model, tea.Cmd, bool) {
 			return m, m.dashboardRouteCmd(role, runner), true
 		}
 		return m, nil, true
-	case "chat-target":
-		if isWizardRole(hit.payload) {
-			m.chatWorkspace.state.targetRole = hit.payload
-			m.chatWorkspace.state.targetDropdown = false
-		}
-		return m, nil, true
 	case "chat-system":
 		m.chatWorkspace.state.systemEditing = true
 		m.chatWorkspace.state.settingsOpen = false
@@ -704,7 +698,7 @@ func (m Model) handleBottomBarOrRunnerHit(hit buttonHit) (Model, tea.Cmd, bool) 
 	case "chat-runner":
 		row := m.chatAnchorRow(hit.row)
 		if m.height > 0 && row >= m.height-1 {
-			optionCount := len(m.runnersForRole(m.chatTarget()))
+			optionCount := len(m.chatRunners())
 			inputRow := m.chatInputHitRow()
 			if inputRow >= 0 {
 				row = maxInt(m.contentTopRow(), inputRow-optionCount-4)

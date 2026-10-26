@@ -9,6 +9,20 @@ The repo root is the Go module. There is no nested project directory. Root
 scripts install, configure, launch, clean, test, and build the native TUI/API
 process directly.
 
+## Current Status And Next Work
+
+The approved work order is in [docs/roadmap.md](docs/roadmap.md).
+Resume its active Loop Factory spec before selecting later work.
+The September 6 review confirmed a clean baseline at `757df33` and no published
+GitHub release, tag, or Actions workflow. These are dated observations.
+
+WU-12 is accepted. Its real default-cache receipt is recorded in
+[the LiteRT decision log](docs/litert-015-decision-log.md#2026-08-27-physical-default-cache-acceptance).
+WU-13 remains blocked by external capability prerequisites.
+WU-14 request correctness and WU-15 desktop contracts are accepted.
+WU-16 accepted source candidate `a1be33b` for the declared native macOS scope.
+WU-17 distribution remains blocked pending target access and distribution authority.
+
 The process listens on `127.0.0.1:9379` by default, exposes native control
 routes under `/g0litellama/v1/*`, and proxies OpenAI-compatible `/v1/*`
 requests to the selected runner. It is a local operator tool, not a LAN
@@ -70,11 +84,11 @@ configured. Generated artifacts are ignored and are not part of a checkout.
 ## Fresh Windows or Linux Checkout
 
 No binary release is currently published in
-[GitHub Releases](https://github.com/krzkraw/g0liteLLaMa/releases). Build from
+[GitHub Releases](https://github.com/KRZ303/g0liteLLaMa/releases). Build from
 an authenticated source checkout, or copy a trusted host artifact from another
 builder. A local `dist/` directory does not prove remote publication.
 
-The CLI/TUI path needs Git and Go 1.26.4 or newer. It does not need Bun, Rust,
+The CLI/TUI path needs Git and Go 1.27.3 or newer. It does not need Bun, Rust,
 or the desktop prerequisites. The helpers build all six raw target directories
 under `dist/`. They do not install g0liteLLaMa into `PATH` or download a runtime
 or model.
@@ -82,7 +96,7 @@ or model.
 Linux:
 
 ```bash
-git clone https://github.com/krzkraw/g0liteLLaMa.git
+git clone https://github.com/KRZ303/g0liteLLaMa.git
 cd g0liteLLaMa
 ./install.sh
 ./dist/g0litellama-linux-"$(go env GOARCH)"/g0litellama-tui
@@ -91,7 +105,7 @@ cd g0liteLLaMa
 Windows PowerShell:
 
 ```powershell
-git clone https://github.com/krzkraw/g0liteLLaMa.git
+git clone https://github.com/KRZ303/g0liteLLaMa.git
 Set-Location .\g0liteLLaMa
 .\install.ps1
 .\launch-g0litellama.ps1
@@ -117,20 +131,22 @@ uv --version
 
 Runtime availability differs by host:
 
-| Host | Managed LiteRT-LM 0.15 | Managed llama.cpp | First main-model choice |
+| Host | Managed LiteRT-LM 0.18.1 | Managed llama.cpp | First main-model choice |
 | --- | --- | --- | --- |
-| Linux amd64 or arm64 with glibc 2.27+ | Yes | No | Use LiteRT, or provide an external `llama-server`. |
+| Linux amd64 or arm64 with glibc 2.27+ | Yes | Yes | Use LiteRT or a GGUF model with llama.cpp. |
 | Windows amd64 | Yes | Yes | Use LiteRT or a GGUF model with llama.cpp. |
 | Windows arm64 | No | Yes | Use a GGUF model with the Windows arm64 llama.cpp runtime. |
 
-The default embedding and reranking models use llama.cpp. Linux therefore
-needs an external `llama-server` for those roles. The production LiteRT
-embedding artifact is unpublished on every platform.
+The default embedding and reranking models use llama.cpp. Managed llama.cpp
+pins release `b11669` on every host; Linux uses the official Ubuntu builds,
+which need a compatible glibc and the driver stack for the chosen GPU backend.
+LiteRT can also serve the optional EmbeddingGemma model on every managed LiteRT
+platform; see the Benchmark section.
 
-The LiteRT-LM 0.15 API publishes `manylinux_2_27` wheels, but no musl wheel.
+The LiteRT-LM 0.18.1 API publishes `manylinux_2_27` wheels, but no musl wheel.
 Managed LiteRT therefore does not support Alpine or another musl-based Linux.
 This boundary does not restrict the pure-Go CLI/TUI binaries. See the
-[0.15.0 release files](https://pypi.org/project/litert-lm-api/0.15.0/#files).
+[0.18.1 release files](https://pypi.org/project/litert-lm-api/0.18.1/#files).
 
 Complete the first inference setup inside the application:
 
@@ -149,8 +165,8 @@ Installers do not add the CLI to `PATH`.
 
 ## Developer Quickstart
 
-Run these commands from the repository root. The CLI/TUI needs Go 1.26.4 or
-newer. The desktop companion additionally needs Bun 1.3.14, Rust 1.85 or newer,
+Run these commands from the repository root. The CLI/TUI needs Go 1.27.3 or
+newer. The desktop companion additionally needs Bun 1.4.4, Rust 1.95 or newer,
 and the native Tauri prerequisites for the host platform.
 
 ### Linux (Debian or Ubuntu)
@@ -178,7 +194,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
 . "$HOME/.cargo/env"
 
 curl -fsSL https://bun.com/install |
-  bash -s "bun-v1.3.14"
+  bash -s "bun-v1.4.4"
 export PATH="$HOME/.bun/bin:$PATH"
 
 bun install --frozen-lockfile
@@ -266,7 +282,7 @@ winget install --exact --id Rustlang.Rustup
 winget install --exact --id Microsoft.VisualStudio.2022.BuildTools `
   --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 
-iex "& {$(irm https://bun.com/install.ps1)} -Version 1.3.14"
+iex "& {$(irm https://bun.com/install.ps1)} -Version 1.4.4"
 ```
 
 Restart PowerShell so the new tools are on `PATH`, then run:
@@ -360,7 +376,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
 . "$HOME/.cargo/env"
 
 curl -fsSL https://bun.com/install |
-  bash -s "bun-v1.3.14"
+  bash -s "bun-v1.4.4"
 export PATH="$HOME/.bun/bin:$PATH"
 
 bun install --frozen-lockfile
@@ -541,11 +557,13 @@ The release builders run a fresh `web:build` and compile Go with the
 `webassets` build tag. Plain `go test` and Go-only development builds use no
 generated frontend, so stale `web/dist` output cannot enter them.
 
-The current production JS+CSS measurement is 365,256 bytes uncompressed and
-99,041 bytes gzip (96.7 KiB): JS is 260,738 / 78,855 bytes and CSS is 104,518 /
-20,186 bytes. This remains below the 180-300 KB compressed soft target; locally
-bundled font files are separate assets selected by Unicode range. Exact
-methodology and process measurements are in `docs/desktop-acceptance.md`.
+The September 26 candidate `a1be33b` emits 454,984 JS/CSS bytes, or 114,028 bytes with gzip-9 (111.4 KiB).
+Bundled fonts are separate assets.
+Three unlocked native macOS arm64 starts measured a 5,910.25 ms median to the owned Go listener, above the 300–650 ms soft target.
+Median controller-plus-sidecar RSS was 110.3 MiB after five seconds, within the historical soft range.
+The earlier locked-host median was 5,162.54 ms; neither measurement establishes authenticated interactive time.
+WU-16 accepted the declared macOS scope after independent review, native observations, and shutdown checks.
+See `docs/desktop-acceptance.md` for exact source, artifact hashes, physical runtime results, and measurement limits.
 
 The shell has two independent appearance axes. The Theme control selects
 `system`, `dark`, or `light` and writes `data-theme` on the root element. The
@@ -602,7 +620,7 @@ artifact path, and keep generated bundles separate from the thin CLI output of
 publication are not configured.
 
 See [docs/desktop.md](docs/desktop.md) for installation/CLI access, the trust
-boundary, build inputs, lifecycle contract, and platform support. The current
+boundary, build inputs, lifecycle contract, and platform support. Historical
 native, accessibility, security, and performance evidence is in
 [docs/desktop-acceptance.md](docs/desktop-acceptance.md).
 
@@ -673,23 +691,25 @@ runner against the built-in 24-document/12-query synthetic retrieval dataset.
 It reports Hit@1, Recall@3, MRR, nDCG@10, throughput, p50/p95 latency, and every
 query's relevant-document rank. Embedding runs use the documented asymmetric
 retrieval prefixes; main runners use the `/v1/rerank` chat adapter.
-The default embedding model is Qwen3 Embedding IQ4 on llama.cpp. LiteRT-LM's
-OpenAI server does not expose `/v1/embeddings`. A native 0.15 bridge exists as
-a fixture-gated sidecar, but it is not production-ready or a default. Its
-artifact has no published URL or checksum. The official production
-EmbeddingGemma bundle also lacks the `TF_LITE_EMBEDDER` and
-`TF_LITE_TEXT_ENCODER` graph pair required by `EmbeddingEngine`.
-Any future bridge archive must include the LiteRT-LM license, source and overlay
-provenance, complete third-party accounting, and verified payload checksums.
-Managed LiteRT-LM 0.15 installs apply one exact-hash, four-file compatibility
-transaction before the runtime becomes selectable. The transaction retains the
-normal-engine Artisan GPU decode patch. It also forwards an explicit disk cache
-directory through the CLI schema, model config, and persistent server engine.
-The native engine and cache-mode helper remain unchanged. The installer rejects
-unexpected source bytes and rolls back the complete transaction on failure. It
-validates an immutable generation before atomically selecting it. Failure
-preserves the previous generation and selection. External executables are never
-patched.
+The default embedding model remains Qwen3 Embedding IQ4 on llama.cpp.
+The optional `embeddinggemma2-litert` model runs EmbeddingGemma 2 through
+unmodified LiteRT-LM 0.18.1 on CPU or GPU. It uses a distinct model ID;
+existing embedding indexes require re-embedding before switching models.
+Native embedding token usage is currently reported as zero by upstream.
+Treat that value as unavailable, not a measurement.
+
+The existing `embeddinggemma-litert` model retains its EmbeddingGemma 300M
+seq512 path through core LiteRT and the project's server script.
+Its gated model download still requires accepted terms and `HF_TOKEN`.
+Neither model enables dedicated LiteRT reranking.
+
+Managed LiteRT-LM 0.18.1 installs preserve official source bytes.
+The installer verifies pinned module hashes and component versions before
+atomically selecting an immutable generation. Failure preserves the previous
+runtime and selection. No upstream files are patched.
+Disk caches use upstream locations beside imported models; cache modes remain
+available. GPU decode synchronization tuning is no longer exposed because
+the unmodified runtime does not forward that override.
 The desktop Benchmarks workspace uses the same Go benchmark service and task
 engine as the TUI. Results survive renderer hide, reload, and reconnect for the
 life of the Go service, but are intentionally cleared by a full service restart.
@@ -781,8 +801,12 @@ silently replacing newer messages. Partial assistant output survives cancel,
 disconnect, or restart as `interrupted` and is not reused as completed model
 context.
 
-The desktop sends inference through typed concrete-runner chat, embeddings,
-and rerank routes. A selected session runner does not change global role routes,
+Desktop and TUI Chat offer managed main runners with Chat capability.
+Legacy embedding or reranking sessions retain their history and draft until
+the user explicitly selects a main runner. Embedding and reranking remain in
+their dedicated workflows.
+The desktop sends Chat through the typed concrete-runner route.
+A selected session runner does not change global role routes,
 and the renderer cannot supply an upstream URL or arbitrary path. Streaming
 chat remains renderer-owned: fetch carries OpenAI-compatible SSE tokens,
 AbortController cancels the request, and durable events invalidate the shared
@@ -839,11 +863,6 @@ models/llamacpp/reranking/Qwen3-Reranker-0.6B-Q4_K_M.gguf
 Install can download catalog models from Hugging Face or a configured Nextcloud
 public share. The default set is Gemma 4 LiteRT-LM for main chat, Qwen3
 Embedding IQ4 on llama.cpp, and Qwen3 Reranker Q4_K_M on llama.cpp.
-
-Developers with the exact LiteRT-LM `v0.15.0` source and a compatible private
-fixture bundle can run `bash scripts/verify-litert-embedding-fixture.sh`.
-The script skips until all required paths are configured. Missing Bazel then
-fails the configured build instead of reporting a successful fixture check.
 
 ## License
 

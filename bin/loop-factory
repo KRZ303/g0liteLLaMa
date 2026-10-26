@@ -89,10 +89,26 @@ def main(argv: list[str] | None = None) -> int:
 
 def scan() -> int:
     specs_by_queue = {queue: list_specs(queue) for queue in QUEUES}
+    archive_by_id: dict[str, list[Spec]] = {}
+    for spec in specs_by_queue["archive"]:
+        archive_by_id.setdefault(spec.spec_id, []).append(spec)
     for queue in QUEUES:
         print(f"{queue}: {len(specs_by_queue[queue])}")
         for spec in specs_by_queue[queue]:
-            print(f"  - {spec.spec_id}: {spec.title} ({display_path(spec.path)})")
+            note = ""
+            if queue != "archive":
+                try:
+                    eligible, reason = dispatch_eligibility(spec, archive_by_id)
+                    if not eligible:
+                        note = f" [blocked: {reason}]"
+                except ValueError as error:
+                    message = str(error)
+                    prefix = f"{display_path(spec.path)}: "
+                    note = f" [invalid: {message.removeprefix(prefix)}]"
+            print(
+                f"  - {spec.spec_id}: {spec.title} "
+                f"({display_path(spec.path)}){note}"
+            )
     return 0
 
 
@@ -100,10 +116,47 @@ def dispatch(agent: str, limit: int, stage: bool) -> int:
     if limit < 1:
         print("--limit must be at least 1", file=sys.stderr)
         return 2
+    if stage and limit > 1:
+        print("--stage requires --limit 1", file=sys.stderr)
+        return 2
 
-    specs = list_specs("inbox")[:limit]
+    active_specs = list_specs("active")
+    if len(active_specs) > 1:
+        print("multiple active specs; resolve the queue before dispatch", file=sys.stderr)
+        return 2
+
+    archive_by_id: dict[str, list[Spec]] = {}
+    for archived_spec in list_specs("archive"):
+        archive_by_id.setdefault(archived_spec.spec_id, []).append(archived_spec)
+
+    try:
+        if active_specs:
+            active_result = dispatch_eligibility(active_specs[0], archive_by_id)
+            inbox_results = []
+        else:
+            active_result = None
+            inbox_specs = list_specs("inbox")
+            inbox_results = [
+                (spec, dispatch_eligibility(spec, archive_by_id))
+                for spec in inbox_specs
+            ]
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+    if active_specs:
+        eligible, reason = active_result
+        if not eligible:
+            print(f"active spec is blocked: {reason}", file=sys.stderr)
+            return 2
+        spec = active_specs[0]
+        print(f"resuming: {display_path(spec.path)}\n")
+        print(render_dispatch_prompt(spec, agent))
+        return 0
+
+    specs = [spec for spec, result in inbox_results if result[0]][:limit]
     if not specs:
-        print("No inbox specs.")
+        print("No inbox specs." if not inbox_results else "No eligible inbox specs.")
         return 0
 
     for index, spec in enumerate(specs):
@@ -164,6 +217,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
     body = text[end + 5 :].lstrip("\n")
     meta: dict[str, object] = {}
     current_list_key: str | None = None
+    seen_guard_keys: set[str] = set()
     for line in raw:
         if not line.strip():
             continue
@@ -173,19 +227,69 @@ def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
             if isinstance(existing, list):
                 existing.append(value)
             continue
+        if current_list_key == "depends-on":
+            if line[:1].isspace() or ":" not in line or not meta[current_list_key]:
+                meta[current_list_key] = False
+            current_list_key = None
         if ":" not in line:
             current_list_key = None
             continue
         key, value = line.split(":", 1)
         key = key.strip()
         value = value.strip()
+        if key in ("dispatch", "depends-on"):
+            if key in seen_guard_keys:
+                meta[key] = False
+                current_list_key = None
+                continue
+            seen_guard_keys.add(key)
         if value == "":
             meta[key] = []
             current_list_key = key
         else:
             meta[key] = value
             current_list_key = None
+    if current_list_key == "depends-on" and not meta[current_list_key]:
+        meta[current_list_key] = False
     return meta, body
+
+
+def dispatch_eligibility(
+    spec: Spec, archive_by_id: dict[str, list[Spec]]
+) -> tuple[bool, str]:
+    dispatch_value = spec.meta.get("dispatch")
+    if dispatch_value is not None and dispatch_value not in ("ready", "blocked"):
+        raise ValueError(
+            f"{display_path(spec.path)}: dispatch must be ready or blocked"
+        )
+
+    dependencies = spec.meta.get("depends-on", [])
+    if not isinstance(dependencies, list):
+        raise ValueError(f"{display_path(spec.path)}: depends-on must be a list")
+    if any(
+        not isinstance(dependency, str)
+        or not dependency
+        or any(character.isspace() for character in dependency)
+        for dependency in dependencies
+    ):
+        raise ValueError(
+            f"{display_path(spec.path)}: depends-on must contain non-empty spec IDs"
+        )
+    if len(set(dependencies)) != len(dependencies):
+        raise ValueError(f"{display_path(spec.path)}: depends-on contains duplicates")
+
+    reasons = []
+    if dispatch_value == "blocked":
+        reasons.append("dispatch=blocked")
+    for dependency in dependencies:
+        matches = archive_by_id.get(dependency, [])
+        if not matches:
+            reasons.append(f"depends-on {dependency} missing")
+        elif len(matches) > 1:
+            reasons.append(f"depends-on {dependency} ambiguous")
+        elif matches[0].meta.get("status") != "accepted":
+            reasons.append(f"depends-on {dependency} not accepted")
+    return not reasons, "; ".join(reasons)
 
 
 def stage_spec(spec: Spec) -> Spec:

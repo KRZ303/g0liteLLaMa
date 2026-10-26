@@ -191,14 +191,17 @@ func TestRealLiteRTCPUThreadsAndNPUDisposition(t *testing.T) {
 
 func assertRuntimeBackendCacheSecurityReceipt(t *testing.T, state RuntimeBackendCacheState) {
 	t.Helper()
+	if state.OwnerOnlyProtectedACL {
+		t.Fatalf("upstream cache receipt must not claim a custom protected ACL: %#v", state)
+	}
 	if runtime.GOOS == "windows" {
-		if !state.OwnerOnlyProtectedACL || state.DirectoryMode != "" {
-			t.Fatalf("Windows cache security receipt = %#v", state)
+		if state.DirectoryMode != "" {
+			t.Fatalf("Windows cache receipt must not claim POSIX permissions: %#v", state)
 		}
 		return
 	}
-	if state.DirectoryMode != "0700" || state.OwnerOnlyProtectedACL {
-		t.Fatalf("POSIX cache security receipt = %#v", state)
+	if state.DirectoryMode == "" {
+		t.Fatalf("upstream cache directory permissions were not recorded: %#v", state)
 	}
 }
 
@@ -269,6 +272,7 @@ func TestPrepareRuntimeBackendCacheUsesAbsentDefaultPath(t *testing.T) {
 		Runtime:       "litert",
 		Role:          "main",
 		RunnerBackend: "gpu",
+		ModelID:       "test-model",
 		ModelPath:     modelPath,
 	}
 	root, cachePath, settings, err := prepareRuntimeBackendCache(&combo)
@@ -283,8 +287,19 @@ func TestPrepareRuntimeBackendCacheUsesAbsentDefaultPath(t *testing.T) {
 		t.Fatalf("default cache path should start absent: %v", err)
 	}
 	if settings == nil || settings.Backend != "gpu" || settings.VisionBackend != "gpu" || settings.AudioBackend != "cpu" || settings.MaxNumTokens != 16384 ||
-		settings.Cache != "disk" || settings.CachePath != "" || cachePath != litert.DefaultDiskCachePath(combo.ModelPath) {
+		settings.Cache != "disk" || settings.CachePath != "" || cachePath != filepath.Join(root, "registry", "models", combo.ModelID) {
 		t.Fatalf("managed LiteRT settings = %#v", settings)
+	}
+	resolvedModel, err := filepath.EvalSymlinks(modelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if combo.ModelPath != resolvedModel || combo.liteRTRegistryDir != filepath.Join(root, "registry") {
+		t.Fatalf("model source or isolated registry changed unexpectedly: %#v", combo)
+	}
+	entries, err := os.ReadDir(filepath.Dir(modelPath))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "model.litertlm" {
+		t.Fatalf("cache preparation wrote into the source model directory: %v, %v", entries, err)
 	}
 	for _, field := range settings.UpstreamDefaults {
 		if field == "maxNumTokens" || field == "cache" || field == "visionBackend" || field == "audioBackend" {
@@ -302,6 +317,7 @@ func TestPrepareRuntimeBackendCachePinsCPUThreads(t *testing.T) {
 		Runtime:       "litert",
 		Role:          "main",
 		RunnerBackend: "cpu",
+		ModelID:       "test-model",
 		ModelPath:     modelPath,
 	}
 	root, _, settings, err := prepareRuntimeBackendCache(&combo)
@@ -325,18 +341,15 @@ func TestRuntimeBackendSilentWAV(t *testing.T) {
 }
 
 func TestRuntimeBackendCacheStateRecordsConfigFilesAndReuse(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("synthetic fixture lacks the owner-only ACL applied by the managed Windows launch path")
-	}
 	root := t.TempDir()
 	cachePath := filepath.Join(root, "custom-cache")
 	if err := os.MkdirAll(filepath.Join(cachePath, "nested"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cachePath, "cache.bin"), []byte("cache"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cachePath, "model.litertlm_1_5.xnnpack_cache"), []byte("cache"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cachePath, "nested", "state.dat"), []byte("state"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cachePath, "nested", "model.litertlm_1_5_mldrift_program_cache.bin"), []byte("state"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(root, "runner.json")
@@ -347,7 +360,6 @@ func TestRuntimeBackendCacheStateRecordsConfigFilesAndReuse(t *testing.T) {
 			"audio_backend":  "cpu",
 			"max_num_tokens": 16384,
 			"cache":          "disk",
-			"cache_dir":      cachePath,
 		},
 	}})
 	if err != nil {
@@ -364,7 +376,6 @@ func TestRuntimeBackendCacheStateRecordsConfigFilesAndReuse(t *testing.T) {
 			VisionBackend: "gpu",
 			AudioBackend:  "cpu",
 			ConfigPath:    configPath,
-			CachePath:     cachePath,
 		},
 	}
 	state, err := runtimeBackendCacheState(runner, cachePath)
@@ -372,15 +383,15 @@ func TestRuntimeBackendCacheStateRecordsConfigFilesAndReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	if state.ConfigPath != configPath || state.Backend != "gpu" || state.VisionBackend != "gpu" || state.AudioBackend != "cpu" || state.MaxNumTokens != 16384 || state.Mode != "disk" ||
-		state.CachePath != cachePath || state.DirectoryMode != "0700" || state.OwnerOnlyProtectedACL || len(state.Files) != 2 {
+		state.CachePath != cachePath || (runtime.GOOS != "windows" && state.DirectoryMode != "0700") || state.OwnerOnlyProtectedACL || len(state.Files) != 2 {
 		t.Fatalf("cache state = %#v", state)
 	}
-	if state.Files[0] != (RuntimeBackendCacheFile{Path: "cache.bin", Size: 5}) ||
-		state.Files[1] != (RuntimeBackendCacheFile{Path: "nested/state.dat", Size: 5}) {
+	if state.Files[0] != (RuntimeBackendCacheFile{Path: "model.litertlm_1_5.xnnpack_cache", Size: 5}) ||
+		state.Files[1] != (RuntimeBackendCacheFile{Path: "nested/model.litertlm_1_5_mldrift_program_cache.bin", Size: 5}) {
 		t.Fatalf("cache files = %#v", state.Files)
 	}
 	reused, err := requireRuntimeBackendCacheFilesPreserved(state.Files, append([]RuntimeBackendCacheFile(nil), state.Files...))
-	if err != nil || len(reused) != 2 || reused[0] != "cache.bin" || reused[1] != "nested/state.dat" {
+	if err != nil || len(reused) != 2 || reused[0] != "model.litertlm_1_5.xnnpack_cache" || reused[1] != "nested/model.litertlm_1_5_mldrift_program_cache.bin" {
 		t.Fatalf("cache reuse = %v, %v", reused, err)
 	}
 	grown := append([]RuntimeBackendCacheFile(nil), state.Files...)
@@ -409,6 +420,42 @@ func TestRuntimeBackendCacheStateRecordsConfigFilesAndReuse(t *testing.T) {
 	}
 	if _, err := runtimeBackendCacheState(runner, cachePath); err == nil || !strings.Contains(err.Error(), "want 16384") {
 		t.Fatalf("wrong max_num_tokens error = %v", err)
+	}
+	withCacheDir := strings.Replace(string(config), `"cache":"disk"`, `"cache":"disk","cache_dir":""`, 1)
+	if err := os.WriteFile(configPath, []byte(withCacheDir), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimeBackendCacheState(runner, cachePath); err == nil || !strings.Contains(err.Error(), "must not contain cache_dir") {
+		t.Fatalf("patched cache directory accepted: %v", err)
+	}
+}
+
+func TestRuntimeBackendCacheFilesRequireActualRuntimeCache(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"model.litertlm", "metadata.json"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("not cache data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runtimeBackendCacheFiles(root); err == nil || !strings.Contains(err.Error(), "no non-empty runtime-created data file") {
+		t.Fatalf("model or metadata accepted as cache evidence: %v", err)
+	}
+}
+
+func TestIsolatedLiteRTRegistryRestoresInheritedEnvironment(t *testing.T) {
+	t.Setenv("LITERT_LM_DIR", "inherited-registry")
+	registry := filepath.Join(t.TempDir(), "registry")
+	combo := RuntimeBackendCombo{Runtime: "litert", liteRTRegistryDir: registry}
+	if err := withOptionalIsolatedHome(combo, func() error {
+		if got := os.Getenv("LITERT_LM_DIR"); got != registry {
+			t.Fatalf("registry = %q, want %q", got, registry)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("LITERT_LM_DIR"); got != "inherited-registry" {
+		t.Fatalf("registry environment was not restored: %q", got)
 	}
 }
 

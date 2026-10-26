@@ -1,6 +1,6 @@
 // Rendered specs for the shipped two-process topology: the core runs as its own
 // process, so a spec can own it, kill it, and observe how the TUI reacts.
-import { expect, Key, test } from "@microsoft/tui-test";
+import { expect, Key, test } from "./harness";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

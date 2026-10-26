@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   MAX_CHAT_MESSAGES,
   buildChatCompletionRequest,
+  chatRunnerEligible,
   createSendGuard,
   createStreamBatcher,
   mergeChatMessages,
@@ -60,9 +61,20 @@ describe('chat workspace contracts', () => {
     expect(runnerAvailability(session({ runnerId: '' }), [runner]).state).toBe('unselected');
     expect(runnerAvailability(session({ runnerId: 'gone' }), [runner]).state).toBe('missing');
     expect(runnerAvailability(session(), [{ ...runner, state: 'stopped' }]).state).toBe('stopped');
-    expect(runnerAvailability(session(), [{ ...runner, health: 'degraded' }]).state).toBe('unready');
+    expect(runnerAvailability(session(), [{ ...runner, health: 'degraded' }]).state).toBe('ready');
+    expect(runnerAvailability(session(), [{ ...runner, health: 'unknown' }]).state).toBe('unready');
     expect(runnerAvailability(session({ targetRole: 'embedding' }), [runner]).state).toBe('incompatible');
+    expect(runnerAvailability(session({ targetRole: 'embedding', runnerId: '' }), [runner]).detail).toContain('Legacy embedding target');
     expect(runnerAvailability(session(), [runner])).toMatchObject({ state: 'ready', runner: { id: 'main-runner' } });
+  });
+
+  test('offers only launchable main runners with Chat capability', () => {
+    expect([
+      runner,
+      { ...runner, role: 'embedding' },
+      { ...runner, launch: false },
+      { ...runner, capabilities: { chat: 'false' } },
+    ].filter(chatRunnerEligible)).toEqual([runner]);
   });
 
   test('builds only an OpenAI body for the fixed typed route', () => {
@@ -94,7 +106,7 @@ describe('chat workspace contracts', () => {
     expect(JSON.stringify(body)).not.toContain('example.test');
   });
 
-  test('builds LiteRT 0.15 generation fields without llama.cpp compatibility fields', () => {
+  test('builds LiteRT-LM generation fields without llama.cpp compatibility fields', () => {
     const body = buildChatCompletionRequest(session({
       thinking: false,
 	  reasoningEffort: 'xhigh',

@@ -27,8 +27,6 @@ const (
 	DownloadSourceNextcloud   = "nextcloud"
 )
 
-const LiteRTEmbeddingModelUnavailable = "LiteRT-LM 0.15 EmbeddingEngine requires both TF_LITE_EMBEDDER and TF_LITE_TEXT_ENCODER graphs; the official production EmbeddingGemma bundle does not contain that pair"
-
 var ErrInvalidDownloadSource = errors.New("invalid model download source")
 
 var (
@@ -42,26 +40,45 @@ const (
 	StateMissing     State = "missing"
 	StatePresent     State = "present"
 	StateDownloading State = "downloading"
-	StateUnavailable State = "unavailable"
 	StateError       State = "error"
 )
 
 type Entry struct {
-	ID                string `json:"id"`
-	Repo              string `json:"repo"`
-	Filename          string `json:"filename"`
-	TargetPath        string `json:"targetPath"`
-	Runtime           string `json:"runtime"`
-	Role              string `json:"role"`
-	Variant           string `json:"variant"`
-	Required          bool   `json:"required"`
-	Source            string `json:"source"`
-	State             State  `json:"state"`
-	BytesDownloaded   int64  `json:"bytesDownloaded,omitempty"`
-	SizeBytes         int64  `json:"sizeBytes,omitempty"`
-	SHA256            string `json:"sha256"`
-	LastError         string `json:"lastError,omitempty"`
-	UnavailableReason string `json:"unavailableReason,omitempty"`
+	ID              string `json:"id"`
+	Repo            string `json:"repo"`
+	Filename        string `json:"filename"`
+	TargetPath      string `json:"targetPath"`
+	Runtime         string `json:"runtime"`
+	Role            string `json:"role"`
+	Variant         string `json:"variant"`
+	Required        bool   `json:"required"`
+	Source          string `json:"source"`
+	State           State  `json:"state"`
+	BytesDownloaded int64  `json:"bytesDownloaded,omitempty"`
+	SizeBytes       int64  `json:"sizeBytes,omitempty"`
+	SHA256          string `json:"sha256"`
+	LastError       string `json:"lastError,omitempty"`
+	// Companions are extra files, such as a tokenizer, that the model needs.
+	// They share the entry's repository, download, verification, and deletion.
+	Companions []Companion `json:"companions,omitempty"`
+}
+
+type Companion struct {
+	Filename   string `json:"filename"`
+	TargetPath string `json:"targetPath"`
+	SHA256     string `json:"sha256"`
+}
+
+// companionEntries returns each companion as a single-file entry with the
+// parent's ID and repository, so the single-file paths handle it unchanged.
+func companionEntries(entry Entry) []Entry {
+	files := make([]Entry, 0, len(entry.Companions))
+	for _, companion := range entry.Companions {
+		file := entry
+		file.Filename, file.TargetPath, file.SHA256, file.Companions = companion.Filename, companion.TargetPath, companion.SHA256, nil
+		files = append(files, file)
+	}
+	return files
 }
 
 type DownloadSource struct {
@@ -234,9 +251,30 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		SHA256:     "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
 	})
 	catalog.add(Entry{
-		ID: "embeddinggemma-litert-native", Runtime: "litert", Role: "embedding", Variant: "0.15-native",
-		TargetPath:        filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-compatible.litertlm"),
-		UnavailableReason: LiteRTEmbeddingModelUnavailable,
+		ID:         "embeddinggemma-litert",
+		Repo:       "litert-community/embeddinggemma-300m",
+		Filename:   "embeddinggemma-300M_seq512_mixed-precision.tflite",
+		TargetPath: filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-300M_seq512_mixed-precision.tflite"),
+		Runtime:    "litert",
+		Role:       "embedding",
+		Variant:    "300M-seq512",
+		SHA256:     "ad09e81557203cb0e177abf9bf8727dfe138a7d394aa0f70f0b2ed16432e121a",
+		Companions: []Companion{{
+			Filename:   "sentencepiece.model",
+			TargetPath: filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-300m-sentencepiece.model"),
+			SHA256:     "d6daa52d93d7aad10e8388bd526c4e501d914b47177398d1d9621f1fe48438c7",
+		}},
+	})
+	// Verified at upstream revision 24d962e906c7d332c6428e71c9676855024569e2.
+	catalog.add(Entry{
+		ID:         "embeddinggemma2-litert",
+		Repo:       "litert-community/embeddinggemma-2-740m-litert-lm",
+		Filename:   "embeddinggemma-2-740m.litertlm",
+		TargetPath: filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-2-740m.litertlm"),
+		Runtime:    "litert",
+		Role:       "embedding",
+		Variant:    "740M-native",
+		SHA256:     "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
 	})
 	catalog.refreshLocked()
 	return catalog
@@ -313,9 +351,6 @@ func (c *Catalog) preflightDownloadLocked(id string) (Entry, error) {
 	if !ok {
 		return Entry{}, fmt.Errorf("model catalog entry %q not found", id)
 	}
-	if entry.UnavailableReason != "" {
-		return entry, errors.New(entry.UnavailableReason)
-	}
 	if c.downloading[id] {
 		return entry, fmt.Errorf("model catalog entry %q is already downloading", id)
 	}
@@ -336,22 +371,29 @@ func (c *Catalog) Delete(ctx context.Context, id string) (Entry, error) {
 		c.mu.Unlock()
 		return entry, fmt.Errorf("model catalog entry %q is downloading", id)
 	}
-	if err := ensureInside(c.modelRoot, entry.TargetPath); err != nil {
-		c.mu.Unlock()
-		return entry, err
+	targetPaths := []string{entry.TargetPath}
+	for _, file := range companionEntries(entry) {
+		targetPaths = append(targetPaths, file.TargetPath)
 	}
-	targetPath := entry.TargetPath
-	c.mu.Unlock()
-
-	if stat, err := os.Lstat(targetPath); err == nil {
-		if stat.IsDir() {
-			return entry, fmt.Errorf("refuse to delete model directory %q", targetPath)
-		}
-		if err := os.Remove(targetPath); err != nil {
+	for _, targetPath := range targetPaths {
+		if err := ensureInside(c.modelRoot, targetPath); err != nil {
+			c.mu.Unlock()
 			return entry, err
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return entry, err
+	}
+	c.mu.Unlock()
+
+	for _, targetPath := range targetPaths {
+		if stat, err := os.Lstat(targetPath); err == nil {
+			if stat.IsDir() {
+				return entry, fmt.Errorf("refuse to delete model directory %q", targetPath)
+			}
+			if err := os.Remove(targetPath); err != nil {
+				return entry, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return entry, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return entry, err
@@ -359,7 +401,9 @@ func (c *Catalog) Delete(ctx context.Context, id string) (Entry, error) {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.verified, targetPath)
+	for _, targetPath := range targetPaths {
+		delete(c.verified, targetPath)
+	}
 	c.refreshLocked()
 	return c.entries[id], nil
 }
@@ -380,6 +424,11 @@ func (c *Catalog) ValidateDeletes(ctx context.Context, ids []string) ([]Entry, e
 		if c.downloading[id] {
 			return nil, fmt.Errorf("model catalog entry %q is downloading", id)
 		}
+		for _, file := range companionEntries(entry) {
+			if err := ensureInside(c.modelRoot, file.TargetPath); err != nil {
+				return nil, err
+			}
+		}
 		if err := ensureInside(c.modelRoot, entry.TargetPath); err != nil {
 			return nil, err
 		}
@@ -398,10 +447,6 @@ func (c *Catalog) add(entry Entry) {
 		entry.SHA256 = checksum
 	}
 	entry.State = StateMissing
-	if entry.UnavailableReason != "" {
-		entry.State = StateUnavailable
-		entry.LastError = ""
-	}
 	entry.Source = DownloadSourceHuggingFace
 	c.entries[entry.ID] = entry
 	c.order = append(c.order, entry.ID)
@@ -409,12 +454,6 @@ func (c *Catalog) add(entry Entry) {
 
 func (c *Catalog) refreshLocked() {
 	for id, entry := range c.entries {
-		if entry.UnavailableReason != "" {
-			entry.State = StateUnavailable
-			entry.LastError = ""
-			c.entries[id] = entry
-			continue
-		}
 		stat, err := os.Stat(entry.TargetPath)
 		if err == nil && !stat.IsDir() {
 			entry.SizeBytes = stat.Size()
@@ -426,6 +465,16 @@ func (c *Catalog) refreshLocked() {
 			} else {
 				entry.State = StatePresent
 				entry.LastError = ""
+				for _, file := range companionEntries(entry) {
+					if stat, err := os.Stat(file.TargetPath); err != nil || stat.IsDir() {
+						entry.State = StateMissing
+					} else if err := c.verifyExistingLocked(file); err != nil {
+						delete(c.verified, file.TargetPath)
+						entry.State = StateError
+						entry.LastError = err.Error()
+						break
+					}
+				}
 			}
 		} else if entry.State != StateDownloading && entry.State != StateError {
 			entry.State = StateMissing
@@ -446,6 +495,18 @@ func (c *Catalog) entriesLocked() []Entry {
 }
 
 func (c *Catalog) download(ctx context.Context, entry Entry, options DownloadOptions) (Entry, error) {
+	for _, file := range companionEntries(entry) {
+		if stat, err := os.Stat(file.TargetPath); err == nil && !stat.IsDir() && c.verifyExisting(file) == nil {
+			continue
+		}
+		if _, err := c.downloadFile(ctx, file, options); err != nil {
+			return Entry{}, err
+		}
+	}
+	return c.downloadFile(ctx, entry, options)
+}
+
+func (c *Catalog) downloadFile(ctx context.Context, entry Entry, options DownloadOptions) (Entry, error) {
 	if _, err := expectedSHA256(entry); err != nil {
 		return Entry{}, err
 	}

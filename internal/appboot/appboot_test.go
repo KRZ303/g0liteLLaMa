@@ -174,9 +174,9 @@ func TestApplicationArtifactsStayUnderReleaseRootFromUnrelatedCWD(t *testing.T) 
 		LiteRTCompatibility: compatibility,
 		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.15.0\n", nil
+				return "litert-lm, version 0.18.1\n", nil
 			}
-			return "litert-lm-api=0.15.0\nlitert-lm-builder=0.15.0\n", nil
+			return "litert-lm-api=0.18.1\nlitert-lm-builder=0.18.1\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 	if err != nil {
@@ -217,7 +217,7 @@ func TestApplicationArtifactsStayUnderReleaseRootFromUnrelatedCWD(t *testing.T) 
 		}
 		if candidate.Kind == runtimeinstaller.KindLiteRT {
 			target := writeLiteRTGenerationFixture(t, root, candidate.Key, "generation-test")
-			writePatchedLiteRTRuntime(t, target, compatibility)
+			writeUnmodifiedLiteRTRuntime(t, target, compatibility)
 			writeLiteRTSelectionFixture(t, root, candidate.Key, "generation-test")
 			continue
 		}
@@ -293,7 +293,7 @@ func TestSelectedLiteRTExecutableUsesRootedSelectionMarker(t *testing.T) {
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writePatchedLiteRTRuntime(t, target, compatibility)
+	writeUnmodifiedLiteRTRuntime(t, target, compatibility)
 	writeLiteRTSelectionFixture(t, root, "test-litert", "generation-test")
 	installer := runtimeinstaller.New(runtimeinstaller.Config{
 		Root:   root,
@@ -369,7 +369,7 @@ func TestLiteRTDefaultsResolverTracksSelectionUnlessExecutableIsExplicit(t *test
 		if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		writePatchedLiteRTRuntime(t, filepath.Dir(filepath.Dir(executable)), compatibility)
+		writeUnmodifiedLiteRTRuntime(t, filepath.Dir(filepath.Dir(executable)), compatibility)
 	}
 	writeLiteRTSelectionFixture(t, root, "first", "generation-test")
 	installer := runtimeinstaller.New(runtimeinstaller.Config{
@@ -420,7 +420,7 @@ func TestRootedDefaultsReachCreatedLiteRTRunnerFromUnrelatedCWD(t *testing.T) {
 	if err := os.WriteFile(runtimeExecutable, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writePatchedLiteRTRuntime(t, runtimeTarget, compatibility)
+	writeUnmodifiedLiteRTRuntime(t, runtimeTarget, compatibility)
 	writeLiteRTSelectionFixture(t, root, "test-litert", "generation-test")
 	unrelated := t.TempDir()
 	previous, err := os.Getwd()
@@ -478,9 +478,9 @@ func TestRootedDefaultsReachCreatedLiteRTRunnerFromUnrelatedCWD(t *testing.T) {
 
 func validLiteRTInspectCommand(_ context.Context, _ string, args []string, _ []string) (string, error) {
 	if len(args) == 1 && args[0] == "--version" {
-		return "litert-lm, version 0.15.0\n", nil
+		return "litert-lm, version 0.18.1\n", nil
 	}
-	return "litert-lm-api=0.15.0\nlitert-lm-builder=0.15.0\n", nil
+	return "litert-lm-api=0.18.1\nlitert-lm-builder=0.18.1\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 }
 
 func writeLiteRTGenerationFixture(t *testing.T, root, candidate, generation string) string {
@@ -492,7 +492,7 @@ func writeLiteRTGenerationFixture(t *testing.T, root, candidate, generation stri
 	receipt, err := json.Marshal(map[string]any{
 		"schemaVersion": 1,
 		"candidate":     candidate,
-		"version":       "0.15.0",
+		"version":       "0.18.1",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -520,84 +520,62 @@ func writeLiteRTSelectionFixture(t *testing.T, root, candidate, generation strin
 
 func testLiteRTCompatibility(t *testing.T) []byte {
 	t.Helper()
-	before := sha256.Sum256([]byte("before engine creation\n"))
-	after := sha256.Sum256([]byte("patched engine creation\n"))
-	sourcePaths := []string{
-		"python/litert_lm/engine.py",
-		"python/litert_lm_cli/config_schema.json",
-		"python/litert_lm_cli/config.py",
-		"python/litert_lm_cli/commands/serve_util.py",
+	source := []byte("official upstream engine creation\n")
+	digest := sha256.Sum256(source)
+	paths := []string{"litert_lm/engine.py", "litert_lm_cli/config_schema.json", "litert_lm_cli/config.py", "litert_lm_cli/commands/serve/util.py", "litert_lm/embedding_engine.py", "litert_lm_cli/commands/serve/openai_embeddings.py"}
+	modules := make([]map[string]any, len(paths))
+	for index, path := range paths {
+		modules[index] = map[string]any{"sourcePath": "python/" + path, "installedModulePath": path, "sha256": hex.EncodeToString(digest[:])}
 	}
-	installedPaths := []string{
-		"litert_lm/engine.py",
-		"litert_lm_cli/config_schema.json",
-		"litert_lm_cli/config.py",
-		"litert_lm_cli/commands/serve_util.py",
-	}
-	patches := make([]map[string]any, len(sourcePaths))
-	for index := range patches {
-		patches[index] = map[string]any{
-			"sourcePath": sourcePaths[index], "installedModulePath": installedPaths[index],
-			"beforeSha256": hex.EncodeToString(before[:]), "afterSha256": hex.EncodeToString(after[:]),
-			"replacements": []map[string]string{{"old": "before engine creation\n", "new": "patched engine creation\n"}},
-		}
-	}
-	contract := map[string]any{
-		"schemaVersion": 2, "packageVersion": "0.15.0", "upstreamCommit": "2117fc4314670e00047bc8469783f02a68c33f0c",
-		"patches": patches,
-	}
-	data, err := json.Marshal(contract)
+	data, err := json.Marshal(map[string]any{"schemaVersion": 3, "packageVersion": "0.18.1", "upstreamCommit": "bda624851d74be34d4e1f7fac1fc4155939539c7", "modules": modules})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return data
 }
 
-func writePatchedLiteRTRuntime(t *testing.T, target string, contractData []byte) {
+func writeUnmodifiedLiteRTRuntime(t *testing.T, target string, contractData []byte) {
 	t.Helper()
 	var contract struct {
 		PackageVersion string `json:"packageVersion"`
 		UpstreamCommit string `json:"upstreamCommit"`
-		Patches        []struct {
+		Modules        []struct {
 			InstalledModulePath string `json:"installedModulePath"`
-			BeforeSHA256        string `json:"beforeSha256"`
-			AfterSHA256         string `json:"afterSha256"`
-		} `json:"patches"`
+			SHA256              string `json:"sha256"`
+		} `json:"modules"`
 	}
 	if err := json.Unmarshal(contractData, &contract); err != nil {
 		t.Fatal(err)
 	}
-	type receiptPatch struct {
-		ModulePath   string `json:"modulePath"`
-		BeforeSHA256 string `json:"beforeSha256"`
-		AfterSHA256  string `json:"afterSha256"`
+	type receiptModule struct {
+		ModulePath string `json:"modulePath"`
+		SHA256     string `json:"sha256"`
 	}
-	receiptPatches := make([]receiptPatch, len(contract.Patches))
-	for index, patch := range contract.Patches {
-		modulePath := filepath.ToSlash(filepath.Join("tool", "litert-lm", "lib", "python3.13", "site-packages", patch.InstalledModulePath))
-		module := filepath.Join(target, filepath.FromSlash(modulePath))
-		if err := os.MkdirAll(filepath.Dir(module), 0o755); err != nil {
+	modules := make([]receiptModule, len(contract.Modules))
+	for index, module := range contract.Modules {
+		path := filepath.ToSlash(filepath.Join("tool", "litert-lm", "lib", "python3.13", "site-packages", module.InstalledModulePath))
+		abs := filepath.Join(target, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(module, []byte("patched engine creation\n"), 0o644); err != nil {
+		if err := os.WriteFile(abs, []byte("official upstream engine creation\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		receiptPatches[index] = receiptPatch{modulePath, patch.BeforeSHA256, patch.AfterSHA256}
+		modules[index] = receiptModule{path, module.SHA256}
 	}
-	contractSum := sha256.Sum256(contractData)
+	sum := sha256.Sum256(contractData)
 	receipt := struct {
-		SchemaVersion  int            `json:"schemaVersion"`
-		PackageVersion string         `json:"packageVersion"`
-		UpstreamCommit string         `json:"upstreamCommit"`
-		ContractSHA256 string         `json:"contractSha256"`
-		Patches        []receiptPatch `json:"patches"`
-	}{2, contract.PackageVersion, contract.UpstreamCommit, hex.EncodeToString(contractSum[:]), receiptPatches}
+		SchemaVersion  int             `json:"schemaVersion"`
+		PackageVersion string          `json:"packageVersion"`
+		UpstreamCommit string          `json:"upstreamCommit"`
+		ContractSHA256 string          `json:"contractSha256"`
+		Modules        []receiptModule `json:"modules"`
+	}{3, contract.PackageVersion, contract.UpstreamCommit, hex.EncodeToString(sum[:]), modules}
 	data, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = append(data, '\n')
-	if err := os.WriteFile(filepath.Join(target, ".g0litellama-litert-v015-compat.json"), data, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(target, ".g0litellama-litert-compat.json"), append(data, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

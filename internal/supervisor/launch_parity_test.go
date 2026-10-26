@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +16,8 @@ import (
 
 	"g0litellama/internal/catalog"
 	"g0litellama/internal/launch"
+	"g0litellama/internal/litert"
+	"g0litellama/internal/runtimeinstaller"
 )
 
 func TestSharedLaunchPreviewMatchesActuallyStartedArgv(t *testing.T) {
@@ -102,7 +106,7 @@ func TestLiteRTLaunchExecutesPlanWithPrivatePerRunnerConfig(t *testing.T) {
 		Executable: executable, ModelPath: modelPath, ModelID: "gemma4", Host: "127.0.0.1",
 		Port: port, Launch: true, Command: command,
 		LiteRT: &LiteRTSettings{
-			Backend: "gpu", MaxNumTokens: 16384, Cache: "disk", CachePath: cachePath, CPUThreadCount: 6, GPUDecodeStepsPerSync: 7,
+			Backend: "gpu", MaxNumTokens: 16384, Cache: "disk", CPUThreadCount: 6, UpstreamDefaults: []string{"gpuDecodeStepsPerSync"},
 			SpeculativeDecoding: true, ActivationDataType: "fp16", VisionBackend: "gpu",
 			AudioBackend: "cpu", Thinking: false, ThinkingBudget: 2048, ConfigPath: configPath,
 		},
@@ -139,25 +143,27 @@ func TestLiteRTLaunchExecutesPlanWithPrivatePerRunnerConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	model := config["models"].(map[string]any)["gemma4"].(map[string]any)
-	if model["backend"] != "gpu" || model["max_num_tokens"] != float64(16384) || model["cache"] != "disk" || model["cache_dir"] != cachePath || model["thinking"] != false {
+	if model["backend"] != "gpu" || model["max_num_tokens"] != float64(16384) || model["cache"] != "disk" || model["thinking"] != false {
 		t.Fatalf("config model = %#v", model)
 	}
-	cacheInfo, err := os.Stat(cachePath)
-	if err != nil || !cacheInfo.IsDir() || cacheInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("cache directory = %#v, %v", cacheInfo, err)
+	if _, exists := model["cache_dir"]; exists {
+		t.Fatalf("unsupported custom cache directory emitted: %#v", model)
 	}
-	if model["gpu_decode_steps_per_sync"] != float64(7) {
-		t.Fatalf("GPU decode setting = %#v, want 7", model["gpu_decode_steps_per_sync"])
+	if _, exists := model["gpu_decode_steps_per_sync"]; exists {
+		t.Fatalf("unsupported decode setting emitted: %#v", model)
+	}
+	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
+		t.Fatalf("application created custom cache directory: %v", err)
 	}
 	if err := runtimeSupervisor.RestartRunner(context.Background(), runnerID); err != nil {
 		t.Fatal(err)
 	}
 	restarted, ok := runtimeSupervisor.Runner(runnerID)
-	if !ok || restarted.LiteRT == nil || restarted.LiteRT.CachePath != cachePath {
+	if !ok || restarted.LiteRT == nil || restarted.LiteRT.CachePath != "" {
 		t.Fatalf("restarted LiteRT settings = %#v", restarted.LiteRT)
 	}
 	restartedData, err := os.ReadFile(restarted.LiteRT.ConfigPath)
-	if err != nil || !bytes.Contains(restartedData, []byte(`"cache_dir":"`+cachePath+`"`)) {
+	if err != nil || bytes.Contains(restartedData, []byte(`"cache_dir"`)) {
 		t.Fatalf("restarted config = %s, %v", restartedData, err)
 	}
 	if _, err := runtimeSupervisor.CloseRunner(context.Background(), runnerID); err != nil {
@@ -168,192 +174,179 @@ func TestLiteRTLaunchExecutesPlanWithPrivatePerRunnerConfig(t *testing.T) {
 	}
 }
 
-func TestLiteRTDefaultDiskCacheSurvivesRestartRestoreAndClose(t *testing.T) {
-	executable, _ := writeLiteRTHelper(t)
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
+func TestLiteRTEmbeddingLaunchRunsCoreLiteRTServer(t *testing.T) {
+	helper, argsFile := writeLiteRTHelper(t)
+	generation := t.TempDir()
+	executable := filepath.Join(generation, "bin", "litert-lm")
+	python := runtimeinstaller.ManagedLiteRTPython(executable, runtime.GOOS)
+	if err := os.MkdirAll(filepath.Dir(python), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	modelPath := filepath.Join(root, "model.litertlm")
-	if err := os.WriteFile(modelPath, []byte("model"), 0o600); err != nil {
+	if err := os.Rename(helper, python); err != nil {
 		t.Fatal(err)
 	}
-	cachePath := filepath.Join(root, ".g0litellama-cache")
-	runtimeRoot := filepath.Join(root, "runners")
-	newSupervisor := func() *Supervisor {
-		return New(Config{DisableDefaultLiteRT: true, RunnerRuntimeDir: runtimeRoot})
-	}
-
-	initialSupervisor := newSupervisor()
-	initialClosed := false
-	t.Cleanup(func() {
-		if !initialClosed {
-			initialSupervisor.Close()
-		}
-	})
-	id, err := initialSupervisor.CreateRunner(RunnerSpec{
-		ID: "default-cache", Runtime: RuntimeLiteRT, Role: RoleMain, Backend: BackendGPU,
-		Executable: executable, ModelPath: modelPath, ModelID: "gemma4",
-		Host: "127.0.0.1", Port: freeLocalPort(t), Launch: true,
-		LiteRT: &LiteRTSettings{Backend: "gpu", Cache: "disk", UpstreamDefaults: []string{
-			"maxNumTokens", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType",
-			"visionBackend", "audioBackend", "thinking", "thinkingBudget",
+	modelDir := t.TempDir()
+	modelPath, tokenizerPath := filepath.Join(modelDir, "embedding.tflite"), filepath.Join(modelDir, "sentencepiece.model")
+	runtimeRoot := t.TempDir()
+	plan, err := launch.BuildPlan(launch.PlanInput{
+		Selection: launch.Selection{Runtime: launch.RuntimeLiteRT, Backend: "cpu", Role: launch.RoleEmbedding, ModelID: "embedding", Port: freeLocalPort(t)},
+		Models: []catalog.Entry{{
+			ID: "embedding", Runtime: launch.RuntimeLiteRT, Role: launch.RoleEmbedding, State: catalog.StatePresent,
+			TargetPath: modelPath, Companions: []catalog.Companion{{Filename: "sentencepiece.model", TargetPath: tokenizerPath}},
 		}},
+		LiteRTExecutable: executable,
+		RunnerRuntimeDir: runtimeRoot,
+		PortBusy:         func(string, int) bool { return false },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, _ := initialSupervisor.Runner(id)
-	if created.LiteRT == nil || created.LiteRT.CachePath != cachePath {
-		t.Fatalf("default cache settings = %#v", created.LiteRT)
-	}
-	if err := initialSupervisor.StartRunner(context.Background(), id); err != nil {
+	runtimeSupervisor := New(Config{DisableDefaultLiteRT: true, RunnerRuntimeDir: runtimeRoot})
+	t.Cleanup(runtimeSupervisor.Close)
+	runnerID, err := runtimeSupervisor.CreateRunner(RunnerSpec{
+		ID: plan.Spec.ID, Runtime: RuntimeLiteRT, Role: RoleEmbedding, Backend: BackendCPU,
+		Executable: plan.Spec.Executable, ModelPath: plan.Spec.ModelPath, ModelID: plan.Spec.ModelID,
+		Host: plan.Spec.Host, Port: plan.Spec.Port, Launch: true, Command: append([]string(nil), plan.Spec.Command...),
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	started, _ := initialSupervisor.Runner(id)
-	cacheInfo, err := os.Stat(cachePath)
-	if err != nil || cacheInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("default cache directory = %#v, %v", cacheInfo, err)
-	}
-	marker := filepath.Join(cachePath, "cache.bin")
-	if err := os.WriteFile(marker, []byte("cache"), 0o600); err != nil {
+	var childOutput bytes.Buffer
+	runtimeSupervisor.stdoutTee = &childOutput
+	runtimeSupervisor.stderrTee = &childOutput
+	if err := runtimeSupervisor.StartRunner(context.Background(), runnerID); err != nil {
 		t.Fatal(err)
 	}
-	if err := initialSupervisor.RestartRunner(context.Background(), id); err != nil {
+	if args := strings.TrimSpace(readHelperArgs(t, argsFile, &childOutput, 1)); args != strings.Join(plan.Argv[1:], " ") {
+		t.Fatalf("started args = %q, plan = %#v", args, plan.Argv)
+	}
+	script, err := os.ReadFile(plan.Argv[1])
+	if err != nil || !bytes.Equal(script, litert.EmbeddingServerScript) {
+		t.Fatalf("embedding server script at %s = %d bytes, %v", plan.Argv[1], len(script), err)
+	}
+	running, _ := runtimeSupervisor.Runner(runnerID)
+	if got, ok := runtimeSupervisor.UpstreamForPath("/v1/embeddings"); !ok || got != running.Upstream {
+		t.Fatalf("embeddings upstream = %q, %v; want %q", got, ok, running.Upstream)
+	}
+	if _, err := runtimeSupervisor.CloseRunner(context.Background(), runnerID); err != nil {
 		t.Fatal(err)
 	}
-	restarted, _ := initialSupervisor.Runner(id)
-	if started.PID == 0 || restarted.PID == 0 || started.PID == restarted.PID {
-		t.Fatalf("restart PIDs = %d/%d", started.PID, restarted.PID)
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("cache marker after restart: %v", err)
-	}
-	registry := initialSupervisor.RunnerRegistry()
-	configPath := restarted.LiteRT.ConfigPath
-	if _, err := initialSupervisor.CloseRunner(context.Background(), id); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
-		t.Fatalf("private config remains after close: %v", err)
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("default cache removed after close: %v", err)
-	}
-	initialSupervisor.Close()
-	initialClosed = true
-
-	restoredSupervisor := newSupervisor()
-	t.Cleanup(restoredSupervisor.Close)
-	if issues := restoredSupervisor.RestoreRegistry(registry); len(issues) != 0 {
-		t.Fatalf("restore issues = %v", issues)
-	}
-	restored, _ := restoredSupervisor.Runner(id)
-	if restored.LiteRT == nil || restored.LiteRT.CachePath != cachePath {
-		t.Fatalf("restored cache settings = %#v", restored.LiteRT)
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("default cache missing after registry restore: %v", err)
+	if _, err := os.Stat(plan.Argv[1]); !os.IsNotExist(err) {
+		t.Fatalf("embedding script survived runner close: %v", err)
 	}
 }
 
-func TestLiteRTLaunchRejectsDiskCacheSymlink(t *testing.T) {
-	executable, argsFile := writeLiteRTHelper(t)
+func TestNativeLiteRTEmbeddingUsesUpstreamImportConfigAndLifecycle(t *testing.T) {
+	helper, argsFile := writeLiteRTHelper(t)
+	root := t.TempDir()
+	modelPath := filepath.Join(root, "embedding.litertlm")
+	if err := os.WriteFile(modelPath, []byte("model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry := filepath.Join(root, "registry")
+	entryDir := filepath.Join(registry, "embeddinggemma2-litert")
+	importMarker := filepath.Join(root, "imported")
+	executable := filepath.Join(root, "litert-lm")
+	script := "#!/bin/sh\ncase \"$1\" in\n" +
+		"list) echo " + shellQuote("Listing models in: "+registry) + "; if test -f " + shellQuote(importMarker) + "; then echo embeddinggemma2-litert; fi; exit 0;;\n" +
+		"import) mkdir -p " + shellQuote(entryDir) + "; cp \"$2\" " + shellQuote(filepath.Join(entryDir, "model.litertlm")) + "; touch " + shellQuote(importMarker) + "; exit 0;;\nesac\n" +
+		"exec " + shellQuote(helper) + " \"$@\"\n"
+	if err := os.WriteFile(executable, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runtimeRoot := filepath.Join(root, "runners")
+	plan, err := launch.BuildPlan(launch.PlanInput{
+		Selection:        launch.Selection{Runtime: launch.RuntimeLiteRT, Backend: "gpu", Role: launch.RoleEmbedding, ModelID: "embeddinggemma2-litert", Port: freeLocalPort(t)},
+		Models:           []catalog.Entry{{ID: "embeddinggemma2-litert", Runtime: launch.RuntimeLiteRT, Role: launch.RoleEmbedding, State: catalog.StatePresent, TargetPath: modelPath}},
+		LiteRTExecutable: executable, RunnerRuntimeDir: runtimeRoot, PortBusy: func(string, int) bool { return false },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{DisableDefaultLiteRT: true, RunnerRuntimeDir: runtimeRoot})
+	t.Cleanup(s.Close)
+	settings := defaultLiteRTSettings("gpu", plan.Spec.LiteRT.ConfigPath)
+	settings.VisionBackend, settings.AudioBackend = "cpu", "cpu"
+	settings.UpstreamDefaults = slices.DeleteFunc(settings.UpstreamDefaults, func(field string) bool { return field == "visionBackend" || field == "audioBackend" })
+	id, err := s.CreateRunner(RunnerSpec{ID: plan.Spec.ID, Runtime: RuntimeLiteRT, Role: RoleEmbedding, Backend: BackendGPU, Executable: executable, ModelPath: modelPath, ModelID: plan.Spec.ModelID, Host: plan.Spec.Host, Port: plan.Spec.Port, Launch: true, Command: plan.Spec.Command, LiteRT: settings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	s.stdoutTee, s.stderrTee = &output, &output
+	if err := s.StartRunner(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(importMarker); err != nil {
+		t.Fatalf("native model was not imported: %v", err)
+	}
+	if got := strings.TrimSpace(readHelperArgs(t, argsFile, &output, 1)); got != strings.Join(plan.Argv[1:], " ") {
+		t.Fatalf("native command = %q, want %q", got, plan.Argv)
+	}
+	if upstream, ok := s.UpstreamForPath("/v1/embeddings"); !ok || upstream != plan.Upstream {
+		t.Fatalf("embedding route = %q, %v", upstream, ok)
+	}
+	data, err := os.ReadFile(settings.ConfigPath)
+	if err != nil || !bytes.Contains(data, []byte(`"backend":"gpu"`)) {
+		t.Fatalf("native config = %s, %v", data, err)
+	}
+	if err := s.RestartRunner(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CloseRunner(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(settings.ConfigPath); !os.IsNotExist(err) {
+		t.Fatalf("native config remains after close: %v", err)
+	}
+	if _, err := os.Stat(modelPath); err != nil {
+		t.Fatalf("native model was removed: %v", err)
+	}
+}
+
+func TestLiteRTDiskCacheUsesUpstreamLocationWithoutTouchingOldCache(t *testing.T) {
+	executable, _ := writeLiteRTHelper(t)
 	modelPath := filepath.Join(t.TempDir(), "model.litertlm")
 	if err := os.WriteFile(modelPath, []byte("model"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cacheRoot, err := filepath.EvalSymlinks(t.TempDir())
+	oldCache := filepath.Join(filepath.Dir(modelPath), ".g0litellama-cache")
+	if err := os.Mkdir(oldCache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(oldCache, "keep.bin")
+	if err := os.WriteFile(marker, []byte("old cache"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{DisableDefaultLiteRT: true, RunnerRuntimeDir: t.TempDir()})
+	t.Cleanup(s.Close)
+	settings := defaultLiteRTSettings("gpu", "")
+	settings.Cache = "disk"
+	settings.UpstreamDefaults = slices.DeleteFunc(settings.UpstreamDefaults, func(field string) bool { return field == "cache" })
+	id, err := s.CreateRunner(RunnerSpec{ID: "upstream-cache", Runtime: RuntimeLiteRT, Role: RoleMain, Backend: BackendGPU, Executable: executable, ModelPath: modelPath, ModelID: "gemma4", Host: "127.0.0.1", Port: freeLocalPort(t), Launch: true, LiteRT: settings})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cacheTarget := filepath.Join(cacheRoot, "target")
-	if err := os.Mkdir(cacheTarget, 0o700); err != nil {
+	if err := s.StartRunner(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
-	cachePath := filepath.Join(cacheRoot, "cache-link")
-	if err := os.Symlink(cacheTarget, cachePath); err != nil {
+	if err := s.RestartRunner(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
-	runtimeSupervisor := New(Config{DisableDefaultLiteRT: true, RunnerRuntimeDir: t.TempDir()})
-	t.Cleanup(runtimeSupervisor.Close)
-	runnerID, err := runtimeSupervisor.CreateRunner(RunnerSpec{
-		ID: "cache-symlink", Runtime: RuntimeLiteRT, Role: RoleMain, Backend: BackendGPU,
-		Executable: executable, ModelPath: modelPath, ModelID: "gemma4", Host: "127.0.0.1",
-		Port: freeLocalPort(t), Launch: true,
-		LiteRT: &LiteRTSettings{Backend: "gpu", Cache: "disk", CachePath: cachePath, UpstreamDefaults: []string{
-			"maxNumTokens", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType",
-			"visionBackend", "audioBackend", "thinking", "thinkingBudget",
-		}},
-	})
-	if err != nil {
+	runner, _ := s.Runner(id)
+	data, err := os.ReadFile(runner.LiteRT.ConfigPath)
+	if err != nil || !bytes.Contains(data, []byte(`"cache":"disk"`)) || bytes.Contains(data, []byte(`"cache_dir"`)) {
+		t.Fatalf("upstream config = %s, %v", data, err)
+	}
+	registry := s.RunnerRegistry()
+	if _, err := s.CloseRunner(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
-	if err := runtimeSupervisor.StartRunner(context.Background(), runnerID); err == nil || !strings.Contains(err.Error(), "not a real directory") {
-		t.Fatalf("start error = %v, want cache symlink rejection", err)
+	if issues := s.RestoreRegistry(registry); len(issues) != 0 {
+		t.Fatalf("restore issues = %v", issues)
 	}
-	if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
-		t.Fatalf("helper ran after cache symlink rejection: %v", err)
-	}
-}
-
-func TestEnsureLiteRTCacheDirSecuresExistingDirectory(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	cachePath := filepath.Join(root, "cache")
-	if err := os.Mkdir(cachePath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(cachePath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensureLiteRTCacheDir(cachePath); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(cachePath)
-	if err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("secured cache directory = %#v, %v", info, err)
-	}
-}
-
-func TestLiteRTLaunchRejectsDefaultCacheThroughModelDirectorySymlink(t *testing.T) {
-	executable, argsFile := writeLiteRTHelper(t)
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	realModelDir := filepath.Join(root, "models")
-	if err := os.Mkdir(realModelDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realModelDir, "model.litertlm"), []byte("model"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	modelLink := filepath.Join(root, "model-link")
-	if err := os.Symlink(realModelDir, modelLink); err != nil {
-		t.Fatal(err)
-	}
-	runtimeSupervisor := New(Config{DisableDefaultLiteRT: true, RunnerRuntimeDir: filepath.Join(root, "runners")})
-	t.Cleanup(runtimeSupervisor.Close)
-	id, err := runtimeSupervisor.CreateRunner(RunnerSpec{
-		ID: "default-cache-symlink", Runtime: RuntimeLiteRT, Role: RoleMain, Backend: BackendGPU,
-		Executable: executable, ModelPath: filepath.Join(modelLink, "model.litertlm"), ModelID: "gemma4",
-		Host: "127.0.0.1", Port: freeLocalPort(t), Launch: true,
-		LiteRT: &LiteRTSettings{Backend: "gpu", Cache: "disk", UpstreamDefaults: []string{
-			"maxNumTokens", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType",
-			"visionBackend", "audioBackend", "thinking", "thinkingBudget",
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := runtimeSupervisor.StartRunner(context.Background(), id); err == nil || !strings.Contains(err.Error(), "not a real directory") {
-		t.Fatalf("start error = %v, want model-directory symlink rejection", err)
-	}
-	if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
-		t.Fatalf("helper ran after default cache symlink rejection: %v", err)
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "old cache" {
+		t.Fatalf("old cache was touched: %q, %v", data, err)
 	}
 }
 
@@ -415,32 +408,34 @@ func TestLiteRTRestoreRebuildsConfigArgumentForChangedRuntimeRoot(t *testing.T) 
 	oldRoot := t.TempDir()
 	oldConfig := liteRTRunnerConfigPath(oldRoot, "restored-litert")
 	port := freeLocalPort(t)
-	original := New(Config{DisableDefaultLiteRT: true, RunnerRuntimeDir: oldRoot})
-	_, err := original.CreateRunner(RunnerSpec{
+	registry := RunnerRegistry{Version: RunnerRegistryVersion, Runners: []RunnerDefinition{{
 		ID: "restored-litert", Runtime: RuntimeLiteRT, Role: RoleMain, Backend: BackendGPU,
-		Executable: executable, ModelPath: modelPath, ModelID: "gemma4", Host: "127.0.0.1",
-		Port: port, Launch: true,
+		Executable: executable, ModelPath: modelPath, ModelID: "gemma4", Host: "127.0.0.1", Port: port, Launch: true,
 		Command: []string{executable, "serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--config=" + oldConfig},
-		LiteRT: &LiteRTSettings{Backend: "gpu", GPUDecodeStepsPerSync: 5, ConfigPath: oldConfig, UpstreamDefaults: []string{
-			"maxNumTokens", "cache", "cpuThreadCount", "speculativeDecoding", "activationDataType",
-			"visionBackend", "audioBackend", "thinking", "thinkingBudget",
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := original.RunnerRegistry()
-	original.Close()
+		LiteRT:  &LiteRTSettings{Backend: "gpu", CachePath: "/old/cache", GPUDecodeStepsPerSync: 5, ConfigPath: oldConfig, UpstreamDefaults: []string{"maxNumTokens", "cache", "cpuThreadCount", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"}},
+	}}}
 
 	newRoot := t.TempDir()
 	restored := New(Config{DisableDefaultLiteRT: true, RunnerRuntimeDir: newRoot})
 	t.Cleanup(restored.Close)
+	t.Cleanup(func() {
+		running, ok := restored.Runner("restored-litert")
+		if !ok {
+			return
+		}
+		if err := restored.StopRunner(context.Background(), "restored-litert"); err != nil {
+			t.Errorf("stop restored test runner: %v", err)
+		}
+		if running.PID != 0 {
+			waitForProcessExit(t, running.PID)
+		}
+	})
 	if issues := restored.RestoreRegistry(registry); len(issues) != 0 {
 		t.Fatalf("restore issues = %v", issues)
 	}
 	wantConfig := liteRTRunnerConfigPath(newRoot, "restored-litert")
 	runner, ok := restored.Runner("restored-litert")
-	if !ok || runner.LiteRT == nil || runner.LiteRT.ConfigPath != wantConfig || runner.LiteRT.GPUDecodeStepsPerSync != 5 {
+	if !ok || runner.LiteRT == nil || runner.LiteRT.ConfigPath != wantConfig || runner.LiteRT.GPUDecodeStepsPerSync != 0 || runner.LiteRT.CachePath != "" {
 		t.Fatalf("restored config = %#v, want %q", runner.LiteRT, wantConfig)
 	}
 	wantCommand := []string{executable, "serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--config", wantConfig}
@@ -460,7 +455,7 @@ func TestLiteRTRestoreRebuildsConfigArgumentForChangedRuntimeRoot(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"gpu_decode_steps_per_sync":5`) {
+	if strings.Contains(string(data), `"gpu_decode_steps_per_sync"`) || strings.Contains(string(data), `"cache_dir"`) {
 		t.Fatalf("restored config = %s", data)
 	}
 }
@@ -473,6 +468,18 @@ func TestLiteRTRestartDoesNotFollowConfigSymlink(t *testing.T) {
 	}
 	runtimeSupervisor := New(Config{DisableDefaultLiteRT: true, RunnerRuntimeDir: t.TempDir()})
 	t.Cleanup(runtimeSupervisor.Close)
+	t.Cleanup(func() {
+		running, ok := runtimeSupervisor.Runner("safe-config")
+		if !ok {
+			return
+		}
+		if err := runtimeSupervisor.StopRunner(context.Background(), "safe-config"); err != nil {
+			t.Errorf("stop symlink test runner: %v", err)
+		}
+		if running.PID != 0 {
+			waitForProcessExit(t, running.PID)
+		}
+	})
 	runnerID, err := runtimeSupervisor.CreateRunner(RunnerSpec{
 		ID: "safe-config", Runtime: RuntimeLiteRT, Role: RoleMain, Backend: BackendCPU,
 		Executable: executable, ModelPath: modelPath, ModelID: "gemma4", Host: "127.0.0.1",
@@ -543,5 +550,40 @@ func TestLiteRTRuntimeConfigIsRemovedWhenRunnerBecomesExternal(t *testing.T) {
 	}
 	if _, err := os.Stat(running.LiteRT.ConfigPath); !os.IsNotExist(err) {
 		t.Fatalf("managed config survived external transition: %v", err)
+	}
+}
+
+func TestLiteRTEmbeddingRejectsCommandsOtherThanTheCoreServer(t *testing.T) {
+	runtimeRoot := t.TempDir()
+	runtimeSupervisor := New(Config{DisableDefaultLiteRT: true, RunnerRuntimeDir: runtimeRoot})
+	t.Cleanup(runtimeSupervisor.Close)
+	python := filepath.Join(t.TempDir(), "python")
+	port := freeLocalPort(t)
+	valid := litert.EmbeddingServerCommand(python, litert.EmbeddingServerScriptPath(runtimeRoot, "embedding"),
+		"127.0.0.1", port, "/models/embedding.tflite", "/models/sentencepiece.model", "embedding", "cpu", 0)
+	for name, mutate := range map[string]func([]string) []string{
+		"litert serve": func([]string) []string {
+			return []string{"/bin/litert-lm", "serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port)}
+		},
+		"foreign script":     func(command []string) []string { command[1] = "/tmp/evil.py"; return command },
+		"relative tokenizer": func(command []string) []string { command[9] = "sentencepiece.model"; return command },
+		"extra argument":     func(command []string) []string { return append(command, "--debug") },
+		"bad threads":        func(command []string) []string { return append(command, "--threads", "0") },
+	} {
+		command := mutate(append([]string(nil), valid...))
+		spec := RunnerSpec{
+			ID: "embedding", Runtime: RuntimeLiteRT, Role: RoleEmbedding, Backend: BackendCPU, Executable: command[0],
+			ModelPath: "/models/embedding.tflite", ModelID: "embedding", Host: "127.0.0.1", Port: port, Launch: true, Command: command,
+		}
+		if _, err := runtimeSupervisor.CreateRunner(spec); err == nil || !strings.Contains(err.Error(), "managed LiteRT embedding") {
+			t.Fatalf("%s: CreateRunner error = %v, want managed LiteRT embedding rejection", name, err)
+		}
+	}
+	gpu := RunnerSpec{
+		ID: "embedding", Runtime: RuntimeLiteRT, Role: RoleEmbedding, Backend: BackendNPU, Executable: python,
+		ModelPath: "/models/embedding.tflite", ModelID: "embedding", Host: "127.0.0.1", Port: port, Launch: true, Command: valid,
+	}
+	if _, err := runtimeSupervisor.CreateRunner(gpu); err == nil {
+		t.Fatal("npu LiteRT embedding runner accepted")
 	}
 }

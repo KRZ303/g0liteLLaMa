@@ -38,10 +38,6 @@ func ValidateCacheBackend(cache, backend string) error {
 	return nil
 }
 
-func DefaultDiskCachePath(modelPath string) string {
-	return filepath.Join(filepath.Dir(modelPath), ".g0litellama-cache")
-}
-
 type RunRequest struct {
 	ModelID                         string
 	Backend                         string

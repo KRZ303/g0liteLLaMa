@@ -31,21 +31,24 @@ func TestDefaultCatalogContainsRequiredArtifacts(t *testing.T) {
 	assertEntry(t, entries, "qwen3-embedding-iq4-mungert", filepath.Join(root, "llamacpp", "embedding", "Qwen3-Embedding-0.6B-iq4_nl.gguf"))
 	assertEntry(t, entries, "qwen3-reranker-q4km", filepath.Join(root, "llamacpp", "reranking", "Qwen3-Reranker-0.6B-Q4_K_M.gguf"))
 	assertEntry(t, entries, "gemma4-litert", filepath.Join(root, "litert", "main", "gemma-4-E2B-it.litertlm"))
-	unavailable := findEntry(t, entries, "embeddinggemma-litert-native")
-	if unavailable.State != StateUnavailable || unavailable.UnavailableReason != LiteRTEmbeddingModelUnavailable || unavailable.LastError != "" {
-		t.Fatalf("unavailable embedding entry = %#v", unavailable)
+	assertEntry(t, entries, "embeddinggemma-litert", filepath.Join(root, "litert", "embedding", "embeddinggemma-300M_seq512_mixed-precision.tflite"))
+	assertEntry(t, entries, "embeddinggemma2-litert", filepath.Join(root, "litert", "embedding", "embeddinggemma-2-740m.litertlm"))
+	native := findEntry(t, entries, "embeddinggemma2-litert")
+	if native.SHA256 != "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c" || len(native.Companions) != 0 {
+		t.Fatalf("native embedding model = %#v", native)
+	}
+	embedding := findEntry(t, entries, "embeddinggemma-litert")
+	if len(embedding.Companions) != 1 || embedding.Companions[0].Filename != "sentencepiece.model" || embedding.Companions[0].SHA256 == "" {
+		t.Fatalf("embedding companions = %#v", embedding.Companions)
 	}
 
-	if len(entries) != 8 {
-		t.Fatalf("entry count = %d, want 8", len(entries))
+	if len(entries) != 9 {
+		t.Fatalf("entry count = %d, want 9", len(entries))
 	}
 
 	for _, entry := range entries {
-		if entry.ID == "embeddinggemma-litert-native" {
-			continue
-		}
-		if entry.Required != true {
-			t.Fatalf("entry %q required = false, want true", entry.ID)
+		if entry.Required != (entry.ID != "embeddinggemma-litert" && entry.ID != "embeddinggemma2-litert") {
+			t.Fatalf("entry %q required = %v", entry.ID, entry.Required)
 		}
 		if entry.State != StateMissing {
 			t.Fatalf("entry %q state = %q, want missing", entry.ID, entry.State)
@@ -647,4 +650,60 @@ func assertRepoFilenameRole(
 	}
 	encoded, _ := json.Marshal(entries)
 	t.Fatalf("entry %q not found in %s", id, encoded)
+}
+
+func TestDownloadFetchesVerifiesAndDeletesCompanionFiles(t *testing.T) {
+	root := t.TempDir()
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/litert-community/embeddinggemma-300m/resolve/main/sentencepiece.model":
+			_, _ = w.Write([]byte("tokenizer"))
+		case "/litert-community/embeddinggemma-300m/resolve/main/embeddinggemma-300M_seq512_mixed-precision.tflite":
+			_, _ = w.Write([]byte("model-data"))
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	catalog := NewDefault(root, WithBaseURL(server.URL), WithEntrySHA256("embeddinggemma-litert", testSHA256("model-data")))
+	entry := catalog.entries["embeddinggemma-litert"]
+	entry.Companions[0].SHA256 = testSHA256("tokenizer")
+	catalog.entries["embeddinggemma-litert"] = entry
+	tokenizer := entry.Companions[0].TargetPath
+
+	downloaded, err := catalog.Download(context.Background(), "embeddinggemma-litert")
+	if err != nil || downloaded.State != StatePresent {
+		t.Fatalf("download = %#v, %v", downloaded, err)
+	}
+	if content, err := os.ReadFile(tokenizer); err != nil || string(content) != "tokenizer" {
+		t.Fatalf("tokenizer = %q, %v", content, err)
+	}
+	if err := os.Remove(tokenizer); err != nil {
+		t.Fatal(err)
+	}
+	if got := findEntry(t, catalog.Entries(), "embeddinggemma-litert"); got.State != StateMissing {
+		t.Fatalf("state without tokenizer = %q, want missing", got.State)
+	}
+	if _, err := catalog.Download(context.Background(), "embeddinggemma-litert"); err != nil {
+		t.Fatalf("redownload: %v", err)
+	}
+	if err := os.WriteFile(tokenizer, []byte("tampered"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := findEntry(t, catalog.Entries(), "embeddinggemma-litert"); got.State != StateError {
+		t.Fatalf("state with tampered tokenizer = %q, want error", got.State)
+	}
+	if _, err := catalog.Delete(context.Background(), "embeddinggemma-litert"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	for _, path := range []string{entry.TargetPath, tokenizer} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s survived delete: %v", path, err)
+		}
+	}
+	if len(paths) != 4 {
+		t.Fatalf("requests = %v, want tokenizer+model twice", paths)
+	}
 }

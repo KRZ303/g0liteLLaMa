@@ -16,6 +16,7 @@ import (
 	"g0litellama/internal/backendreadiness"
 	"g0litellama/internal/catalog"
 	"g0litellama/internal/control"
+	"g0litellama/internal/litert"
 	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/runtimeinstaller"
 	"g0litellama/internal/store"
@@ -63,26 +64,25 @@ func TestBuildPlanFreezesEffectiveLiteRTSettings(t *testing.T) {
 	input := litertPlanInput()
 	input.Selection.Backend = "gpu"
 	input.Selection.OptionOverrides = map[string]string{
-		"max-num-tokens":            "16384",
-		"cache":                     "disk",
-		"cpu-thread-count":          "6",
-		"gpu-decode-steps-per-sync": "7",
-		"speculative-decoding":      "off",
-		"activation-data-type":      "fp16",
-		"vision-backend":            "gpu",
-		"audio-backend":             "cpu",
-		"thinking":                  "off",
-		"thinking-budget":           "2048",
+		"max-num-tokens":       "16384",
+		"cache":                "disk",
+		"cpu-thread-count":     "6",
+		"speculative-decoding": "off",
+		"activation-data-type": "fp16",
+		"vision-backend":       "gpu",
+		"audio-backend":        "cpu",
+		"thinking":             "off",
+		"thinking-budget":      "2048",
 	}
 	plan, err := BuildPlan(input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := control.LiteRTSettings{
-		Backend: "gpu", MaxNumTokens: 16384, Cache: "disk", CachePath: "/models/.g0litellama-cache",
-		CPUThreadCount: 6, GPUDecodeStepsPerSync: 7, SpeculativeDecoding: false, ActivationDataType: "fp16",
+		Backend: "gpu", MaxNumTokens: 16384, Cache: "disk",
+		CPUThreadCount: 6, SpeculativeDecoding: false, ActivationDataType: "fp16",
 		VisionBackend: "gpu", AudioBackend: "cpu", Thinking: false, ThinkingBudget: 2048,
-		UpstreamDefaults: []string{}, ConfigPath: liteRTRunnerConfigPath(input.RunnerRuntimeDir, "LR-M-1"),
+		UpstreamDefaults: []string{"gpuDecodeStepsPerSync"}, ConfigPath: liteRTRunnerConfigPath(input.RunnerRuntimeDir, "LR-M-1"),
 	}
 	if plan.Spec.LiteRT == nil || !reflect.DeepEqual(*plan.Spec.LiteRT, want) {
 		t.Fatalf("LiteRT settings = %#v, want %#v", plan.Spec.LiteRT, want)
@@ -157,50 +157,21 @@ func TestBuildPlanValidatesLiteRTMemoryCacheBackend(t *testing.T) {
 	}
 }
 
-func TestBuildPlanPreservesGPUDecodeStepsPerSyncAcrossProfileAndDefaults(t *testing.T) {
+func TestBuildPlanRejectsUnsupportedGPUDecodeSetting(t *testing.T) {
 	t.Parallel()
 	input := litertPlanInput()
 	input.Selection.Backend = "gpu"
 	input.Selection.OptionOverrides = map[string]string{"gpu-decode-steps-per-sync": "7"}
+	if _, err := BuildPlan(input); err == nil || !strings.Contains(err.Error(), "not valid") {
+		t.Fatalf("unsupported GPU decode option error = %v", err)
+	}
+	input.Selection.OptionOverrides = nil
 	plan, err := BuildPlan(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Spec.LiteRT == nil || plan.Spec.LiteRT.GPUDecodeStepsPerSync != 7 || slices.Contains(plan.Spec.LiteRT.UpstreamDefaults, "gpuDecodeStepsPerSync") {
-		t.Fatalf("explicit GPU decode settings = %#v", plan.Spec.LiteRT)
-	}
-	profile := ProfileFromSelection(input.Selection)
-	restored := SelectionFromProfile(profile)
-	if restored.OptionOverrides["gpu-decode-steps-per-sync"] != "7" {
-		t.Fatalf("profile optionOverrides = %#v", restored.OptionOverrides)
-	}
-
-	omitted := litertPlanInput()
-	omitted.Selection.Backend = "gpu"
-	omittedPlan, err := BuildPlan(omitted)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if omittedPlan.Spec.LiteRT.GPUDecodeStepsPerSync != 0 || !slices.Contains(omittedPlan.Spec.LiteRT.UpstreamDefaults, "gpuDecodeStepsPerSync") {
-		t.Fatalf("omitted GPU decode settings = %#v", omittedPlan.Spec.LiteRT)
-	}
-
-	for _, test := range []struct {
-		name, backend, value string
-	}{
-		{"cpu", "cpu", "7"},
-		{"zero", "gpu", "0"},
-		{"negative", "gpu", "-1"},
-		{"overflow", "gpu", "999999999999999999999999999999"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			invalid := litertPlanInput()
-			invalid.Selection.Backend = test.backend
-			invalid.Selection.OptionOverrides = map[string]string{"gpu-decode-steps-per-sync": test.value}
-			if _, err := BuildPlan(invalid); err == nil {
-				t.Fatal("invalid GPU decode option accepted")
-			}
-		})
+	if plan.Spec.LiteRT.GPUDecodeStepsPerSync != 0 || !slices.Contains(plan.Spec.LiteRT.UpstreamDefaults, "gpuDecodeStepsPerSync") {
+		t.Fatalf("upstream GPU decode default = %#v", plan.Spec.LiteRT)
 	}
 }
 
@@ -228,42 +199,63 @@ func TestBuildPlanRoleCompatibilityAndDefaults(t *testing.T) {
 	}
 }
 
-func TestBuildPlanCreatesManagedLiteRTEmbeddingBridgeOnlyWhenArtifactsExist(t *testing.T) {
+func TestBuildPlanCreatesNativeLiteRTEmbeddingServer(t *testing.T) {
 	t.Parallel()
 	input := litertPlanInput()
 	input.Selection.Role = RoleEmbedding
-	input.Selection.ModelID = "embedding"
-	input.Models = []catalog.Entry{{
-		ID: "embedding", Runtime: RuntimeLiteRT, Role: RoleEmbedding,
-		State: catalog.StatePresent, TargetPath: "/models/embedding.litertlm",
-	}}
-	if _, err := BuildPlan(input); err == nil || err.Error() != runtimeinstaller.LiteRTEmbeddingArtifactUnavailable {
-		t.Fatalf("missing artifact error = %v", err)
-	}
-
-	input.RuntimeCandidates = []runtimeinstaller.Candidate{{
-		Kind: runtimeinstaller.KindLiteRTEmbedding, Platform: "darwin/arm64",
-		TargetFolder: "/runtime/embedding-bridge", Installed: true,
-	}}
-	input.Models[0].State = catalog.StateError
-	input.Models[0].UnavailableReason = catalog.LiteRTEmbeddingModelUnavailable
-	if _, err := BuildPlan(input); err == nil || err.Error() != catalog.LiteRTEmbeddingModelUnavailable {
-		t.Fatalf("missing model error = %v", err)
-	}
-	input.Models[0].State = catalog.StatePresent
-	input.Models[0].UnavailableReason = ""
+	input.Selection.ModelID = "embeddinggemma2-litert"
+	input.Selection.Backend = "gpu"
+	input.Selection.OptionOverrides = map[string]string{"cpu-thread-count": "4"}
+	input.Models = []catalog.Entry{{ID: "embeddinggemma2-litert", Runtime: RuntimeLiteRT, Role: RoleEmbedding, State: catalog.StatePresent, TargetPath: "/models/embeddinggemma-2-740m.litertlm"}}
 	plan, err := BuildPlan(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{
-		"/runtime/embedding-bridge/bin/g0litellama-litert-embedding",
-		"-host", "127.0.0.1", "-port", "9483",
-		"-engine", "/runtime/embedding-bridge/bin/litert-embedding-engine",
-		"-model", "/models/embedding.litertlm", "-model-id", "embedding", "-backend", "cpu",
+	want := []string{"litert-lm", "serve", "--host", "127.0.0.1", "--port", "9483", "--config", plan.Spec.LiteRT.ConfigPath}
+	if !reflect.DeepEqual(plan.Argv, want) || plan.Spec.Executable != input.LiteRTExecutable {
+		t.Fatalf("native embedding command = %#v", plan)
 	}
-	if !reflect.DeepEqual(plan.Argv, want) || !reflect.DeepEqual(plan.Spec.Command, want) || plan.Spec.LiteRT != nil {
+	settings := plan.Spec.LiteRT
+	if settings == nil || settings.Backend != "gpu" || settings.CPUThreadCount != 4 || settings.VisionBackend != "cpu" || settings.AudioBackend != "cpu" {
+		t.Fatalf("native embedding settings = %#v", settings)
+	}
+}
+
+func TestBuildPlanCreatesCoreLiteRTEmbeddingServer(t *testing.T) {
+	t.Parallel()
+	input := litertPlanInput()
+	input.LiteRTExecutable = filepath.Join("/runtime", "generation", "bin", "litert-lm")
+	input.Selection.Role = RoleEmbedding
+	input.Selection.ModelID = "embedding"
+	input.Selection.OptionOverrides = map[string]string{"cpu-thread-count": "6"}
+	input.Models = []catalog.Entry{{
+		ID: "embedding", Runtime: RuntimeLiteRT, Role: RoleEmbedding, State: catalog.StatePresent,
+		TargetPath: "/models/embedding.tflite",
+	}}
+	if _, err := BuildPlan(input); err == nil || !strings.Contains(err.Error(), "no tokenizer") {
+		t.Fatalf("missing tokenizer err = %v", err)
+	}
+	input.Models[0].Companions = []catalog.Companion{{Filename: "sentencepiece.model", TargetPath: "/models/sentencepiece.model"}}
+	plan, err := BuildPlan(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	python := runtimeinstaller.ManagedLiteRTPython(input.LiteRTExecutable, runtime.GOOS)
+	want := litert.EmbeddingServerCommand(python, litert.EmbeddingServerScriptPath("/runtime/runners", plan.Spec.ID),
+		"127.0.0.1", 9483, "/models/embedding.tflite", "/models/sentencepiece.model", "embedding", "cpu", 6)
+	if !reflect.DeepEqual(plan.Argv, want) || !reflect.DeepEqual(plan.Spec.Command, want) || plan.Spec.Executable != python || plan.Spec.LiteRT != nil {
 		t.Fatalf("embedding plan = %#v", plan)
+	}
+	for _, id := range []string{"cache", "thinking", "verbose"} {
+		input.Selection.OptionOverrides = map[string]string{id: "on"}
+		if _, err := BuildPlan(input); err == nil {
+			t.Fatalf("LiteRT-LM serve option %q accepted for embedding", id)
+		}
+	}
+	input.Selection.OptionOverrides = nil
+	input.Selection.Backend = "npu"
+	if _, err := BuildPlan(input); err == nil || !strings.Contains(err.Error(), "cpu or gpu") {
+		t.Fatalf("npu embedding err = %v", err)
 	}
 }
 

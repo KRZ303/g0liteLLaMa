@@ -1,4 +1,4 @@
-import { expect, Key, MouseKey, test } from "@microsoft/tui-test";
+import { expect, Key, MouseKey, test } from "./harness";
 
 // 149 columns instead of 140: running the shipped two-process topology adds the
 // real "[sidecar] connected" segment to the header, which truncated the header
@@ -97,28 +97,23 @@ test("LiteRT launch booleans preserve explicit off through mouse controls", asyn
 	await expect(terminal.getByText("off", { strict: false })).toBeVisible();
 });
 
-test("LiteRT GPU decode steps validate and save through keyboard and mouse controls", async ({ terminal }) => {
+test("LiteRT supported CPU threads save through keyboard and mouse controls", async ({ terminal }) => {
 	await openWizardByKeyboard(terminal);
 	clickText(terminal, "gpu");
 	terminal.write("a");
-	await expect(terminal.getByText("gpu-decode-steps-per-sync", { strict: false })).toBeVisible();
-	clickText(terminal, "gpu-decode-steps-per-sync");
-	terminal.write("0");
+	await expect(terminal.getByText("cpu-thread-count", { strict: false })).toBeVisible();
+	if (findText(terminal, "gpu-decode-steps-per-sync")) {
+		throw new Error("unsupported GPU decode option remains visible");
+	}
+	clickText(terminal, "cpu-thread-count");
+	await expect(terminal.getByText("CLI Option cpu-thread-count", { strict: false })).toBeVisible();
+	terminal.write("4");
 	terminal.keyPress(Key.Enter);
-	await expect(terminal.getByText("GPU decode steps must be at least 1.", { strict: false })).toBeVisible();
-	clickText(terminal, "Reset");
-	await waitForTextGone(terminal, "GPU decode steps must be at least 1.");
-	await expect(terminal.getByText("gpu-decode-steps-per-sync", { strict: false })).toBeVisible();
-
-	clickText(terminal, "gpu-decode-steps-per-sync");
-	await expect(terminal.getByText("CLI Option gpu-decode-steps-per-sync", { strict: false })).toBeVisible();
-	terminal.write("7");
-	terminal.keyPress(Key.Enter);
-	await expect(terminal.getByText("7", { strict: false })).toBeVisible();
-	clickText(terminal, "gpu-decode-steps-per-sync");
-	await expect(terminal.getByText("CLI Option gpu-decode-steps-per-sync", { strict: false })).toBeVisible();
+	await expect(terminal.getByText("4", { strict: false })).toBeVisible();
+	clickText(terminal, "cpu-thread-count");
+	await expect(terminal.getByText("CLI Option cpu-thread-count", { strict: false })).toBeVisible();
 	clickText(terminal, "Save");
-	await expect(terminal.getByText("7", { strict: false })).toBeVisible();
+	await expect(terminal.getByText("4", { strict: false })).toBeVisible();
 });
 
 // These two assert the longest header notice in the suite, which needs more
@@ -263,7 +258,7 @@ await expectRunnerOverview(terminal, "LR-M-1");
 
   await openChatSettings(terminal, "");
   await expect(terminal.getByText("Settings", { strict: false })).toBeVisible();
-  await expect(terminal.getByText("Target: main", { strict: false })).toBeVisible();
+  await expect(terminal.getByText("Runner: choose main", { strict: false })).toBeVisible();
 	await expect(terminal.getByText("Reasoning Effort: default", { strict: false })).toBeVisible();
 	await expect(terminal.getByText("Top K: default", { strict: false })).toBeVisible();
 	await expect(terminal.getByText("Seed: default", { strict: false })).toBeVisible();
@@ -303,7 +298,7 @@ await expectRunnerOverview(terminal, "LR-M-1");
 	clickChatSettingsChoice(terminal, 3);
 	await expect(terminal.getByText("Seed: 42", { strict: false })).toBeVisible();
 	terminal.keyPress(Key.Escape);
-	await waitForTextGone(terminal, "Target: main");
+	await waitForTextGone(terminal, "Runner: choose main");
 
   await openChatSettings(terminal);
   clickText(terminal, "Max Tokens:");
@@ -317,7 +312,7 @@ await expectRunnerOverview(terminal, "LR-M-1");
   terminal.write("Hi 12345?! @ []");
   await expect(terminal.getByText("Hi 12345?! @ []", { strict: false })).toBeVisible();
   clickText(terminal, ">");
-  await waitForTextGone(terminal, "Target: main");
+  await waitForTextGone(terminal, "Runner: choose main");
   clickText(terminal, ">");
   await expect(terminal.getByText("Hi 12345?! @ []", { strict: false })).toBeVisible();
 });
@@ -337,7 +332,7 @@ await expectRunnerOverview(terminal, "LR-M-1");
 	await waitForTextGone(terminal, "xhigh");
   clickText(terminal, "Show Thinking");
 	clickText(terminal, ">");
-	await waitForTextGone(terminal, "Target: main");
+	await waitForTextGone(terminal, "Runner: choose main");
 
   terminal.write("thinking payload please");
   clickText(terminal, ">");
@@ -480,7 +475,7 @@ await expectRunnerOverview(terminal, "LR-M-1");
   clickText(terminal, "Show Thinking");
   await expect(terminal.getByText("Thinking stream", { strict: false })).toBeVisible();
 	terminal.keyPress(Key.Escape);
-	await waitForTextGone(terminal, "Target: main");
+	await waitForTextGone(terminal, "Runner: choose main");
 	clickText(terminal, "Ready. Input your prompt");
 
   terminal.write("show streamed thinking");
@@ -609,10 +604,10 @@ await expectRunnerOverview(terminal, "LR-M-1");
   expect(visibleChatTabCount(terminal)).toBe(1);
 
   await openChatSettings(terminal);
-  clickText(terminal, "Target:");
-  await expect(terminal.getByText("embedding", { strict: false })).toBeVisible();
-  clickText(terminal, "embedding");
-  await expect(terminal.getByText("/v1/embeddings", { strict: false })).toBeVisible();
+  clickText(terminal, "Runner:");
+  await expect(terminal.getByText("liteRT MAIN 1 LR-M-1", { strict: false })).toBeVisible();
+  clickText(terminal, "liteRT MAIN 1 LR-M-1");
+  await expect(terminal.getByText("/v1/chat/completions", { strict: false })).toBeVisible();
   expect(visibleChatTabCount(terminal)).toBe(1);
 });
 
@@ -632,7 +627,7 @@ await expectRunnerOverview(terminal, "LR-M-1");
   await expect(terminal.getByText(">", { strict: false })).toBeVisible();
 });
 
-test("chat target setting opens role menu", async ({ terminal }) => {
+test("chat settings offer compatible main runners", async ({ terminal }) => {
 	await openWizardByKeyboard(terminal);
 	terminal.keyPress(Key.Enter);
 	await expectRunnerOverview(terminal, "LR-M-1");
@@ -640,9 +635,13 @@ test("chat target setting opens role menu", async ({ terminal }) => {
 clickText(terminal, "Chat");
   await expect(terminal.getByText("Sessions:", { strict: false })).toBeVisible();
   await openChatSettings(terminal);
-  clickText(terminal, "Target:");
-	await expect(terminal.getByText("embedding", { strict: false })).toBeVisible();
-	await expect(terminal.getByText("reranking", { strict: false })).toBeVisible();
+  clickText(terminal, "Runner:");
+	await expect(terminal.getByText("liteRT MAIN 1 LR-M-1", { strict: false })).toBeVisible();
+	if (findText(terminal, "target:embedding") || findText(terminal, "target:reranking")) {
+		throw new Error("Chat must not offer non-main targets");
+	}
+	terminal.keyPress(Key.Enter);
+	await expect(terminal.getByText("Runner: LR-M-1", { strict: false })).toBeVisible();
 });
 
 test("right-click runner row opens action popover", async ({ terminal }) => {
@@ -674,6 +673,24 @@ clickText(terminal, "Chat");
 	await expect(terminal.getByText("liteRT MAIN 2 LR-M-2", { strict: false })).toBeVisible();
 	clickText(terminal, "liteRT MAIN 2 LR-M-2");
   await expect(terminal.getByText("gemma4-litert LR-M-2", { strict: false })).toBeVisible();
+});
+
+test("compact Chat runner picker accepts keyboard selection without sending draft", async ({ terminal }) => {
+	await openWizardByKeyboard(terminal);
+	terminal.keyPress(Key.Enter);
+	await expectRunnerOverview(terminal, "LR-M-1");
+
+	clickText(terminal, "Chat");
+	await expect(terminal.getByText("Sessions:", { strict: false })).toBeVisible();
+	terminal.write("draft stays");
+	clickTextOnLine(terminal, "[Runner]", "G0!");
+	await expect(terminal.getByText("liteRT MAIN 1 LR-M-1", { strict: false })).toBeVisible();
+	terminal.keyPress(Key.Enter);
+	await expect(terminal.getByText("gemma4-litert LR-M-1", { strict: false })).toBeVisible();
+	await expect(terminal.getByText("draft stays", { strict: false })).toBeVisible();
+	if (findText(terminal, "ROUTE_LR-M-1")) {
+		throw new Error("runner selection submitted the draft");
+	}
 });
 
 // The fixture serves the core's global proxy route and its runner-targeted
@@ -846,7 +863,7 @@ async function openChatSettings(terminal, stream = "on") {
   if (stream) {
     await expect(terminal.getByText(`Stream: ${stream}`, { strict: false })).toBeVisible();
   } else {
-    await expect(terminal.getByText("Target:", { strict: false })).toBeVisible();
+    await expect(terminal.getByText("Runner:", { strict: false })).toBeVisible();
   }
 }
 

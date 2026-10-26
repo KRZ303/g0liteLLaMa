@@ -29,12 +29,9 @@ import (
 type Kind string
 
 const (
-	KindLiteRT          Kind = "litert"
-	KindLiteRTEmbedding Kind = "litert-embedding"
-	KindLlamaCPP        Kind = "llamacpp"
+	KindLiteRT   Kind = "litert"
+	KindLlamaCPP Kind = "llamacpp"
 )
-
-const LiteRTEmbeddingArtifactUnavailable = "LiteRT-LM 0.15 embedding bridge artifact is unpublished; no release URL or SHA-256 is available"
 
 var (
 	ErrNoSelectedLiteRT             = errors.New("no managed LiteRT runtime is selected")
@@ -54,9 +51,10 @@ type ManagedFileIdentity struct {
 }
 
 type ManagedLiteRTIdentity struct {
-	Candidate            string              `json:"candidate"`
-	Generation           string              `json:"generation"`
-	GenerationReceipt    ManagedFileIdentity `json:"generationReceipt"`
+	Candidate         string              `json:"candidate"`
+	Generation        string              `json:"generation"`
+	GenerationReceipt ManagedFileIdentity `json:"generationReceipt"`
+	// PatchedEngine retains its wire name; it identifies the unmodified upstream engine.
 	PatchedEngine        ManagedFileIdentity `json:"patchedEngine"`
 	CompatibilityReceipt ManagedFileIdentity `json:"compatibilityReceipt"`
 	RuntimeVersion       string              `json:"runtimeVersion"`
@@ -93,7 +91,6 @@ type Definition struct {
 	URL               string
 	SHA256            string
 	Archive           string
-	LatestAsset       string
 	Package           string
 	PlatformOS        string
 	PlatformArch      string
@@ -103,25 +100,27 @@ type Definition struct {
 }
 
 type Archive struct {
-	URL         string
-	SHA256      string
-	Archive     string
-	LatestAsset string
+	URL     string
+	SHA256  string
+	Archive string
+	// Flatten moves the archive's single top-level directory into the
+	// llama-server directory, for companion libraries packed in their own folder.
+	Flatten bool
 }
 
 type Config struct {
-	Root                string
-	GOOS                string
-	GOARCH              string
-	HTTPClient          *http.Client
-	Definitions         []Definition
-	LlamaReleaseURL     string
-	OpenVINOPackageURL  string
-	LookupPath          func(string) (string, error)
-	RunCommand          func(context.Context, string, []string, []string) error
-	InspectCommand      func(context.Context, string, []string, []string) (string, error)
-	CleanupBackup       func(string) error
-	SyncDirectory       func(string) error
+	Root               string
+	GOOS               string
+	GOARCH             string
+	HTTPClient         *http.Client
+	Definitions        []Definition
+	OpenVINOPackageURL string
+	LookupPath         func(string) (string, error)
+	RunCommand         func(context.Context, string, []string, []string) error
+	InspectCommand     func(context.Context, string, []string, []string) (string, error)
+	CleanupBackup      func(string) error
+	SyncDirectory      func(string) error
+	// LiteRTCompatibility retains its legacy name for injecting an unmodified-source integrity contract.
 	LiteRTCompatibility []byte
 }
 
@@ -131,7 +130,6 @@ type Installer struct {
 	goarch              string
 	httpClient          *http.Client
 	definitions         []Definition
-	llamaReleaseURL     string
 	openVINOPackageURL  string
 	lookupPath          func(string) (string, error)
 	runCommand          func(context.Context, string, []string, []string) error
@@ -147,13 +145,17 @@ type Installer struct {
 }
 
 const (
-	defaultLlamaReleaseURL         = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
-	defaultOpenVINOPackageURL      = "https://pypi.org/pypi/openvino"
-	managedLiteRTVersion           = "0.15.0"
-	managedLiteRTCommit            = "2117fc4314670e00047bc8469783f02a68c33f0c"
-	managedLiteRTPackage           = "litert-lm==" + managedLiteRTVersion
-	managedLiteRTAPIPackage        = "litert-lm-api==" + managedLiteRTVersion
-	managedLiteRTBuilder           = "litert-lm-builder==" + managedLiteRTVersion
+	defaultOpenVINOPackageURL = "https://pypi.org/pypi/openvino"
+	managedLlamaRelease       = "b11669"
+	llamaReleaseMarker        = ".g0litellama-llama-release"
+	managedLiteRTVersion      = "0.18.1"
+	managedLiteRTCommit       = "bda624851d74be34d4e1f7fac1fc4155939539c7"
+	managedLiteRTPackage      = "litert-lm==" + managedLiteRTVersion
+	managedLiteRTAPIPackage   = "litert-lm-api==" + managedLiteRTVersion
+	managedLiteRTBuilder      = "litert-lm-builder==" + managedLiteRTVersion
+	// Core LiteRT and SentencePiece run the single-graph EmbeddingGemma server.
+	managedLiteRTCoreVersion       = "2.2.0"
+	managedSentencePieceVersion    = "0.2.2"
 	liteRTInstallValidationTimeout = 30 * time.Second
 	liteRTStartupValidationTimeout = 3 * time.Second
 	liteRTGenerationSchema         = 1
@@ -195,7 +197,7 @@ func (i *Installer) SelectedLiteRT(ctx context.Context) (ManagedLiteRT, error) {
 	if err != nil {
 		return ManagedLiteRT{}, err
 	}
-	engine, _, err := findManagedLiteRTEngine(target, contract.Patches[0].InstalledModulePath)
+	engine, _, err := findManagedLiteRTEngine(target, contract.Modules[0].InstalledModulePath)
 	if err != nil {
 		return ManagedLiteRT{}, err
 	}
@@ -246,28 +248,6 @@ func managedFileIdentity(path string) (ManagedFileIdentity, error) {
 		return ManagedFileIdentity{}, fmt.Errorf("managed identity path %q is not a regular file", resolved)
 	}
 	return ManagedFileIdentity{Path: resolved, SHA256: sha256Hex(data)}, nil
-}
-
-// LiteRTEmbeddingBridge returns the two fixed executables from one installed
-// platform candidate. Unpublished candidates keep the exact release gate.
-func LiteRTEmbeddingBridge(candidates []Candidate) (string, string, error) {
-	reason := LiteRTEmbeddingArtifactUnavailable
-	for _, candidate := range candidates {
-		if candidate.Kind != KindLiteRTEmbedding {
-			continue
-		}
-		if candidate.UnavailableReason != "" {
-			reason = candidate.UnavailableReason
-		}
-		if !candidate.Installed {
-			continue
-		}
-		goos, _, _ := strings.Cut(candidate.Platform, "/")
-		bridge := filepath.Join(candidate.TargetFolder, "bin", executableNameForOS("g0litellama-litert-embedding", goos))
-		engine := filepath.Join(candidate.TargetFolder, "bin", executableNameForOS("litert-embedding-engine", goos))
-		return bridge, engine, nil
-	}
-	return "", "", errors.New(reason)
 }
 
 // FindLlamaServerExecutable resolves official llama.cpp archives regardless of
@@ -338,7 +318,6 @@ func New(config Config) *Installer {
 		goarch:              goarch,
 		httpClient:          client,
 		definitions:         defs,
-		llamaReleaseURL:     firstNonEmpty(config.LlamaReleaseURL, defaultLlamaReleaseURL),
 		openVINOPackageURL:  firstNonEmpty(config.OpenVINOPackageURL, defaultOpenVINOPackageURL),
 		lookupPath:          lookupPath,
 		runCommand:          runCommand,
@@ -393,14 +372,6 @@ func (i *Installer) Install(ctx context.Context, key string) (Candidate, error) 
 		if err != nil {
 			return Candidate{}, err
 		}
-	case KindLiteRTEmbedding:
-		if def.UnavailableReason != "" {
-			return Candidate{}, errors.New(def.UnavailableReason)
-		}
-		diagnostic, err = i.installEmbeddingBridge(ctx, def)
-		if err != nil {
-			return Candidate{}, err
-		}
 	default:
 		return Candidate{}, fmt.Errorf("unsupported runtime kind %q", def.Kind)
 	}
@@ -441,9 +412,6 @@ func (i *Installer) Select(ctx context.Context, key string) (Candidate, error) {
 			return Candidate{}, fmt.Errorf("runtime %q is not installed: %s", key, candidate.Diagnostic)
 		}
 		return Candidate{}, fmt.Errorf("runtime %q is not installed", key)
-	}
-	if def.Kind == KindLiteRTEmbedding {
-		return candidate, nil
 	}
 	selectionTarget := candidate.TargetFolder
 	if candidate.runtimeFolder != "" {
@@ -527,6 +495,8 @@ func (i *Installer) installLiteRT(ctx context.Context, def Definition) (diagnost
 		"tool", "install", "--force",
 		"--with", managedLiteRTAPIPackage,
 		"--with", managedLiteRTBuilder,
+		"--with", "ai-edge-litert==" + managedLiteRTCoreVersion,
+		"--with", "sentencepiece==" + managedSentencePieceVersion,
 		def.Package,
 	}
 	if err := i.runCommand(ctx, uv, args, env); err != nil {
@@ -590,403 +560,7 @@ func (i *Installer) cleanupObsoleteLiteRT(def Definition, selected string) error
 	return cleanupErr
 }
 
-func (i *Installer) installEmbeddingBridge(ctx context.Context, def Definition) (string, error) {
-	if def.URL == "" || def.SHA256 == "" || def.Archive == "" {
-		return "", errors.New(LiteRTEmbeddingArtifactUnavailable)
-	}
-	root := i.runtimeRoot(def.Kind)
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return "", err
-	}
-	staged, err := os.MkdirTemp(root, "."+def.Folder+".tmp-*")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(staged)
-	archive, err := i.download(ctx, staged, Archive{URL: def.URL, SHA256: def.SHA256, Archive: def.Archive})
-	if err != nil {
-		return "", err
-	}
-	if err := extractArchive(archive, def.Archive, staged); err != nil {
-		return "", err
-	}
-	if err := os.Remove(archive); err != nil {
-		return "", err
-	}
-	if err := validateEmbeddingArtifact(staged, i.goos, i.goarch); err != nil {
-		return "", err
-	}
-	return i.replaceRuntimeDir(root, i.targetFolder(def), staged)
-}
-
-type embeddingArtifactProvenance struct {
-	SchemaVersion int `json:"schemaVersion"`
-	Platform      struct {
-		OS               string  `json:"os"`
-		Arch             string  `json:"arch"`
-		DeploymentTarget *string `json:"deploymentTarget"`
-	} `json:"platform"`
-	Upstream struct {
-		Repository string `json:"repository"`
-		Tag        string `json:"tag"`
-		Commit     string `json:"commit"`
-	} `json:"upstream"`
-	Inputs struct {
-		Overlay embeddingProvenanceInputGroup `json:"overlay"`
-		Go      embeddingProvenanceInputGroup `json:"go"`
-		Build   embeddingProvenanceInputGroup `json:"build"`
-	} `json:"inputs"`
-	Toolchains struct {
-		Bazel  embeddingProvenanceToolchain `json:"bazel"`
-		Go     embeddingProvenanceToolchain `json:"go"`
-		Python embeddingProvenanceToolchain `json:"python"`
-	} `json:"toolchains"`
-	Bazel struct {
-		Target              string   `json:"target"`
-		Flags               []string `json:"flags"`
-		ClosureLabelsSHA256 string   `json:"closureLabelsSha256"`
-	} `json:"bazel"`
-	Outputs []embeddingProvenanceOutput `json:"outputs"`
-}
-
-type embeddingProvenanceInputGroup struct {
-	SHA256 string                     `json:"sha256"`
-	Files  []embeddingProvenanceInput `json:"files"`
-}
-
-type embeddingProvenanceInput struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-}
-
-type embeddingProvenanceToolchain struct {
-	Path    string `json:"path"`
-	Version string `json:"version"`
-	SHA256  string `json:"sha256"`
-}
-
-type embeddingProvenanceOutput struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-	Mode   string `json:"mode"`
-}
-
-func embeddingArtifactOutputNames(goos string, goarch string) ([]string, error) {
-	var libraries []string
-	switch goos + "/" + goarch {
-	case "darwin/arm64":
-		libraries = []string{
-			"lib/libGemmaModelConstraintProvider.dylib",
-			"lib/libLiteRt.dylib",
-			"lib/libLiteRtMetalAccelerator.dylib",
-			"lib/libLiteRtTopKMetalSampler.dylib",
-			"lib/libLiteRtTopKWebGpuSampler.dylib",
-			"lib/libLiteRtWebGpuAccelerator.dylib",
-			"lib/libwebgpu_dawn.dylib",
-		}
-	case "linux/amd64", "linux/arm64":
-		libraries = []string{
-			"lib/libGemmaModelConstraintProvider.so",
-			"lib/libLiteRt.so",
-			"lib/libLiteRtTopKWebGpuSampler.so",
-			"lib/libLiteRtWebGpuAccelerator.so",
-			"lib/libwebgpu_dawn.so",
-		}
-	case "windows/amd64":
-		libraries = []string{
-			"lib/libGemmaModelConstraintProvider.dll",
-			"lib/libLiteRt.dll",
-			"lib/libLiteRtTopKWebGpuSampler.dll",
-			"lib/libLiteRtWebGpuAccelerator.dll",
-			"lib/libwebgpu_dawn.dll",
-		}
-	default:
-		return nil, fmt.Errorf("unsupported embedding bridge artifact platform %s/%s", goos, goarch)
-	}
-	outputs := []string{
-		"LICENSES/LiteRT-LM.txt",
-		"THIRD_PARTY_NOTICES.txt",
-		filepath.ToSlash(filepath.Join("bin", executableNameForOS("g0litellama-litert-embedding", goos))),
-		filepath.ToSlash(filepath.Join("bin", executableNameForOS("litert-embedding-engine", goos))),
-	}
-	return append(outputs, libraries...), nil
-}
-
-func validateEmbeddingArtifact(root string, goos string, goarch string) error {
-	required, err := embeddingArtifactOutputNames(goos, goarch)
-	if err != nil {
-		return err
-	}
-	required = append(required, "PROVENANCE.json")
-	for _, name := range required {
-		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(name)))
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			return fmt.Errorf("embedding bridge artifact is missing non-empty %s", name)
-		}
-		wantMode := os.FileMode(0o644)
-		if strings.HasPrefix(name, "bin/") {
-			wantMode = 0o755
-		}
-		if goos != "windows" && info.Mode().Perm() != wantMode {
-			return fmt.Errorf("embedding bridge artifact has mode %04o for %s; want %04o", info.Mode().Perm(), name, wantMode)
-		}
-	}
-	provenance, err := validateEmbeddingProvenance(root, goos, goarch)
-	if err != nil {
-		return err
-	}
-	manifestPath := filepath.Join(root, "SHA256SUMS")
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return errors.New("embedding bridge artifact is missing SHA256SUMS")
-	}
-	if info, err := os.Stat(manifestPath); err != nil || (goos != "windows" && info.Mode().Perm() != 0o644) {
-		return errors.New("embedding bridge artifact has invalid SHA256SUMS mode; want 0644")
-	}
-	checksums := make(map[string]string)
-	for lineNumber, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 2 || len(fields[0]) != sha256.Size*2 {
-			return fmt.Errorf("invalid SHA256SUMS line %d", lineNumber+1)
-		}
-		if _, err := hex.DecodeString(fields[0]); err != nil {
-			return fmt.Errorf("invalid SHA256SUMS digest on line %d", lineNumber+1)
-		}
-		name := filepath.ToSlash(fields[1])
-		if _, exists := checksums[name]; exists {
-			return fmt.Errorf("duplicate SHA256SUMS entry %q", name)
-		}
-		checksums[name] = strings.ToLower(fields[0])
-	}
-	var files []string
-	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("embedding bridge artifact contains unsupported entry %q", path)
-		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		name := filepath.ToSlash(relative)
-		if name != "SHA256SUMS" {
-			files = append(files, name)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if len(files) != len(checksums) {
-		return fmt.Errorf("SHA256SUMS covers %d files; artifact contains %d", len(checksums), len(files))
-	}
-	for _, name := range files {
-		want, ok := checksums[name]
-		if !ok {
-			return fmt.Errorf("SHA256SUMS is missing %s", name)
-		}
-		file, err := os.Open(filepath.Join(root, filepath.FromSlash(name)))
-		if err != nil {
-			return err
-		}
-		hash := sha256.New()
-		_, copyErr := io.Copy(hash, file)
-		closeErr := file.Close()
-		if err := errors.Join(copyErr, closeErr); err != nil {
-			return err
-		}
-		if hex.EncodeToString(hash.Sum(nil)) != want {
-			return fmt.Errorf("checksum mismatch for %s", name)
-		}
-	}
-	for _, output := range provenance.Outputs {
-		if checksums[output.Path] != output.SHA256 {
-			return fmt.Errorf("SHA256SUMS and provenance disagree for %s", output.Path)
-		}
-	}
-	return nil
-}
-
-func validateEmbeddingProvenance(root string, goos string, goarch string) (embeddingArtifactProvenance, error) {
-	var provenance embeddingArtifactProvenance
-	data, err := os.ReadFile(filepath.Join(root, "PROVENANCE.json"))
-	if err != nil {
-		return provenance, errors.New("embedding bridge artifact is missing PROVENANCE.json")
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&provenance); err != nil {
-		return provenance, fmt.Errorf("invalid PROVENANCE.json: %w", err)
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return provenance, errors.New("invalid PROVENANCE.json: trailing content")
-	}
-	if provenance.SchemaVersion != 2 {
-		return provenance, fmt.Errorf("unsupported PROVENANCE.json schema version %d", provenance.SchemaVersion)
-	}
-	if provenance.Platform.OS != goos || provenance.Platform.Arch != goarch {
-		return provenance, fmt.Errorf("provenance platform %s/%s does not match %s/%s", provenance.Platform.OS, provenance.Platform.Arch, goos, goarch)
-	}
-	if goos == "darwin" {
-		if provenance.Platform.DeploymentTarget == nil || *provenance.Platform.DeploymentTarget != "12.0" {
-			return provenance, errors.New("provenance platform requires macOS deployment target 12.0")
-		}
-	} else if provenance.Platform.DeploymentTarget != nil {
-		return provenance, fmt.Errorf("provenance platform %s/%s must not set a deployment target", goos, goarch)
-	}
-	if provenance.Upstream.Repository != "https://github.com/google-ai-edge/LiteRT-LM" || provenance.Upstream.Tag != "v0.15.0" || provenance.Upstream.Commit != "2117fc4314670e00047bc8469783f02a68c33f0c" {
-		return provenance, errors.New("provenance upstream differs from the pinned LiteRT-LM revision")
-	}
-	for name, group := range map[string]embeddingProvenanceInputGroup{
-		"overlay": provenance.Inputs.Overlay,
-		"Go":      provenance.Inputs.Go,
-		"build":   provenance.Inputs.Build,
-	} {
-		if err := validateEmbeddingProvenanceInputGroup(name, group); err != nil {
-			return provenance, err
-		}
-	}
-	if !provenanceInputIncludes(provenance.Inputs.Overlay, "python/g0litellama_embedding/BUILD", "python/g0litellama_embedding/main.cc") {
-		return provenance, errors.New("overlay provenance omits required consumer inputs")
-	}
-	if !provenanceInputIncludes(provenance.Inputs.Go, "cmd/g0litellama-litert-embedding/main.go", "internal/litertembedding/bridge.go", "go.mod", "go.sum") {
-		return provenance, errors.New("Go provenance omits required wrapper or module inputs")
-	}
-	wantBuildInputs := []string{
-		"native/litert-embedding/notice-exclusions.json",
-		"native/litert-embedding/source-contract.json",
-		"scripts/build-litert-embedding-fixture.sh",
-		"scripts/check-litert-v015-source-contract.py",
-		"scripts/litert-embedding-artifact.py",
-	}
-	if !provenanceInputPathsEqual(provenance.Inputs.Build, wantBuildInputs) {
-		return provenance, errors.New("build provenance filenames differ from the build contract")
-	}
-	for name, toolchain := range map[string]embeddingProvenanceToolchain{
-		"Bazel":  provenance.Toolchains.Bazel,
-		"Go":     provenance.Toolchains.Go,
-		"Python": provenance.Toolchains.Python,
-	} {
-		if !filepath.IsAbs(toolchain.Path) || strings.TrimSpace(toolchain.Version) == "" || !validLowerSHA256(toolchain.SHA256) {
-			return provenance, fmt.Errorf("invalid %s toolchain provenance", name)
-		}
-	}
-	if provenance.Bazel.Target != "//python/g0litellama_embedding:litert-embedding-engine" || !validLowerSHA256(provenance.Bazel.ClosureLabelsSHA256) {
-		return provenance, errors.New("invalid Bazel provenance")
-	}
-	wantFlags := []string{}
-	if goos == "darwin" {
-		wantFlags = []string{
-			"--macos_minimum_os=12.0",
-			"--host_macos_minimum_os=12.0",
-			"--action_env=MACOSX_DEPLOYMENT_TARGET=12.0",
-			"--host_action_env=MACOSX_DEPLOYMENT_TARGET=12.0",
-			"--copt=-mmacosx-version-min=12.0",
-			"--linkopt=-mmacosx-version-min=12.0",
-		}
-	} else if goos == "windows" {
-		wantFlags = []string{"--experimental_output_paths=strip"}
-	}
-	if !equalStrings(provenance.Bazel.Flags, wantFlags) {
-		return provenance, errors.New("Bazel provenance flags differ from the frozen platform flags")
-	}
-	wantOutputs, err := embeddingArtifactOutputNames(goos, goarch)
-	if err != nil {
-		return provenance, err
-	}
-	if len(provenance.Outputs) != len(wantOutputs) {
-		return provenance, errors.New("provenance output filenames differ from the platform contract")
-	}
-	for index, output := range provenance.Outputs {
-		name := wantOutputs[index]
-		wantMode := "0644"
-		if strings.HasPrefix(name, "bin/") {
-			wantMode = "0755"
-		}
-		if output.Path != name || output.Mode != wantMode || !validLowerSHA256(output.SHA256) {
-			return provenance, fmt.Errorf("invalid provenance output for %s", name)
-		}
-		contents, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
-		if err != nil || sha256Hex(contents) != output.SHA256 {
-			return provenance, fmt.Errorf("provenance output digest mismatch for %s", name)
-		}
-	}
-	return provenance, nil
-}
-
-func validateEmbeddingProvenanceInputGroup(name string, group embeddingProvenanceInputGroup) error {
-	if len(group.Files) == 0 || !validLowerSHA256(group.SHA256) {
-		return fmt.Errorf("invalid %s provenance input group", name)
-	}
-	hash := sha256.New()
-	previous := ""
-	for _, input := range group.Files {
-		if input.Path == "" || input.Path <= previous || strings.Contains(input.Path, "\\") || path.IsAbs(input.Path) || strings.Contains("/"+path.Clean(input.Path)+"/", "/../") || !validLowerSHA256(input.SHA256) {
-			return fmt.Errorf("invalid %s provenance input", name)
-		}
-		_, _ = io.WriteString(hash, input.Path)
-		_, _ = hash.Write([]byte{0})
-		_, _ = io.WriteString(hash, input.SHA256)
-		_, _ = hash.Write([]byte{'\n'})
-		previous = input.Path
-	}
-	if hex.EncodeToString(hash.Sum(nil)) != group.SHA256 {
-		return fmt.Errorf("%s provenance aggregate SHA-256 does not match its files", name)
-	}
-	return nil
-}
-
-func provenanceInputIncludes(group embeddingProvenanceInputGroup, required ...string) bool {
-	paths := make(map[string]bool, len(group.Files))
-	for _, input := range group.Files {
-		paths[input.Path] = true
-	}
-	for _, name := range required {
-		if !paths[name] {
-			return false
-		}
-	}
-	return true
-}
-
-func provenanceInputPathsEqual(group embeddingProvenanceInputGroup, expected []string) bool {
-	if len(group.Files) != len(expected) {
-		return false
-	}
-	for index, input := range group.Files {
-		if input.Path != expected[index] {
-			return false
-		}
-	}
-	return true
-}
-
-func validLowerSHA256(value string) bool {
-	if len(value) != sha256.Size*2 || value != strings.ToLower(value) {
-		return false
-	}
-	_, err := hex.DecodeString(value)
-	return err == nil
-}
-
-func equalStrings(left []string, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
-}
-
-func (i *Installer) validateLiteRT(ctx context.Context, target string, applyCompatibility bool, timeout time.Duration) error {
+func (i *Installer) validateLiteRT(ctx context.Context, target string, recordIntegrity bool, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	executable := filepath.Join(target, "bin", executableNameForOS("litert-lm", i.goos))
@@ -999,11 +573,8 @@ func (i *Installer) validateLiteRT(ctx context.Context, target string, applyComp
 		return fmt.Errorf("litert-lm executable version is %q, want %s", strings.TrimSpace(output), managedLiteRTVersion)
 	}
 
-	python := filepath.Join(target, "tool", "litert-lm", "bin", "python")
-	if i.goos == "windows" {
-		python = filepath.Join(target, "tool", "litert-lm", "Scripts", "python.exe")
-	}
-	const script = "import importlib.metadata as m; print('\\n'.join(n + '=' + m.version(n) for n in ('litert-lm-api','litert-lm-builder')))"
+	python := liteRTPython(target, i.goos)
+	const script = "import importlib.metadata as m; print('\\n'.join(n + '=' + m.version(n) for n in ('litert-lm-api','litert-lm-builder','ai-edge-litert','sentencepiece')))"
 	output, err = i.inspectCommand(ctx, python, []string{"-c", script}, nil)
 	if err != nil {
 		return fmt.Errorf("validate LiteRT-LM components: %w", err)
@@ -1011,14 +582,29 @@ func (i *Installer) validateLiteRT(ctx context.Context, target string, applyComp
 	want := strings.Join([]string{
 		"litert-lm-api=" + managedLiteRTVersion,
 		"litert-lm-builder=" + managedLiteRTVersion,
+		"ai-edge-litert=" + managedLiteRTCoreVersion,
+		"sentencepiece=" + managedSentencePieceVersion,
 	}, "\n")
 	if strings.TrimSpace(output) != want {
 		return fmt.Errorf("LiteRT-LM component versions are %q, want %q", strings.TrimSpace(output), want)
 	}
-	if applyCompatibility {
-		return applyLiteRTCompatibility(target, i.liteRTCompatibility)
+	if recordIntegrity {
+		return recordLiteRTIntegrity(target, i.liteRTCompatibility)
 	}
-	return validateLiteRTCompatibility(target, i.liteRTCompatibility)
+	return validateLiteRTIntegrity(target, i.liteRTCompatibility)
+}
+
+// ManagedLiteRTPython returns the Python interpreter of the managed LiteRT-LM
+// generation that owns executable, which is <generation>/bin/litert-lm.
+func ManagedLiteRTPython(executable string, goos string) string {
+	return liteRTPython(filepath.Dir(filepath.Dir(executable)), goos)
+}
+
+func liteRTPython(target string, goos string) string {
+	if goos == "windows" {
+		return filepath.Join(target, "tool", "litert-lm", "Scripts", "python.exe")
+	}
+	return filepath.Join(target, "tool", "litert-lm", "bin", "python")
 }
 
 func (i *Installer) validateInstalledLiteRT(ctx context.Context, target string) error {
@@ -1043,10 +629,7 @@ func (i *Installer) validateInstalledLiteRT(ctx context.Context, target string) 
 }
 
 func (i *Installer) liteRTValidationFingerprint(target string) (string, error) {
-	python := filepath.Join(target, "tool", "litert-lm", "bin", "python")
-	if i.goos == "windows" {
-		python = filepath.Join(target, "tool", "litert-lm", "Scripts", "python.exe")
-	}
+	python := liteRTPython(target, i.goos)
 	receiptPath := filepath.Join(target, liteRTCompatibilityMarker)
 	paths := []string{
 		filepath.Join(target, "bin", executableNameForOS("litert-lm", i.goos)),
@@ -1055,10 +638,10 @@ func (i *Installer) liteRTValidationFingerprint(target string) (string, error) {
 	}
 	if data, err := os.ReadFile(receiptPath); err == nil {
 		var receipt liteRTCompatibilityReceipt
-		if json.Unmarshal(data, &receipt) == nil && receipt.SchemaVersion == 2 {
-			for _, patch := range receipt.Patches {
-				if validateCompatibilityPath(patch.ModulePath) == nil {
-					modulePath := filepath.Join(target, filepath.FromSlash(patch.ModulePath))
+		if json.Unmarshal(data, &receipt) == nil && receipt.SchemaVersion == 3 {
+			for _, module := range receipt.Modules {
+				if validateCompatibilityPath(module.ModulePath) == nil {
+					modulePath := filepath.Join(target, filepath.FromSlash(module.ModulePath))
 					if ensureInside(target, modulePath) == nil {
 						paths = append(paths, modulePath)
 					}
@@ -1102,20 +685,28 @@ func (i *Installer) installLlama(ctx context.Context, def Definition) (string, e
 	}
 	defer os.RemoveAll(tmp)
 
-	archives, primaryAsset, err := i.llamaArchives(ctx, def)
-	if err != nil {
-		return "", err
-	}
+	archives := append([]Archive{{URL: def.URL, SHA256: def.SHA256, Archive: def.Archive}}, def.Extras...)
 	for _, archive := range archives {
 		path, err := i.download(ctx, tmp, archive)
 		if err != nil {
 			return "", err
 		}
-		if err := extractArchive(path, archive.Archive, tmp); err != nil {
+		destination := tmp
+		if archive.Flatten {
+			if destination, err = os.MkdirTemp(tmp, ".flatten-*"); err != nil {
+				return "", err
+			}
+		}
+		if err := extractArchive(path, archive.Archive, destination); err != nil {
 			return "", err
 		}
 		if err := os.Remove(path); err != nil {
 			return "", err
+		}
+		if archive.Flatten {
+			if err := flattenIntoServerDir(destination, tmp); err != nil {
+				return "", err
+			}
 		}
 	}
 	if def.OpenVINORuntime {
@@ -1123,9 +714,12 @@ func (i *Installer) installLlama(ctx context.Context, def Definition) (string, e
 		if executable == "" {
 			return "", fmt.Errorf("OpenVINO llama.cpp archive has no llama-server executable")
 		}
-		if err := i.installOpenVINORuntime(ctx, filepath.Dir(executable), primaryAsset); err != nil {
+		if err := i.installOpenVINORuntime(ctx, filepath.Dir(executable), path.Base(def.URL)); err != nil {
 			return "", err
 		}
+	}
+	if err := os.WriteFile(filepath.Join(tmp, llamaReleaseMarker), []byte(managedLlamaRelease+"\n"), 0o644); err != nil {
+		return "", err
 	}
 
 	target := i.targetFolder(def)
@@ -1138,94 +732,31 @@ func (i *Installer) installLlama(ctx context.Context, def Definition) (string, e
 	return i.replaceRuntimeDir(root, target, tmp)
 }
 
-func (i *Installer) llamaArchives(ctx context.Context, def Definition) ([]Archive, string, error) {
-	primary := Archive{URL: def.URL, SHA256: def.SHA256, Archive: def.Archive}
-	archives := append([]Archive{primary}, def.Extras...)
-	if def.LatestAsset == "" {
-		return archives, "", nil
-	}
-	assets, err := i.latestLlamaAssets(ctx)
+// flattenIntoServerDir moves the single top-level directory of an extracted
+// companion archive next to llama-server, so its shared libraries resolve.
+func flattenIntoServerDir(extracted string, root string) error {
+	entries, err := os.ReadDir(extracted)
 	if err != nil {
-		return nil, "", err
+		return err
 	}
-	primary, primaryName, err := releaseArchive(assets, def.LatestAsset, def.Archive)
+	if len(entries) != 1 || !entries[0].IsDir() {
+		return fmt.Errorf("companion archive must contain one top-level directory, found %d entries", len(entries))
+	}
+	executable := FindLlamaServerExecutable(root)
+	if executable == "" {
+		return errors.New("llama.cpp archive has no llama-server executable for companion libraries")
+	}
+	source := filepath.Join(extracted, entries[0].Name())
+	files, err := os.ReadDir(source)
 	if err != nil {
-		return nil, "", err
+		return err
 	}
-	archives[0] = primary
-	for index := range def.Extras {
-		if def.Extras[index].LatestAsset == "" {
-			continue
+	for _, file := range files {
+		if err := os.Rename(filepath.Join(source, file.Name()), filepath.Join(filepath.Dir(executable), file.Name())); err != nil {
+			return err
 		}
-		archive, _, err := releaseArchive(assets, def.Extras[index].LatestAsset, def.Extras[index].Archive)
-		if err != nil {
-			return nil, "", err
-		}
-		archives[index+1] = archive
 	}
-	return archives, primaryName, nil
-}
-
-type llamaRelease struct {
-	Assets []llamaReleaseAsset `json:"assets"`
-}
-
-type llamaReleaseAsset struct {
-	Name               string `json:"name"`
-	BrowserDownloadURL string `json:"browser_download_url"`
-	Digest             string `json:"digest"`
-}
-
-func (i *Installer) latestLlamaAssets(ctx context.Context) ([]llamaReleaseAsset, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, i.llamaReleaseURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := i.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("latest llama.cpp release: HTTP %d", resp.StatusCode)
-	}
-	var payload json.RawMessage
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return nil, fmt.Errorf("decode latest llama.cpp release: %w", err)
-	}
-	var releases []llamaRelease
-	if err := json.Unmarshal(payload, &releases); err != nil {
-		var release llamaRelease
-		if err := json.Unmarshal(payload, &release); err != nil {
-			return nil, fmt.Errorf("decode latest llama.cpp release: %w", err)
-		}
-		releases = []llamaRelease{release}
-	}
-	var assets []llamaReleaseAsset
-	for _, release := range releases {
-		assets = append(assets, release.Assets...)
-	}
-	if len(assets) == 0 {
-		return nil, errors.New("latest llama.cpp release has no assets")
-	}
-	return assets, nil
-}
-
-func releaseArchive(assets []llamaReleaseAsset, pattern string, archiveType string) (Archive, string, error) {
-	for _, asset := range assets {
-		matched, err := path.Match(pattern, asset.Name)
-		if err != nil {
-			return Archive{}, "", fmt.Errorf("invalid llama.cpp asset pattern %q: %w", pattern, err)
-		}
-		if !matched {
-			continue
-		}
-		if asset.BrowserDownloadURL == "" || asset.Digest == "" {
-			return Archive{}, "", fmt.Errorf("latest llama.cpp asset %q lacks URL or SHA256 digest", asset.Name)
-		}
-		return Archive{URL: asset.BrowserDownloadURL, SHA256: asset.Digest, Archive: archiveType}, asset.Name, nil
-	}
-	return Archive{}, "", fmt.Errorf("latest llama.cpp release has no asset matching %q", pattern)
+	return os.RemoveAll(extracted)
 }
 
 func (i *Installer) installOpenVINORuntime(ctx context.Context, target string, llamaAsset string) error {
@@ -1399,9 +930,6 @@ func (i *Installer) candidate(ctx context.Context, def Definition, validatedLite
 		}
 	}
 	sourceURL := def.URL
-	if def.LatestAsset != "" {
-		sourceURL = i.llamaReleaseURL
-	}
 	target := i.targetFolder(def)
 	selected := i.selectedFolder(def.Kind) == def.Folder
 	if def.Kind == KindLiteRT {
@@ -1427,11 +955,13 @@ func (i *Installer) candidate(ctx context.Context, def Definition, validatedLite
 	} else if unavailableReason != "" {
 		missing = append(missing, unavailableReason)
 	}
-	version := "latest"
-	updateState := "check-on-update"
-	if _, pinned, ok := strings.Cut(def.Package, "=="); ok {
-		version = pinned
-		updateState = "current"
+	_, version, _ := strings.Cut(def.Package, "==")
+	updateState := "current"
+	if def.Kind == KindLlamaCPP {
+		version = managedLlamaRelease
+		if installed && !i.llamaReleaseCurrent(target) {
+			updateState = "update-needed"
+		}
 	}
 	if !installed && present {
 		updateState = "update-needed"
@@ -1451,7 +981,7 @@ func (i *Installer) candidate(ctx context.Context, def Definition, validatedLite
 		SourcePackage:        def.Package,
 		SHA256:               def.SHA256,
 		Installed:            installed,
-		Selected:             installed && def.Kind != KindLiteRTEmbedding && selected,
+		Selected:             installed && selected,
 		MissingPrerequisites: missing,
 		UnavailableReason:    unavailableReason,
 		Diagnostic:           diagnostic,
@@ -1514,13 +1044,12 @@ func (i *Installer) installationState(ctx context.Context, def Definition, targe
 		}
 		return true, true, "", nil
 	}
-	if def.Kind != KindLiteRTEmbedding {
-		return true, true, "", nil
-	}
-	if err := validateEmbeddingArtifact(target, i.goos, i.goarch); err != nil {
-		return false, true, err.Error(), nil
-	}
 	return true, true, "", nil
+}
+
+func (i *Installer) llamaReleaseCurrent(target string) bool {
+	data, err := os.ReadFile(filepath.Join(target, llamaReleaseMarker))
+	return err == nil && strings.TrimSpace(string(data)) == managedLlamaRelease
 }
 
 func (i *Installer) definition(key string) (Definition, error) {
@@ -1707,8 +1236,6 @@ func (i *Installer) runtimeRoot(kind Kind) string {
 	switch kind {
 	case KindLiteRT:
 		return filepath.Join(i.root, "litert-runtimes")
-	case KindLiteRTEmbedding:
-		return filepath.Join(i.root, "litert-runtimes", "embedding-bridge")
 	default:
 		return filepath.Join(i.root, "llama-runtimes")
 	}
@@ -1992,101 +1519,192 @@ func ensureInside(root string, path string) error {
 func defaultDefinitions() []Definition {
 	return []Definition{
 		{
-			Key: "litert-embedding-macos-arm64", Kind: KindLiteRTEmbedding, Backend: "cpu", Label: "LiteRT-LM embedding bridge macOS Apple Silicon (unpublished)",
-			Folder: "litert-embedding-macos-arm64", PlatformOS: "darwin", PlatformArch: "arm64", UnavailableReason: LiteRTEmbeddingArtifactUnavailable,
-		},
-		{
-			Key: "litert-embedding-linux-x64", Kind: KindLiteRTEmbedding, Backend: "cpu", Label: "LiteRT-LM embedding bridge Linux x64 (unpublished)",
-			Folder: "litert-embedding-linux-x64", PlatformOS: "linux", PlatformArch: "amd64", UnavailableReason: LiteRTEmbeddingArtifactUnavailable,
-		},
-		{
-			Key: "litert-embedding-linux-arm64", Kind: KindLiteRTEmbedding, Backend: "cpu", Label: "LiteRT-LM embedding bridge Linux arm64 (unpublished)",
-			Folder: "litert-embedding-linux-arm64", PlatformOS: "linux", PlatformArch: "arm64", UnavailableReason: LiteRTEmbeddingArtifactUnavailable,
-		},
-		{
-			Key: "litert-embedding-win-x64", Kind: KindLiteRTEmbedding, Backend: "cpu", Label: "LiteRT-LM embedding bridge Windows x64 (unpublished)",
-			Folder: "litert-embedding-win-x64", PlatformOS: "windows", PlatformArch: "amd64", UnavailableReason: LiteRTEmbeddingArtifactUnavailable,
-		},
-		{
 			Key: "litert-macos-arm64", Kind: KindLiteRT, Backend: "cpu", Label: "LiteRT-LM macOS Apple Silicon",
-			Folder: "litert-macos-arm64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.15.0/",
+			Folder: "litert-macos-arm64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.18.1/",
 			PlatformOS: "darwin", PlatformArch: "arm64",
 		},
 		{
 			Key: "litert-linux-x64", Kind: KindLiteRT, Backend: "cpu", Label: "LiteRT-LM Linux x64",
-			Folder: "litert-linux-x64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.15.0/",
+			Folder: "litert-linux-x64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.18.1/",
 			PlatformOS: "linux", PlatformArch: "amd64",
 		},
 		{
 			Key: "litert-linux-arm64", Kind: KindLiteRT, Backend: "cpu", Label: "LiteRT-LM Linux arm64",
-			Folder: "litert-linux-arm64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.15.0/",
+			Folder: "litert-linux-arm64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.18.1/",
 			PlatformOS: "linux", PlatformArch: "arm64",
 		},
 		{
 			Key: "litert-win-x64", Kind: KindLiteRT, Backend: "cpu", Label: "LiteRT-LM Windows x64",
-			Folder: "litert-win-x64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.15.0/",
+			Folder: "litert-win-x64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.18.1/",
 			PlatformOS: "windows", PlatformArch: "amd64",
 		},
 		{
 			Key: "macos-arm64", Kind: KindLlamaCPP, Backend: "metal", Label: "llama.cpp macOS Apple Silicon",
-			Folder: "llama-macos-arm64", LatestAsset: "llama-*-bin-macos-arm64.tar.gz", Archive: "tar.gz",
-			PlatformOS: "darwin", PlatformArch: "arm64",
+			Folder: "llama-macos-arm64", Archive: "tar.gz", PlatformOS: "darwin", PlatformArch: "arm64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-macos-arm64.tar.gz",
+			SHA256: "dbed55493d72bc1ba2babc8770d669c2289b5bc4ee9fb2a4dfc158d45b7d13fd",
 		},
 		{
 			Key: "macos-x64", Kind: KindLlamaCPP, Backend: "metal", Label: "llama.cpp macOS Intel",
-			Folder: "llama-macos-x64", LatestAsset: "llama-*-bin-macos-x64.tar.gz", Archive: "tar.gz",
-			PlatformOS: "darwin", PlatformArch: "amd64",
+			Folder: "llama-macos-x64", Archive: "tar.gz", PlatformOS: "darwin", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-macos-x64.tar.gz",
+			SHA256: "cab28238d78158109b48deb27b05d50e0dcef56275d2e76da9ca8281526c7532",
 		},
 		{
 			Key: "win-cpu-x64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Windows x64 CPU",
-			Folder: "llama-win-cpu-x64", LatestAsset: "llama-*-bin-win-cpu-x64.zip", Archive: "zip",
-			PlatformOS: "windows", PlatformArch: "amd64",
+			Folder: "llama-win-cpu-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-cpu-x64.zip",
+			SHA256: "37b3efcf962847ca869745fd4ccf7f5e7e8dacfeff9fa3523b4ca8cdc66d632b",
 		},
 		{
 			Key: "win-cpu-arm64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Windows arm64 CPU",
-			Folder: "llama-win-cpu-arm64", LatestAsset: "llama-*-bin-win-cpu-arm64.zip", Archive: "zip",
-			PlatformOS: "windows", PlatformArch: "arm64",
+			Folder: "llama-win-cpu-arm64", Archive: "zip", PlatformOS: "windows", PlatformArch: "arm64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-cpu-arm64.zip",
+			SHA256: "9cff39ffed17edcd03a7d876073f74d7b48cd43a1e5eafdd59ee094185ad871b",
 		},
 		{
-			Key: "win-cuda13-x64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Windows x64 CUDA 13.3",
-			Folder: "llama-win-cuda-13.3-x64", LatestAsset: "llama-*-bin-win-cuda-13.3-x64.zip", Archive: "zip",
-			PlatformOS: "windows", PlatformArch: "amd64",
+			Key: "win-cuda13-x64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Windows x64 CUDA 13.4",
+			Folder: "llama-win-cuda-13.4-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-cuda-13.4-x64.zip",
+			SHA256: "3b92d5c064f5032e603e531d3ec8961f3bd6613e5dfad047399a92dec8e95dbc",
 			Extras: []Archive{{
-				LatestAsset: "cudart-llama-bin-win-cuda-13.3-x64.zip", Archive: "zip",
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-bin-win-cuda-13.4-x64.zip",
+				SHA256: "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668", Archive: "zip",
+			}},
+		},
+		{
+			Key: "win-cuda13-arm64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Windows arm64 CUDA 13.4",
+			Folder: "llama-win-cuda-13.4-arm64", Archive: "zip", PlatformOS: "windows", PlatformArch: "arm64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-cuda-13.4-arm64.zip",
+			SHA256: "6759d52197bef2955807c53778dc045110ac4e8677c4f113edad9fe5f8e9e97f",
+			Extras: []Archive{{
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-bin-win-cuda-13.4-arm64.zip",
+				SHA256: "642dcde8805b3e3165ca710a5443b3b4044b27d96bd3ee3132473988c9bcb774", Archive: "zip",
 			}},
 		},
 		{
 			Key: "win-cuda12-x64", Kind: KindLlamaCPP, Backend: "cuda12", Label: "llama.cpp Windows x64 CUDA 12.4",
-			Folder: "llama-win-cuda-12.4-x64", LatestAsset: "llama-*-bin-win-cuda-12.4-x64.zip", Archive: "zip",
-			PlatformOS: "windows", PlatformArch: "amd64",
+			Folder: "llama-win-cuda-12.4-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-cuda-12.4-x64.zip",
+			SHA256: "c2da1f73ed176ae093ac5aceb978a7b167a16113f6d74c6789eeaee2135cb8dc",
 			Extras: []Archive{{
-				LatestAsset: "cudart-llama-bin-win-cuda-12.4-x64.zip", Archive: "zip",
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-bin-win-cuda-12.4-x64.zip",
+				SHA256: "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6", Archive: "zip",
 			}},
 		},
 		{
 			Key: "win-vulkan-x64", Kind: KindLlamaCPP, Backend: "vulkan", Label: "llama.cpp Windows x64 Vulkan",
-			Folder: "llama-win-vulkan-x64", LatestAsset: "llama-*-bin-win-vulkan-x64.zip", Archive: "zip",
-			PlatformOS: "windows", PlatformArch: "amd64",
+			Folder: "llama-win-vulkan-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-vulkan-x64.zip",
+			SHA256: "2c07574e7bde71321cb785282b20cc821e951132149eeceeea32ddebdbf0598e",
 		},
 		{
 			Key: "win-openvino-x64", Kind: KindLlamaCPP, Backend: "openvino", Label: "llama.cpp Windows x64 OpenVINO",
-			Folder: "llama-win-openvino-x64", LatestAsset: "llama-*-bin-win-openvino-*-x64.zip", Archive: "zip",
-			PlatformOS: "windows", PlatformArch: "amd64", OpenVINORuntime: true,
+			Folder: "llama-win-openvino-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64", OpenVINORuntime: true,
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-openvino-2026.4.1-x64.zip",
+			SHA256: "0d15abbc63ea3810144dca7f77a6791d67800a55aaf4d724f514c62eec039a49",
 		},
 		{
 			Key: "win-sycl-x64", Kind: KindLlamaCPP, Backend: "sycl", Label: "llama.cpp Windows x64 SYCL",
-			Folder: "llama-win-sycl-x64", LatestAsset: "llama-*-bin-win-sycl-x64.zip", Archive: "zip",
-			PlatformOS: "windows", PlatformArch: "amd64",
+			Folder: "llama-win-sycl-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-sycl-x64.zip",
+			SHA256: "a6fa46b20c5161ad71e5b8ec4a52f2dcf713573ce25cefde86aeff4ff0e56cf1",
 		},
 		{
-			Key: "win-hip-x64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Windows x64 HIP Radeon",
-			Folder: "llama-win-hip-radeon-x64", LatestAsset: "llama-*-bin-win-hip-radeon-x64.zip", Archive: "zip",
-			PlatformOS: "windows", PlatformArch: "amd64",
+			Key: "win-rocm-x64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Windows x64 ROCm 10.0",
+			Folder: "llama-win-rocm-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-rocm-10.0-x64.zip",
+			SHA256: "940aa2c42450500f73ddbbcf40c5101ce44062d8a9775e9cffc23804433f17ca",
 		},
 		{
 			Key: "win-opencl-adreno-arm64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Windows arm64 OpenCL Adreno",
-			Folder: "llama-win-opencl-adreno-arm64", LatestAsset: "llama-*-bin-win-opencl-adreno-arm64.zip", Archive: "zip",
-			PlatformOS: "windows", PlatformArch: "arm64",
+			Folder: "llama-win-opencl-adreno-arm64", Archive: "zip", PlatformOS: "windows", PlatformArch: "arm64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-opencl-adreno-arm64.zip",
+			SHA256: "3b10da78b5d7129bbafd302a95199233d2485536cc438eeb3d8ed1f904852ac0",
+		},
+		{
+			Key: "linux-cpu-x64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Linux x64 CPU",
+			Folder: "llama-linux-cpu-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-x64.tar.gz",
+			SHA256: "cf07c1c112d709bd67e522017471de57ed0ec8bea031d732c5422351c07f65ac",
+		},
+		{
+			Key: "linux-cpu-arm64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Linux arm64 CPU",
+			Folder: "llama-linux-cpu-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-arm64.tar.gz",
+			SHA256: "9ac6fda2058d35677608a06f751a50122ddfa4ce0ddb7f084466b8e79b6d4a99",
+		},
+		{
+			Key: "linux-vulkan-x64", Kind: KindLlamaCPP, Backend: "vulkan", Label: "llama.cpp Linux x64 Vulkan",
+			Folder: "llama-linux-vulkan-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-vulkan-x64.tar.gz",
+			SHA256: "e8709e5ba6c1b093dea7f3de57f4aba842f9a188fba6b465782d65d6fcfa4d9f",
+		},
+		{
+			Key: "linux-vulkan-arm64", Kind: KindLlamaCPP, Backend: "vulkan", Label: "llama.cpp Linux arm64 Vulkan",
+			Folder: "llama-linux-vulkan-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-vulkan-arm64.tar.gz",
+			SHA256: "d283522e479c0d532e3a04d715dd852ffb2d95925caa6d41ef2ba53a65e46a51",
+		},
+		{
+			Key: "linux-cuda13-x64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Linux x64 CUDA 13.4",
+			Folder: "llama-linux-cuda-13.4-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-cuda-13.4-x64.tar.gz",
+			SHA256: "80878473d27278dbe9c38fb7e704f292a51e889d3c28a1e863137cdee1e2ba4e",
+			Extras: []Archive{{
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-b11669-bin-ubuntu-cuda-13.4-x64.tar.gz",
+				SHA256: "1108bd9300a281e8eabb18d3fa028d4240ecd983f9f90dbbbc3297671016d697", Archive: "tar.gz", Flatten: true,
+			}},
+		},
+		{
+			Key: "linux-cuda13-arm64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Linux arm64 CUDA 13.4",
+			Folder: "llama-linux-cuda-13.4-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-cuda-13.4-arm64.tar.gz",
+			SHA256: "19902edd0c02942ac736c2dea5e104ff219a196a5cd07f125a7adcd44c103e6b",
+			Extras: []Archive{{
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-b11669-bin-ubuntu-cuda-13.4-arm64.tar.gz",
+				SHA256: "6c81453d16a574eef3273662a7a8ceafa3537699a5b2ffec3fc853eb1a08f67c", Archive: "tar.gz", Flatten: true,
+			}},
+		},
+		{
+			Key: "linux-cuda12-x64", Kind: KindLlamaCPP, Backend: "cuda12", Label: "llama.cpp Linux x64 CUDA 12.8",
+			Folder: "llama-linux-cuda-12.8-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-cuda-12.8-x64.tar.gz",
+			SHA256: "4703ed1a3cd6e8504affb6cb9866f501e96d634d68a002dc9a8251c9e2819b49",
+			Extras: []Archive{{
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-b11669-bin-ubuntu-cuda-12.8-x64.tar.gz",
+				SHA256: "ab3eda89a82096bcba00b6448218c3c11eec2016b0f38d64884dc29736549f26", Archive: "tar.gz", Flatten: true,
+			}},
+		},
+		{
+			Key: "linux-rocm-x64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Linux x64 ROCm 10.0",
+			Folder: "llama-linux-rocm-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-rocm-10.0-x64.tar.gz",
+			SHA256: "02d36f06accd8fdcb2d41078361b21fb2df5d139f169bf4efcb8424a7dbbef01",
+		},
+		{
+			Key: "linux-sycl-fp16-x64", Kind: KindLlamaCPP, Backend: "sycl", Label: "llama.cpp Linux x64 SYCL FP16",
+			Folder: "llama-linux-sycl-fp16-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-sycl-fp16-x64.tar.gz",
+			SHA256: "d139fc5a236ffba7de799607ede79f68942620a88f18dd16d90596b7f9a08b4a",
+		},
+		{
+			Key: "linux-sycl-fp32-x64", Kind: KindLlamaCPP, Backend: "sycl", Label: "llama.cpp Linux x64 SYCL FP32",
+			Folder: "llama-linux-sycl-fp32-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-sycl-fp32-x64.tar.gz",
+			SHA256: "bb18befb7a5c0ecbc01d334d5e671046e27d29275eec4fb3e44491e2faeef251",
+		},
+		{
+			Key: "linux-openvino-x64", Kind: KindLlamaCPP, Backend: "openvino", Label: "llama.cpp Linux x64 OpenVINO",
+			Folder: "llama-linux-openvino-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-openvino-2026.4.1-x64.tar.gz",
+			SHA256: "923c021ca9f6d29dee1bd6737d3b3909a6ea916f5af65c34f19f47c161a6709a",
+		},
+		{
+			Key: "linux-snapdragon-arm64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Linux arm64 Snapdragon",
+			Folder: "llama-linux-snapdragon-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-linux-arm64-snapdragon.tar.gz",
+			SHA256: "66f1daab79bc43a13f9206129a876cb906880ba1230e7ac3d197cd5c9fea9a4a",
 		},
 	}
 }

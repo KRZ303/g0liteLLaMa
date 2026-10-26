@@ -181,13 +181,12 @@ def run_checks(root):
     if not spec.get("info", {}).get("title"):
         errors.append("info.title is required")
 
-    bridge = spec.get("x-g0litellama-litert-embedding-bridge", {})
-    if bridge.get("productionAvailability") != "unavailable":
-        errors.append("LiteRT embedding bridge must declare productionAvailability unavailable")
-    reason = str(bridge.get("unavailableReason", "")).lower()
-    for required in ("artifact", "checksum", "compatible", "model bundle"):
-        if required not in reason:
-            errors.append(f"LiteRT embedding unavailableReason must mention {required}")
+    litert_embedding = spec.get("x-g0litellama-litert-embedding", {})
+    if litert_embedding.get("productionAvailability") != "available":
+        errors.append("LiteRT embedding must declare productionAvailability available")
+    for field, required in (("runtime", "core litert"), ("model", "embeddinggemma"), ("backends", "fp32")):
+        if required not in str(litert_embedding.get(field, "")).lower():
+            errors.append(f"LiteRT embedding {field} must mention {required}")
 
     paths = spec.get("paths")
     if not isinstance(paths, dict):

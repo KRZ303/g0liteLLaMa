@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -73,7 +74,7 @@ func TestMainModelRerankAdaptsChatCompletion(t *testing.T) {
 		t.Fatalf("chat request = %#v", chatBody)
 	}
 	if chatBody.ReasoningEffort != "low" || chatBody.Thinking != nil || chatBody.MaxTokens != nil || chatBody.ChatTemplateKwargs.EnableThinking != nil {
-		t.Fatalf("chat rerank did not use LiteRT 0.15 fields: %#v", chatBody)
+		t.Fatalf("chat rerank did not use LiteRT-LM fields: %#v", chatBody)
 	}
 	if chatBody.ResponseFormat.Type != "json_schema" ||
 		chatBody.ResponseFormat.JSONSchema.Name != "document_ranking" ||
@@ -249,6 +250,20 @@ func TestMainModelRerankCompletesPartialRanking(t *testing.T) {
 	}
 	if len(response.Results) != 3 || response.Results[0].Index != 2 || response.Results[1].Index != 0 || response.Results[2].Index != 1 {
 		t.Fatalf("completed ranking = %#v, want 2,0,1", response.Results)
+	}
+}
+
+func TestParseRerankRankingQuotedIndexesAndPolicy(t *testing.T) {
+	for _, content := range []string{`[2,"0"]`, `["2",0]`, `[2,0]`} {
+		got, err := parseRerankRanking(content, 3)
+		if err != nil || fmt.Sprint(got) != "[2 0 1]" {
+			t.Fatalf("ranking %q = %v, %v", content, got, err)
+		}
+	}
+	for _, content := range []string{`["2",2]`, `[3]`, `[-1]`, `["1.5"]`, `[]`} {
+		if _, err := parseRerankRanking(content, 3); err == nil {
+			t.Fatalf("ranking %q accepted", content)
+		}
 	}
 }
 

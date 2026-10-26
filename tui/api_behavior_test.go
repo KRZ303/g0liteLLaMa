@@ -191,38 +191,38 @@ func TestWizardProfileSaveRoundTripsThroughProfileRoutes(t *testing.T) {
 	}
 }
 
-func TestWizardGPUDecodeStepsRoundTripThroughProfilesAndPlans(t *testing.T) {
+func TestWizardCPUThreadsRoundTripThroughProfilesAndPlans(t *testing.T) {
 	core := newFakeCore(t)
 	core.plan = map[string]any{
 		"id": "plan-gpu",
 		"spec": map[string]any{
 			"id": "LR-M-1", "runtime": "litert", "backend": "gpu", "role": "main",
 			"modelId": "gemma4-litert", "host": "127.0.0.1", "port": 9482,
-			"litert": map[string]any{"gpuDecodeStepsPerSync": 7, "upstreamDefaults": []string{}},
+			"litert": map[string]any{"cpuThreadCount": 7, "upstreamDefaults": []string{}},
 		},
 		"argv": []string{"litert-lm", "serve"}, "displayCommand": "litert-lm serve",
 	}
 	model := sized(t, newTestModel(t, core))
 	model.launchWorkspace.state.backend = "gpu"
-	model.launchWorkspace.state.optionOverrides = map[string]string{"gpu-decode-steps-per-sync": "7"}
+	model.launchWorkspace.state.optionOverrides = map[string]string{"cpu-thread-count": "7"}
 
 	(&model).dispatchWizardProfile(model.wizardProfile(), false)
-	if body := core.lastBody("POST /g0litellama/v1/launch/profiles"); !strings.Contains(body, `"gpu-decode-steps-per-sync":"7"`) {
+	if body := core.lastBody("POST /g0litellama/v1/launch/profiles"); !strings.Contains(body, `"cpu-thread-count":"7"`) {
 		t.Fatalf("profile body = %s", body)
 	}
 	profile, ok := model.wizardProfileFor("litert", "gpu", "")
-	if !ok || profile.OptionOverrides["gpu-decode-steps-per-sync"] != "7" {
+	if !ok || profile.OptionOverrides["cpu-thread-count"] != "7" {
 		t.Fatalf("canonical profile response = %#v, present %t", profile, ok)
 	}
 	plan, err := model.wizardRunnerPlan()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body := core.lastBody("POST /g0litellama/v1/launch/plans"); !strings.Contains(body, `"gpu-decode-steps-per-sync":"7"`) {
+	if body := core.lastBody("POST /g0litellama/v1/launch/plans"); !strings.Contains(body, `"cpu-thread-count":"7"`) {
 		t.Fatalf("plan body = %s", body)
 	}
-	if plan.LiteRT == nil || plan.LiteRT.GPUDecodeStepsPerSync != 7 {
-		t.Fatalf("plan LiteRT response = %#v", plan.LiteRT)
+	if plan.Spec.Backend != "gpu" || plan.DisplayCommand != "litert-lm serve" {
+		t.Fatalf("plan response = %#v", plan)
 	}
 }
 

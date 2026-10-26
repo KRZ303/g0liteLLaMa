@@ -27,7 +27,7 @@ const evidenceFutureSkew = 5 * time.Minute
 
 const maxDigestCacheEntries = 64
 
-const requiredLiteRTVersion = "0.15.0"
+const requiredLiteRTVersion = "0.18.1"
 
 var backendConfigMu sync.Mutex
 
@@ -73,9 +73,10 @@ type FileIdentity struct {
 }
 
 type ManagedRuntimeIdentity struct {
-	Candidate            string       `json:"candidate"`
-	Generation           string       `json:"generation"`
-	GenerationReceipt    FileIdentity `json:"generationReceipt"`
+	Candidate         string       `json:"candidate"`
+	Generation        string       `json:"generation"`
+	GenerationReceipt FileIdentity `json:"generationReceipt"`
+	// PatchedEngine and CompatibilityReceipt retain legacy JSON keys for unmodified-source integrity.
 	PatchedEngine        FileIdentity `json:"patchedEngine"`
 	CompatibilityReceipt FileIdentity `json:"compatibilityReceipt"`
 	RuntimeVersion       string       `json:"runtimeVersion"`
@@ -579,7 +580,7 @@ func validateManagedRuntimeIdentity(result BackendResult) error {
 		identity.Generation != filepath.ToSlash(filepath.Join(".generations", identity.Candidate, filepath.Base(generationDir))) {
 		return errors.New("managed runtime generation identity is inconsistent")
 	}
-	wantCompatibility := filepath.Join(generationDir, ".g0litellama-litert-v015-compat.json")
+	wantCompatibility := filepath.Join(generationDir, ".g0litellama-litert-compat.json")
 	compatibilityPath, err := canonicalFilePath(identity.CompatibilityReceipt.Path)
 	if err != nil || compatibilityPath != wantCompatibility {
 		return errors.New("managed runtime compatibility receipt path is inconsistent")
@@ -591,7 +592,7 @@ func validateManagedRuntimeIdentity(result BackendResult) error {
 	engineRelative, err := filepath.Rel(generationDir, enginePath)
 	if err != nil || strings.HasPrefix(engineRelative, ".."+string(filepath.Separator)) ||
 		!strings.HasSuffix(filepath.ToSlash(engineRelative), "/site-packages/litert_lm/engine.py") {
-		return errors.New("managed runtime patched engine path is inconsistent")
+		return errors.New("managed runtime upstream engine path is inconsistent")
 	}
 	executablePath, err := canonicalFilePath(result.RuntimeExecutable)
 	if err != nil {

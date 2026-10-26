@@ -327,9 +327,6 @@ func (s *operationsService) DownloadModel(ctx context.Context, request Operation
 	if err := catalog.ValidateDownloadSource(download.Source); err != nil {
 		return Operation{}, err
 	}
-	if entry, err := s.modelCatalog.PreflightDownload(download.ID); err != nil && entry.State == catalog.StateUnavailable {
-		return Operation{}, err
-	}
 	request, err := normalizeOperationRequest(request)
 	if err != nil {
 		return Operation{}, err

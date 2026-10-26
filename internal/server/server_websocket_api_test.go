@@ -1301,8 +1301,8 @@ func TestWebSocketAPIRequestListsModelCatalog(t *testing.T) {
 	if err := json.Unmarshal(body, &response); err != nil {
 		t.Fatalf("decode models response: %v", err)
 	}
-	if len(response.Models) != 8 {
-		t.Fatalf("models = %d, want 8", len(response.Models))
+	if len(response.Models) != 9 {
+		t.Fatalf("models = %d, want 9", len(response.Models))
 	}
 }
 

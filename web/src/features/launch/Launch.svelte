@@ -11,7 +11,6 @@
     isStaleLaunchPlan,
     sameLaunchProfileKey,
     selectionForLaunchProfile,
-    validateGPUDecodeSteps,
     type LaunchDiscovery,
     type LaunchModel,
     type LaunchMutation,
@@ -63,8 +62,6 @@
   let openedRunnerID = $state('');
   let skippedRecoveryPort = $state<number>();
   let recoveryDialog = $state<HTMLDialogElement>();
-  let gpuDecodeDraft = $state<string>();
-  let gpuDecodeError = $state('');
   let optionFilter = $state('');
 
   const launchAPI = () => api === undefined ? undefined : createLaunchAPI(api);
@@ -99,7 +96,7 @@
   const step2Complete = () => step1Complete() && selection !== undefined && selection.runtime !== '' && selection.backend !== '' &&
     (selection.runtime !== 'llamacpp' || selection.variant !== '') &&
     (selection.portAuto || (selection.port >= 1 && selection.port <= 65535));
-  const readyToLaunch = () => step2Complete() && gpuDecodeError === '' && plan !== undefined && plan.blockers.length === 0 && recovery === undefined;
+  const readyToLaunch = () => step2Complete() && plan !== undefined && plan.blockers.length === 0 && recovery === undefined;
 
   $effect(() => {
     const task = launchTask();
@@ -156,7 +153,6 @@
       next.variant = '';
       next.device = '';
       selection = next;
-      resetOptionDrafts();
     } catch (failure) {
       error = message(failure, 'Launch discovery failed.');
     } finally {
@@ -174,14 +170,8 @@
     error = '';
   }
 
-  function resetOptionDrafts(): void {
-    gpuDecodeDraft = undefined;
-    gpuDecodeError = '';
-  }
-
   function chooseRole(role: LaunchRole): void {
     if (selection === undefined || discovery === undefined) return;
-    resetOptionDrafts();
     selection.role = role;
     if (!models().some((model) => model.id === selection?.modelId)) selection.modelId = '';
     selection = selectionForLaunchProfile(discovery.profiles, selection);
@@ -191,7 +181,6 @@
 
   function chooseBackend(backend: string): void {
     if (selection === undefined || discovery === undefined) return;
-    resetOptionDrafts();
     selection.backend = backend;
     selection.variant = '';
     selection.device = '';
@@ -201,7 +190,6 @@
 
   function chooseVariant(name: string): void {
     if (selection === undefined || discovery === undefined) return;
-    resetOptionDrafts();
     selection.variant = name;
     const selectedVariant = discovery.variants.find((candidate) => candidate.name === name);
     const device = selectedVariant?.devices.find((candidate) => candidate.verified);
@@ -213,7 +201,6 @@
 
   function chooseModel(id: string): void {
     if (selection === undefined || discovery === undefined) return;
-    resetOptionDrafts();
     const model = discovery.models.find((candidate) => candidate.id === id);
     if (model !== undefined && model.runtime !== selection.runtime) {
       selection.runtime = model.runtime;
@@ -228,7 +215,6 @@
 
   function chooseDevice(target: string): void {
     if (selection === undefined || discovery === undefined) return;
-    resetOptionDrafts();
     selection.device = target;
     selection = selectionForLaunchProfile(discovery.profiles, selection);
     invalidatePlan();
@@ -263,12 +249,6 @@
     selection.optionOverrides = overrides;
     selection.removedDefaults = selection.removedDefaults.filter((id) => id !== option.id);
     invalidatePlan();
-  }
-
-  function setGPUDecodeSteps(option: LaunchOption, value: string): void {
-    gpuDecodeDraft = value;
-    gpuDecodeError = validateGPUDecodeSteps(value);
-    if (gpuDecodeError === '') setOption(option, value.trim());
   }
 
   function setDefaultRemoved(option: LaunchOption, removed: boolean): void {
@@ -324,7 +304,6 @@
   async function saveProfile(reset: boolean): Promise<void> {
     const client = launchAPI();
     if (client === undefined || selection === undefined || discovery === undefined) return;
-    if (gpuDecodeError !== '') return;
     profileBusy = true;
     profileMessage = '';
     error = '';
@@ -539,9 +518,6 @@
 				  <label><span class="sr-only">{option.id}</span><select aria-label={option.id} value={selection.optionOverrides[option.id] ?? ''} onchange={(event) => setOption(option, event.currentTarget.value)}><option value="">Use default</option><option value="true">On</option><option value="false">Off</option></select></label>
                   {:else if option.kind === 'enum'}
                     <label><span class="sr-only">{option.id}</span><select aria-label={option.id} value={selection.optionOverrides[option.id] ?? ''} onchange={(event) => setOption(option, event.currentTarget.value)}><option value="">Use default</option>{#each option.enums as value}<option value={value}>{value}</option>{/each}</select></label>
-                  {:else if option.id === 'gpu-decode-steps-per-sync'}
-                    <label><span class="sr-only">{option.id}</span><input aria-label={option.id} aria-invalid={gpuDecodeError === '' ? undefined : 'true'} aria-describedby={gpuDecodeError === '' ? undefined : 'gpu-decode-steps-per-sync-error'} type="number" min="1" max="9223372036854775807" step="1" value={gpuDecodeDraft ?? selection.optionOverrides[option.id] ?? ''} placeholder={option.defaultText || 'Use default'} oninput={(event) => setGPUDecodeSteps(option, event.currentTarget.value)} /></label>
-                    {#if gpuDecodeError}<p id="gpu-decode-steps-per-sync-error" class="field-error" aria-live="polite">{gpuDecodeError}</p>{/if}
                   {:else}
                     <label><span class="sr-only">{option.id}</span><input aria-label={option.id} type={option.kind === 'int' ? 'number' : 'text'} value={selection.optionOverrides[option.id] ?? ''} placeholder={option.defaultText || 'Use default'} oninput={(event) => setOption(option, event.currentTarget.value)} /></label>
                 {/if}

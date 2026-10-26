@@ -22,26 +22,13 @@
       "appliesTo": "Native REST, SSE, WebSocket, and /v1 proxy routes. Static UI GET/HEAD and POST /g0litellama/v1/desktop/session are exempt."
     }
   },
-  "x-g0litellama-litert-embedding-bridge": {
-    "productionAvailability": "unavailable",
-    "unavailableReason": "No production bridge artifact or checksum is published, and no compatible production model bundle contains the required graph pair.",
-    "requestModel": "Required and must equal the fixed bridge model ID.",
-    "encodingFormat": "Omitted or float.",
-    "dimensions": "Omitted or equal to the native dimension. Every other value is rejected.",
-    "lifecycle": "GET /v1/models lists the model only while the child is ready. A later embedding request restarts the exact fixed command after cancellation or protocol failure. Clean shutdown disables restart.",
-    "limits": {
-      "requestBytes": 1048576,
-      "inputCount": 128,
-      "inputBytes": 32768,
-      "aggregateInputBytes": 524288,
-      "vectorCount": 128,
-      "vectorDimension": 8192,
-      "vectorValues": 300000,
-      "usageTokens": 1048576,
-      "jsonlResponseBytes": 16777216,
-      "httpResponseBytes": 8388608
-    },
-    "errors": "Request semantics use OpenAI-shaped 400 errors. Request and input limits use 413. Native protocol and output limits use 502."
+  "x-g0litellama-litert-embedding": {
+    "runtime": "Native LiteRT-LM 0.18.1 serves embeddinggemma2-litert. Legacy embeddinggemma-litert uses Core LiteRT CompiledModel (ai-edge-litert 2.2.0) with SentencePiece 0.2.2, run by the managed LiteRT-LM runtime Python as a supervisor-owned embedding server script.",
+    "route": "POST /v1/embeddings is proxied to the active embedding runner. Native EmbeddingGemma 2 preserves upstream request/response behavior, including zero usage counts meaning unavailable token accounting. Legacy seq512 inputs get BOS/EOS, truncation and padding.",
+    "model": "embeddinggemma2-litert: litert-community/embeddinggemma-2-740m-litert-lm, generic .litertlm with its own model identity; existing indexes need re-embedding before switching. embeddinggemma-litert: litert-community/embeddinggemma-300m seq512 mixed-precision .tflite plus its sentencepiece.model companion. The repository is gated; downloads need HF_TOKEN.",
+    "backends": "cpu or gpu for both models; only the legacy core LiteRT path forces FP32 because FP16 GPU math returns zero vectors for this model.",
+    "rerank": "Unsupported. LiteRT has no /v1/rerank endpoint, and dedicated LiteRT reranking runners are rejected.",
+    "productionAvailability": "available"
   },
   "x-g0litellama-launch-modes": {
     "mutuallyExclusive": true,
@@ -122,7 +109,7 @@
     {
       "path": "/v1/embeddings",
       "role": "embedding",
-      "behavior": "Proxied to the active embedding runner. Managed LiteRT embedding uses one restartable native 0.15 bridge only when a published artifact and compatible graph-pair bundle are installed. Its fixed model, dimensions, lifecycle readiness, and resource limits are documented in x-g0litellama-litert-embedding-bridge."
+      "behavior": "Proxied to the active embedding runner. Managed LiteRT embeddings use native or legacy core LiteRT serving as documented in x-g0litellama-litert-embedding."
     },
     {
       "path": "/v1/rerank",
@@ -367,7 +354,7 @@
       },
       "post": {
         "summary": "Start the built-in retrieval benchmark",
-        "description": "Validates one exact managed, running runner whose health is healthy or transiently degraded, then creates one cancellable benchmark task. The supervisor remains authoritative: reaching its failure threshold makes the runner unavailable and ineligible. A LiteRT main reranking benchmark uses /v1/chat/completions with LiteRT-LM 0.15 fields. A dedicated reranking benchmark uses /v1/rerank. Only one benchmark runs at a time. Partial rankings are never published as final metrics.",
+        "description": "Validates one exact managed, running runner whose health is healthy or transiently degraded, then creates one cancellable benchmark task. The supervisor remains authoritative: reaching its failure threshold makes the runner unavailable and ineligible. A LiteRT main reranking benchmark uses /v1/chat/completions with LiteRT-LM fields and accepts JSON integer indexes or digit-only decimal strings. A dedicated reranking benchmark uses /v1/rerank. Only one benchmark runs at a time. Partial rankings are never published as final metrics.",
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BenchmarkStartRequest" } } } },
         "responses": {
           "202": { "description": "Benchmark task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
@@ -866,7 +853,7 @@
       ],
       "post": {
         "summary": "Run embeddings against one exact managed embedding runner",
-        "description": "Requires one managed, running runner whose health is healthy or transiently degraded; reaching the supervisor's failure threshold makes it unavailable and ineligible. Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/embeddings path without consulting or changing global role routes. Listener origins, loopback aliases on the listener port, and recursive native targets return 409 runner_self_route before dialing. A managed LiteRT bridge keeps one native 0.15 EmbeddingEngine child alive, supports string and string-array input, and validates every full vector. Production use is unavailable because no bridge artifact or checksum is published and no compatible production model bundle contains the required graph pair. The targeted proxy waits at most 30 seconds for response headers. The response is bounded non-stream JSON even if the request contains stream=true. An upstream non-success status is discarded and mapped to a safe structured 502.",
+        "description": "Requires one managed, running runner whose health is healthy or transiently degraded; reaching the supervisor's failure threshold makes it unavailable and ineligible. Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/embeddings path without consulting or changing global role routes. Listener origins, loopback aliases on the listener port, and recursive native targets return 409 runner_self_route before dialing. Managed LiteRT embedding runners use native or legacy core LiteRT serving as described in x-g0litellama-litert-embedding. The targeted proxy waits at most 30 seconds for response headers. The response is bounded non-stream JSON even if the request contains stream=true. An upstream non-success status is discarded and mapped to a safe structured 502.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1643,12 +1630,12 @@
     "/v1": {
       "x-any-method": true,
       "summary": "Transparent OpenAI-compatible proxy root",
-      "description": "Selected runner receives the original request body. Upstream status, headers, and body are preserved except local GET /v1/models and the main-model /v1/rerank adapter when a runner controller is present. Local adapter errors use OpenAIError. Runner upstream base paths are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output."
+      "description": "Selected runner receives the original request body. Each request resolves its runner once; route changes affect later requests. Upstream status, headers, and body are preserved except local GET /v1/models and the main-model /v1/rerank adapter when a runner controller is present. Local adapter errors use OpenAIError. Runner upstream base paths are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output."
     },
     "/v1/rerank": {
       "post": {
         "summary": "Rerank documents with a dedicated reranker or selected main model",
-        "description": "A dedicated reranking route receives the request unchanged. If model matches a main runner/model, or no dedicated reranker is routed, g0liteLLaMa resolves the runner through targeted rerank eligibility and prompts the selected main model through /v1/chat/completions with a minimum 16384-token output allowance. The main-model chat adapter uses temperature 0 and seed 1 for deterministic ranking. A running runner remains eligible while transiently degraded; reaching the supervisor's failure threshold makes it unavailable. Named non-running runners, and runners with unknown or failed health, return 503. Named external, incompatible, or self-recursive runners return 409. These resolution failures do not dial an upstream. The adapter waits 30 seconds for response headers and permits two minutes for the bounded whole generation. A valid non-empty partial JSON index ranking is completed by appending omitted documents in input order. Returned positional scores are not calibrated probabilities.",
+        "description": "A dedicated reranking route receives the request unchanged. If model matches a main runner/model, or no dedicated reranker is routed, g0liteLLaMa resolves the runner through targeted rerank eligibility and prompts the selected main model through /v1/chat/completions with a minimum 16384-token output allowance. The main-model chat adapter uses temperature 0 and seed 1 for deterministic ranking. A running runner remains eligible while transiently degraded; reaching the supervisor's failure threshold makes it unavailable. Named non-running runners, and runners with unknown or failed health, return 503. Named external, incompatible, or self-recursive runners return 409. These resolution failures do not dial an upstream. The adapter waits 30 seconds for response headers and permits two minutes for the bounded whole generation. A valid non-empty partial ranking accepts JSON integers and digit-only decimal strings, then appends omitted documents in input order. Returned positional scores are not calibrated probabilities.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1696,7 +1683,7 @@
     "/v1/{path}": {
       "x-any-method": true,
       "summary": "Transparent OpenAI-compatible proxy wildcard",
-      "description": "Role routing: embeddings paths use embedding runner, rerank paths use reranking runner unless the documented main-model rerank adapter selects a main runner, and everything else under /v1 uses main. Runner upstream base paths are preserved without duplicate boundary slashes. Local /v1/models and rerank-adapter errors return application/json with OpenAIError. Proxied upstream statuses, headers, and bodies are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output; 501 means no routed runner.",
+      "description": "Role routing: embeddings paths use embedding runner, rerank paths use reranking runner unless the documented main-model rerank adapter selects a main runner, and everything else under /v1 uses main. Each request resolves its runner once. Runner upstream base paths are preserved without duplicate boundary slashes. Local /v1/models and rerank-adapter errors return application/json with OpenAIError. Proxied upstream statuses, headers, and bodies are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output; 501 means no routed runner.",
       "parameters": [
         {
           "name": "path",
@@ -1951,16 +1938,16 @@
       },
       "LiteRTSettings": {
         "type": "object",
-        "description": "Effective managed LiteRT-LM 0.15 model settings. Fields named by upstreamDefaults remain owned by LiteRT-LM; their zero values are not overrides. Explicit cache=memory requires the CPU backend; GPU and NPU must use disk, no cache, or the upstream default. gpuDecodeStepsPerSync is accepted only for the GPU backend. The exact-hash managed runtime patch makes it effective only for Artisan GPU configuration.",
+        "description": "Effective managed LiteRT-LM 0.18.1 model settings for main and embedding runners. Fields named by upstreamDefaults remain owned by LiteRT-LM; their zero values are not overrides. Explicit cache=memory requires the CPU backend; GPU and NPU must use disk, no cache, or the upstream default. Deprecated cachePath and gpuDecodeStepsPerSync remain empty and zero in current plans. Explicit overrides are rejected; restored legacy runner settings use upstream defaults.",
         "additionalProperties": false,
         "required": ["backend", "maxNumTokens", "cache", "cachePath", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget", "upstreamDefaults"],
         "properties": {
           "backend": { "type": "string", "enum": ["cpu", "gpu", "npu"] },
           "maxNumTokens": { "type": "integer", "minimum": 0, "description": "Context and maximum token count. Zero is valid only when upstreamDefaults contains maxNumTokens." },
           "cache": { "type": "string", "enum": ["", "disk", "memory", "no"], "description": "Compiled artifact cache mode. memory is valid only with backend=cpu. Empty is valid when upstreamDefaults contains cache." },
-          "cachePath": { "type": "string", "description": "Clean absolute cache directory for disk mode; empty for upstream-default, memory, or no cache. Launch planning defaults to <model-directory>/.g0litellama-cache. Managed LiteRT-LM 0.15 receives this value as cache_dir. Missing components are created with mode 0700; symlink components are rejected. Restart preserves the directory and cache files." },
+          "cachePath": { "type": "string", "description": "Deprecated compatibility field. Must be empty for new runners. Unmodified LiteRT-LM manages disk caches beside imported models. Legacy restored values normalize to empty without deleting old caches." },
           "cpuThreadCount": { "type": "integer", "minimum": 0 },
-          "gpuDecodeStepsPerSync": { "type": "integer", "minimum": 0, "description": "Artisan GPU decode steps per host sync. Zero is valid only when upstreamDefaults contains gpuDecodeStepsPerSync; explicit GPU values must be at least 1." },
+          "gpuDecodeStepsPerSync": { "type": "integer", "minimum": 0, "description": "Deprecated compatibility field. Must be zero and use the upstream default. Unmodified LiteRT-LM does not forward this tuning override; explicit overrides are rejected." },
           "speculativeDecoding": { "type": "boolean" },
           "activationDataType": { "type": "string", "enum": ["", "fp32", "fp16", "int16", "int8"] },
           "visionBackend": { "type": "string", "enum": ["", "cpu", "gpu", "npu"] },
@@ -2611,7 +2598,6 @@
               "missing",
               "present",
               "downloading",
-              "unavailable",
               "error"
             ]
           },
@@ -2624,13 +2610,22 @@
           "lastError": {
             "type": "string"
           },
-          "unavailableReason": {
-            "type": "string",
-            "description": "Exact external compatibility gate for an intentionally unavailable catalog entry."
-          },
           "sha256": {
             "type": "string",
             "description": "Pinned SHA-256 verified before the downloaded file replaces its final path."
+          },
+          "companions": {
+            "type": "array",
+            "description": "Extra files, such as a tokenizer, downloaded, verified, and deleted with the entry. The entry is present only when every companion is present and verified.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "filename": { "type": "string" },
+                "targetPath": { "type": "string" },
+                "sha256": { "type": "string" }
+              },
+              "required": [ "filename", "targetPath", "sha256" ]
+            }
           }
         }
       },
@@ -2718,16 +2713,16 @@
         "type": "object",
         "properties": {
           "key": { "type": "string" },
-          "kind": { "type": "string", "enum": [ "litert", "litert-embedding", "llamacpp" ] },
+          "kind": { "type": "string", "enum": [ "litert", "llamacpp" ] },
           "backend": { "type": "string" },
           "platform": { "type": "string" },
           "version": { "type": "string" },
-          "updateState": { "type": "string", "enum": [ "current", "not-installed", "update-needed", "check-on-update" ] },
+          "updateState": { "type": "string", "enum": [ "current", "not-installed", "update-needed" ] },
           "label": { "type": "string" },
           "targetFolder": { "type": "string" },
-          "sourceUrl": { "type": "string", "description": "Latest-release endpoint for dynamically resolved llama.cpp assets, or the direct source for pinned packages." },
+          "sourceUrl": { "type": "string", "description": "Pinned llama.cpp release asset URL, or the direct source for pinned LiteRT-LM packages." },
           "sourcePackage": { "type": "string" },
-          "sha256": { "type": "string", "description": "Pinned digest when known before install; latest llama.cpp assets resolve and verify GitHub's release digest at install time." },
+          "sha256": { "type": "string", "description": "Pinned SHA-256 digest of the primary llama.cpp release asset; empty for LiteRT-LM packages." },
           "installed": { "type": "boolean" },
           "selected": { "type": "boolean" },
           "missingPrerequisites": { "type": "array", "items": { "type": "string" } },

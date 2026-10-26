@@ -11,8 +11,8 @@ func TestChatSettingsMatchSelectedRunnerRuntime(t *testing.T) {
 	model := NewModel(ModelOptions{})
 	model.width = 120
 	model.snapshot.Runners = []apidata.RunnerSnapshot{
-		{ID: "litert-main", Runtime: "litert", Role: "main", State: "running"},
-		{ID: "llama-main", Runtime: "llamacpp", Role: "main", State: "running"},
+		{ID: "litert-main", Runtime: "litert", Role: "main", State: "running", Launch: true},
+		{ID: "llama-main", Runtime: "llamacpp", Role: "main", State: "running", Launch: true},
 	}
 	model.chatWorkspace.state.runnerID = "litert-main"
 	model.chatWorkspace.state.reasoningEffort = "medium"
@@ -49,8 +49,8 @@ func TestChatSettingsMatchSelectedRunnerRuntime(t *testing.T) {
 func TestChatSettingsSlashCommandOpensRuntimeControl(t *testing.T) {
 	model := NewModel(ModelOptions{})
 	model.snapshot.Runners = []apidata.RunnerSnapshot{
-		{ID: "litert-main", Runtime: "litert", Role: "main", State: "running"},
-		{ID: "llama-main", Runtime: "llamacpp", Role: "main", State: "running"},
+		{ID: "litert-main", Runtime: "litert", Role: "main", State: "running", Launch: true},
+		{ID: "llama-main", Runtime: "llamacpp", Role: "main", State: "running", Launch: true},
 	}
 
 	for _, test := range []struct {
@@ -96,8 +96,8 @@ func TestChatSettingsRestoreAndClearPersistedLiteRTValues(t *testing.T) {
 func TestChatRunnerSwitchClearsLiteRTReasoningWithoutRestoringIt(t *testing.T) {
 	core := newFakeCore(t)
 	core.runners = []apidata.RunnerSnapshot{
-		{ID: "litert-main", Runtime: "litert", Role: "main", State: "running"},
-		{ID: "llama-main", Runtime: "llamacpp", Role: "main", State: "running"},
+		{ID: "litert-main", Runtime: "litert", Role: "main", State: "running", Launch: true},
+		{ID: "llama-main", Runtime: "llamacpp", Role: "main", State: "running", Launch: true},
 	}
 	session := core.newChatSession("Chat 1", true)
 	session["runnerId"] = "litert-main"
@@ -114,5 +114,54 @@ func TestChatRunnerSwitchClearsLiteRTReasoningWithoutRestoringIt(t *testing.T) {
 	model.applyChatDropdownOption("runner:litert-main")
 	if model.chatWorkspace.state.runnerID != "litert-main" || model.chatWorkspace.state.reasoningEffort != "" {
 		t.Fatalf("LiteRT reselection = runner %q effort %q", model.chatWorkspace.state.runnerID, model.chatWorkspace.state.reasoningEffort)
+	}
+}
+
+func TestLegacyChatRequiresExplicitEligibleMainRunner(t *testing.T) {
+	core := newFakeCore(t)
+	core.runners = []apidata.RunnerSnapshot{
+		{ID: "embed", Role: "embedding", Runtime: "llamacpp", State: "running", Launch: true},
+		{ID: "blocked", Role: "main", Runtime: "llamacpp", State: "running", Launch: true, Capabilities: map[string]string{"chat": "false"}},
+		{ID: "external", Role: "main", Runtime: "llamacpp", State: "running"},
+		{ID: "main", Role: "main", Runtime: "llamacpp", State: "running", Launch: true},
+	}
+	session := core.newChatSession("Legacy", false)
+	session["targetRole"] = "embedding"
+	session["runnerId"] = "embed"
+	session["draft"] = "keep draft"
+	session["messages"] = []map[string]string{{"role": "user", "content": "keep history", "status": "final"}}
+	model := sized(t, newTestModel(t, core))
+	model = refreshModel(t, model)
+	model.chatWorkspace.state.draft = "new local draft"
+	if _, ok := model.selectedChatRunner(); ok {
+		t.Fatal("legacy embedding target selected a Chat runner")
+	}
+	model.chatWorkspace.state.settingsDropdown = "runner"
+	options := model.chatDropdownOptions()
+	if len(options) != 1 || options[0].value != "runner:main" {
+		t.Fatalf("Chat choices = %#v, want the eligible main runner only", options)
+	}
+	if !strings.Contains(model.chatStatusLine(), "legacy embedding; choose a main runner") {
+		t.Fatal("legacy recovery is not visible")
+	}
+	session["messages"] = append(session["messages"].([]map[string]string), map[string]string{"role": "assistant", "content": "remote update", "status": "final"})
+	model.applyChatDropdownOption("runner:main")
+	model = settleAsync(t, model)
+	if model.chatWorkspace.state.targetRole != "main" || model.chatWorkspace.state.runnerID != "main" || model.chatWorkspace.state.draft != "new local draft" || len(model.chatWorkspace.state.messages) != 1 {
+		t.Fatalf("recovered session lost state: role=%q runner=%q draft=%q messages=%d", model.chatWorkspace.state.targetRole, model.chatWorkspace.state.runnerID, model.chatWorkspace.state.draft, len(model.chatWorkspace.state.messages))
+	}
+	body := core.lastBody("PATCH /g0litellama/v1/chat/sessions/" + model.activeChatSessionID())
+	if !strings.Contains(body, `"targetRole":"main"`) || !strings.Contains(body, `"runnerId":"main"`) {
+		t.Fatalf("recovery PATCH = %s", body)
+	}
+	if strings.Contains(body, `"messages"`) || !strings.Contains(body, `"draft":"new local draft"`) {
+		t.Fatalf("recovery PATCH overwrote concurrent content: %s", body)
+	}
+	if got := session["messages"].([]map[string]string); len(got) != 2 || got[1]["content"] != "remote update" {
+		t.Fatalf("concurrent server history was lost: %#v", got)
+	}
+	model.loadActiveChatSession()
+	if model.chatWorkspace.state.draft != "new local draft" || len(model.chatWorkspace.state.messages) != 2 {
+		t.Fatalf("reopened session lost draft or remote history: draft=%q messages=%d", model.chatWorkspace.state.draft, len(model.chatWorkspace.state.messages))
 	}
 }
