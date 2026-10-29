@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"g0litellama/pkg/apiclient"
+	"g0litellama/tui/apidata"
 	"g0litellama/tui/clientstate"
 )
 
@@ -100,6 +101,34 @@ func TestUserActionsPerformNoBlockingIO(t *testing.T) {
 			run: func(t *testing.T, m Model) Model {
 				(&m).persistChatStreamTerminal(m.activeChatSessionID(), "final", "")
 				return m
+			},
+		},
+		{
+			name: "chat_sessions.go createChatSession",
+			run: func(t *testing.T, m Model) Model {
+				(&m).createChatSession()
+				return m
+			},
+		},
+		{
+			name: "chat_sessions.go selectChatSession",
+			run: func(t *testing.T, m Model) Model {
+				(&m).selectChatSession("session-other")
+				return m
+			},
+		},
+		{
+			name: "chat_sessions.go closeChatSession",
+			run: func(t *testing.T, m Model) Model {
+				(&m).closeChatSession(m.activeChatSessionID())
+				return m
+			},
+		},
+		{
+			name: "page_chat.go runChatCommand rename",
+			run: func(t *testing.T, m Model) Model {
+				next, _ := m.runChatCommand("/rename renamed")
+				return next
 			},
 		},
 		{
@@ -350,5 +379,40 @@ func TestActionCommandsUseModelContext(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancelling the model context did not interrupt the request")
+	}
+}
+
+// Confirming the zombie prompt used to kill processes and POST recovery
+// confirmations inside Update, freezing the TUI on a blackholed core.
+func TestZombieKillRunsOffEventLoop(t *testing.T) {
+	core := newFakeCore(t)
+	core.recovery = []apidata.RecoveryCandidate{
+		{ConfirmationID: "c-1", Port: 9482, PID: 4242, Command: "litert-lm serve", Killable: true},
+	}
+	model := sized(t, newTestModel(t, core))
+	if len(model.zombiePrompt) != 1 {
+		t.Fatalf("zombiePrompt = %+v, want one candidate", model.zombiePrompt)
+	}
+	core.stall()
+	before := core.requestCount()
+
+	start := time.Now()
+	next, cmd, handled := model.confirmZombieKill()
+	elapsed := time.Since(start)
+
+	if !handled {
+		t.Fatal("confirmZombieKill reported the prompt unhandled")
+	}
+	if elapsed > updateBudget {
+		t.Fatalf("confirmZombieKill blocked for %v; it must hand the kill to a tea.Cmd", elapsed)
+	}
+	if got := core.requestCount() - before; got != 0 {
+		t.Fatalf("confirmZombieKill issued %d requests on the event loop; want 0", got)
+	}
+	if cmd == nil {
+		t.Fatal("confirmZombieKill returned no command")
+	}
+	if len(next.zombiePrompt) != 0 {
+		t.Fatal("modal stayed open after confirming")
 	}
 }

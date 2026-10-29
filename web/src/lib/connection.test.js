@@ -260,4 +260,23 @@ describe('applyTargetedUpdates', () => {
     };
     expect(await applyTargetedUpdates(client, snapshot, [])).toBe(snapshot);
   });
+
+  test('a readiness target refreshes only the readiness projection', async () => {
+    const requested = [];
+    const client = {
+      request: async (path) => {
+        requested.push(path);
+        if (path === '/g0litellama/v1/backend-readiness') {
+          return { backends: [{ runtime: 'llamacpp', backend: 'metal', state: 'available' }], doctorMessages: ['ok'], revision: 4 };
+        }
+        throw new Error(`unexpected request ${path}`);
+      },
+    };
+
+    const next = await applyTargetedUpdates(client, baseSnapshot(), ['/g0litellama/v1/backend-readiness']);
+
+    expect(requested).toEqual(['/g0litellama/v1/backend-readiness']);
+    expect(next.readiness.revision).toBe(4);
+    expect(next.readiness.backends[0]).toMatchObject({ runtime: 'llamacpp', backend: 'metal', state: 'available' });
+  });
 });

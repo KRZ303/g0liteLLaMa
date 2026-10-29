@@ -767,42 +767,60 @@ async function openBenchmarks(page: Page, options: WorkspaceOptions = {}) {
   return { workspace, benchmarks };
 }
 
-async function installNativeDirectoryMock(page: Page, results: string[]): Promise<void> {
-  await page.addInitScript((directoryResults) => {
-    const host = window as typeof window & Record<string, any>;
-    let callbackID = 0;
-    host.__nativeDirectoryResults = [...directoryResults];
-    host.__nativeInvokeCalls = [];
-    host.__TAURI_INTERNALS__ = {
-      transformCallback: (callback: (event: unknown) => void) => {
-        callbackID += 1;
-        host[`__nativeCallback${callbackID}`] = callback;
-        return callbackID;
-      },
-      unregisterCallback: (id: number) => { delete host[`__nativeCallback${id}`]; },
-      invoke: async (command: string) => {
-        host.__nativeInvokeCalls.push(command);
-        if (command === 'plugin:event|listen') return 1;
-        if (command === 'plugin:event|unlisten') return undefined;
-        if (command === 'select_directory') {
-          const result = host.__nativeDirectoryResults.shift();
-          if (result === '__reject__') throw new Error('native directory picker unavailable');
-          if (result === '__reject_string__') throw 'desktop command is unavailable from this origin';
-          return result === '__cancel__' ? null : result;
-        }
-        return undefined;
-      },
-    };
-    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
-  }, results);
+const nativeTestToken = 'N'.repeat(43);
+
+async function installNativeDirectoryMock(page: Page, results: string[]) {
+  const calls = { exchanges: 0, selections: [] as Array<{ bearer: string; cookie: string }> };
+  const headers = {
+    'access-control-allow-origin': frontendOrigin,
+    'access-control-allow-credentials': 'true',
+    'access-control-allow-headers': 'authorization,content-type',
+    'access-control-allow-methods': 'POST,OPTIONS',
+  };
+  await page.route(`${backendOrigin}/g0litellama/v1/desktop/session`, async (route) => {
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers });
+      return;
+    }
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().headers().authorization).toBe(`Bearer ${nativeTestToken}`);
+    calls.exchanges += 1;
+    await page.context().addCookies([
+      { name: 'g0litellama_session', value: nativeTestToken, url: backendOrigin, httpOnly: true, sameSite: 'Strict' },
+      { name: 'g0litellama_desktop', value: '1', url: backendOrigin, sameSite: 'Strict' },
+    ]);
+    await route.fulfill({ status: 204, headers });
+  });
+  await page.route(`${backendOrigin}/g0litellama/v1/desktop/native/select-directory`, async (route) => {
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers });
+      return;
+    }
+    expect(route.request().method()).toBe('POST');
+    const requestHeaders = await route.request().allHeaders();
+    const bearer = requestHeaders.authorization ?? '';
+    const cookie = requestHeaders.cookie ?? '';
+    expect(bearer === `Bearer ${nativeTestToken}` || cookie.includes(`g0litellama_session=${nativeTestToken}`)).toBe(true);
+    calls.selections.push({ bearer, cookie });
+    const result = results.shift();
+    await route.fulfill({
+      status: result === '__reject__' ? 500 : 200,
+      contentType: 'application/json',
+      headers,
+      body: JSON.stringify(result === '__reject__'
+        ? { error: 'select directory failed' }
+        : { path: result === '__cancel__' ? null : result }),
+    });
+  });
+  return calls;
 }
 
-async function openResources(page: Page, options: WorkspaceOptions = {}) {
+async function openResources(page: Page, options: WorkspaceOptions = {}, native = false) {
   await installMockWebSocket(page);
   await mockHealth(page);
   const workspace = await mockWorkspace(page, options);
   const resources = await mockResources(page, workspace);
-  await page.goto('/resources');
+  await page.goto(native ? `/resources#g0token=${nativeTestToken}` : '/resources');
   await expect(page.getByText('Service connected', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Storage' })).toBeVisible();
   return { workspace, resources };
@@ -1157,11 +1175,12 @@ test('Resources controls reuse tasks, validate confirmations, and recover after 
 });
 
 test('Resources native picker, hide/Show, and SSE reconnect converge through typed APIs', async ({ page }) => {
-  await installNativeDirectoryMock(page, ['/Volumes/Native Model Store', '__cancel__', '__reject__', '__reject_string__']);
+  const native = await installNativeDirectoryMock(page, ['/Volumes/Native Model Store', '__cancel__', '__reject__']);
   const { workspace, resources } = await openResources(page, {
     sseAction: { id: 'resource-progress', type: 'task:progress', source: 'task', payload: { taskId: 'model-active' } },
     sseUniqueRevisions: true,
-  });
+  }, true);
+  await expect.poll(() => native.exchanges).toBe(1);
   const modelFolder = page.locator('.path-card').filter({ has: page.getByRole('heading', { name: 'Model folder' }) });
   const browse = modelFolder.getByRole('button', { name: 'Browse…' });
   await browse.click();
@@ -1172,10 +1191,9 @@ test('Resources native picker, hide/Show, and SSE reconnect converge through typ
   await expect(modelFolder.getByLabel('Model folder path')).toHaveValue('/Volumes/Native Model Store');
   expect(resources.calls.hostPatches).toHaveLength(patchCount);
   await browse.click();
-  await expect(modelFolder.getByRole('alert')).toContainText('native directory picker unavailable');
-  await expect(page.getByLabel('Local feedback')).toContainText('native directory picker unavailable');
-  await browse.click();
-  await expect(modelFolder.getByRole('alert')).toContainText('desktop command is unavailable from this origin');
+  await expect(modelFolder.getByRole('alert')).toContainText('select directory failed');
+  await expect(page.getByLabel('Local feedback')).toContainText('select directory failed');
+  expect(native.selections).toHaveLength(3);
 
   const embedding = page.locator('.model-card').filter({ hasText: 'qwen3-embedding-iq4-mungert' });
   await expect(embedding.getByRole('button', { name: 'Cancel' })).toBeVisible();
@@ -1203,6 +1221,25 @@ test('Resources native picker, hide/Show, and SSE reconnect converge through typ
   });
   await expect(embedding.getByText('present', { exact: true })).toBeVisible();
   await expect(embedding.getByText('SHA-256 verified')).toBeVisible();
+});
+
+test('desktop session survives reload without exposing the session cookie', async ({ page }) => {
+  const native = await installNativeDirectoryMock(page, ['/Volumes/Reloaded Models']);
+  await openResources(page, {}, true);
+  await expect.poll(() => native.exchanges).toBe(1);
+  await expect(page).toHaveURL(`${frontendOrigin}/resources`);
+  expect(await page.evaluate(() => document.cookie)).not.toContain(nativeTestToken);
+  expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain(nativeTestToken);
+
+  await page.reload();
+  await expect(page.getByText('Service connected', { exact: true })).toBeVisible();
+  const modelFolder = page.locator('.path-card').filter({ has: page.getByRole('heading', { name: 'Model folder' }) });
+  await modelFolder.getByRole('button', { name: 'Browse…' }).click();
+  await expect(modelFolder.getByLabel('Model folder path')).toHaveValue('/Volumes/Reloaded Models');
+  expect(native.exchanges).toBe(1);
+  expect(native.selections).toHaveLength(1);
+  expect(native.selections[0].bearer).toBe('');
+  expect(native.selections[0].cookie).toContain(`g0litellama_session=${nativeTestToken}`);
 });
 
 test('keyboard-only navigation reaches every stable destination', async ({ page }) => {

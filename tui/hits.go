@@ -99,21 +99,25 @@ func (m Model) buttonPressed(action string, payload string) bool {
 }
 
 func (m Model) buttonHitRegistry() []buttonHit {
-	hits := []buttonHit{}
-
 	if m.contextMenu != nil {
 		return m.contextMenuHits()
 	}
+	if m.commandPalette.Open {
+		return m.commandPaletteHits()
+	}
+	// A modal owns the whole mouse surface: the footer behind it must not stay
+	// clickable while the prompt or confirmation is open.
+	if len(m.zombiePrompt) > 0 {
+		return m.zombiePromptHits()
+	}
+	if m.setupWorkspace.setupConfirm != nil {
+		return m.setupConfirmationHits()
+	}
 
+	hits := []buttonHit{}
 	frame := m.shellFrame()
 	hits = append(hits, frame.Hits...)
 
-	if len(m.zombiePrompt) > 0 {
-		return append(hits, m.zombiePromptHits()...)
-	}
-	if m.setupWorkspace.setupConfirm != nil {
-		return append(hits, m.setupConfirmationHits()...)
-	}
 	if m.setupWorkspace.setupEdit != nil {
 		return append(hits, m.setupEditHits()...)
 	}
@@ -245,7 +249,6 @@ func (m Model) shellFrame() Frame {
 
 func (m Model) chatExplicitHits() []buttonHit {
 	hits := []buttonHit{}
-	m.refreshChatSnapshot()
 	sessions := m.localChatSessionsSnapshot()
 
 	if len(sessions) > 0 {

@@ -64,4 +64,20 @@ func (s *Server) registerNativeRoutes(mux *http.ServeMux) {
 			route.handler(s, w, r)
 		})
 	}
+	s.registerDesktopNativeRoutes(mux)
+}
+
+// registerDesktopNativeRoutes adds the shell-only routes. A page hosted by the
+// desktop shell loads from the core origin and cannot use shell IPC, so the
+// native commands are ordinary core routes.
+func (s *Server) registerDesktopNativeRoutes(mux *http.ServeMux) {
+	if s.nativeHost == nil {
+		return
+	}
+	mux.HandleFunc(nativeSelectDirectoryPath, func(w http.ResponseWriter, r *http.Request) {
+		s.handleNativeSelectDirectory(w, r)
+	})
+	mux.HandleFunc(nativeQuitPath, func(w http.ResponseWriter, r *http.Request) {
+		s.handleNativeQuit(w, r)
+	})
 }

@@ -511,3 +511,157 @@ func TestCommandTimeoutUsesContext(t *testing.T) {
 		t.Fatal("timeout probe succeeded")
 	}
 }
+
+func TestManagedProbeRetriesTransientInferenceFailure(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "runtime-config", "backends.json")
+	managed := managedRuntimeFixture(t, root, "gemma4-e2b")
+	registry := filepath.Join(root, "registry")
+	registeredModel := filepath.Join(registry, "gemma4-e2b", "model.litertlm")
+	attempts := 0
+	prober := New(Config{
+		BackendConfigPath: path,
+		ManagedLiteRT: func(context.Context) (ManagedRuntime, error) {
+			return managed, nil
+		},
+		RunCommand: func(_ context.Context, _ string, args []string) (string, error) {
+			switch args[0] {
+			case "list":
+				listing := "Listing models in: " + registry + "\nID SIZE\n"
+				if _, err := os.Stat(registeredModel); err == nil {
+					listing += "gemma4-e2b 1 GB\n"
+				}
+				return listing, nil
+			case "import":
+				if err := os.MkdirAll(filepath.Dir(registeredModel), 0o755); err != nil {
+					return "", err
+				}
+				contents, err := os.ReadFile(args[1])
+				if err != nil {
+					return "", err
+				}
+				return "imported", os.WriteFile(registeredModel, contents, 0o644)
+			}
+			attempts++
+			if attempts < managedProbeAttempts {
+				return "transient failure", errors.New("inference failed")
+			}
+			return managedProbeSentinel + "\n", nil
+		},
+	})
+	if err := prober.Run(context.Background(), Request{Managed: []ManagedProbe{{Runtime: "litert", Backend: "cpu"}}}); err != nil {
+		t.Fatalf("managed probe with transient failure: %v", err)
+	}
+	if attempts != managedProbeAttempts {
+		t.Fatalf("inference attempts = %d, want %d", attempts, managedProbeAttempts)
+	}
+	status, err := runtimeconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evidence, ok := status.AuthoritativeResult("litert", "cpu"); !ok || !evidence.Working {
+		t.Fatalf("authoritative evidence = %#v ok=%v, want success", evidence, ok)
+	}
+}
+
+func TestManagedProbeClearsEvidenceOnlyAfterConfirmingFailures(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "runtime-config", "backends.json")
+	managed := managedRuntimeFixture(t, root, "gemma4-e2b")
+	registry := filepath.Join(root, "registry")
+	registeredModel := filepath.Join(registry, "gemma4-e2b", "model.litertlm")
+	attempts := 0
+	prober := New(Config{
+		BackendConfigPath: path,
+		ManagedLiteRT: func(context.Context) (ManagedRuntime, error) {
+			return managed, nil
+		},
+		RunCommand: func(_ context.Context, _ string, args []string) (string, error) {
+			switch args[0] {
+			case "list":
+				listing := "Listing models in: " + registry + "\nID SIZE\n"
+				if _, err := os.Stat(registeredModel); err == nil {
+					listing += "gemma4-e2b 1 GB\n"
+				}
+				return listing, nil
+			case "import":
+				if err := os.MkdirAll(filepath.Dir(registeredModel), 0o755); err != nil {
+					return "", err
+				}
+				contents, err := os.ReadFile(args[1])
+				if err != nil {
+					return "", err
+				}
+				return "imported", os.WriteFile(registeredModel, contents, 0o644)
+			}
+			attempts++
+			return "persistent failure", errors.New("inference failed")
+		},
+	})
+	if err := prober.Run(context.Background(), Request{Managed: []ManagedProbe{{Runtime: "litert", Backend: "cpu"}}}); err == nil {
+		t.Fatal("persistent managed probe failure succeeded")
+	}
+	if attempts != managedProbeAttempts {
+		t.Fatalf("inference attempts = %d, want %d", attempts, managedProbeAttempts)
+	}
+	status, err := runtimeconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := status.AuthoritativeResult("litert", "cpu"); ok {
+		t.Fatal("persistent managed probe failure preserved evidence")
+	}
+}
+
+func TestManagedProbeCancellationStopsRetries(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "runtime-config", "backends.json")
+	managed := managedRuntimeFixture(t, root, "gemma4-e2b")
+	registry := filepath.Join(root, "registry")
+	registeredModel := filepath.Join(registry, "gemma4-e2b", "model.litertlm")
+	ctx, cancel := context.WithCancel(context.Background())
+	attempts := 0
+	prober := New(Config{
+		BackendConfigPath: path,
+		ManagedLiteRT: func(context.Context) (ManagedRuntime, error) {
+			return managed, nil
+		},
+		RunCommand: func(commandCtx context.Context, _ string, args []string) (string, error) {
+			switch args[0] {
+			case "list":
+				listing := "Listing models in: " + registry + "\nID SIZE\n"
+				if _, err := os.Stat(registeredModel); err == nil {
+					listing += "gemma4-e2b 1 GB\n"
+				}
+				return listing, nil
+			case "import":
+				if err := os.MkdirAll(filepath.Dir(registeredModel), 0o755); err != nil {
+					return "", err
+				}
+				contents, err := os.ReadFile(args[1])
+				if err != nil {
+					return "", err
+				}
+				return "imported", os.WriteFile(registeredModel, contents, 0o644)
+			}
+			attempts++
+			cancel()
+			<-commandCtx.Done()
+			return "canceled", commandCtx.Err()
+		},
+	})
+	if err := prober.Run(ctx, Request{Managed: []ManagedProbe{{Runtime: "litert", Backend: "cpu"}}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("managed probe error = %v, want context canceled", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("inference attempts = %d, want 1", attempts)
+	}
+}
+
+func TestMarkRejectsWorkingResultWithoutCommand(t *testing.T) {
+	prober := New(Config{BackendConfigPath: filepath.Join(t.TempDir(), "backends.json")})
+	err := prober.Mark(context.Background(), Result{Runtime: "llamacpp", Backend: "cpu", Working: true, Output: "ok"})
+	if err == nil || !strings.Contains(err.Error(), "non-empty command") {
+		t.Fatalf("mark error = %v, want command requirement", err)
+	}
+}

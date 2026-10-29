@@ -66,6 +66,12 @@ func (s *Server) handleMainModelRerank(w http.ResponseWriter, r *http.Request) b
 	if r.Method != http.MethodPost || s.runnerController == nil {
 		return false
 	}
+	// A body above the native cap cannot be inspected. Once it is read it
+	// cannot be replayed to the global proxy, so let the proxy own it whenever
+	// a dedicated reranking route is selected.
+	if s.runnerController.Snapshot().Routes["reranking"] != "" && r.ContentLength > maxNativeRequestBytes {
+		return false
+	}
 	body, err := readNativeRequestBody(w, r)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -232,9 +238,6 @@ func runChatRerankWithLimits(r *http.Request, runner control.RunnerSnapshot, req
 		return rerankResponse{}, fmt.Errorf("create chat rerank request: %w", err)
 	}
 	upstreamRequest.Header.Set("Content-Type", "application/json")
-	if authorization := r.Header.Get("Authorization"); authorization != "" {
-		upstreamRequest.Header.Set("Authorization", authorization)
-	}
 	upstreamResponse, err := client.Do(upstreamRequest)
 	if err != nil {
 		return rerankResponse{}, fmt.Errorf("main model rerank request: %w", err)
@@ -252,7 +255,7 @@ func runChatRerankWithLimits(r *http.Request, runner control.RunnerSnapshot, req
 		return rerankResponse{}, fmt.Errorf("main model rerank response too large")
 	}
 	if upstreamResponse.StatusCode < 200 || upstreamResponse.StatusCode >= 300 {
-		return rerankResponse{}, fmt.Errorf("main model returned %s: %s", upstreamResponse.Status, strings.TrimSpace(string(responseBody)))
+		return rerankResponse{}, fmt.Errorf("main model returned %s", upstreamResponse.Status)
 	}
 	var chatResponse chatRerankResponse
 	if err := json.Unmarshal(responseBody, &chatResponse); err != nil || len(chatResponse.Choices) == 0 {

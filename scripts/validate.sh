@@ -17,7 +17,9 @@ go vet ./...
 go test ./...
 go test -race ./internal/server ./internal/supervisor ./internal/store/...
 (cd tui && go vet ./... && go test ./... && go test -race ./clientstate/...)
+python3 scripts/check-rust-free.py
+scripts/check-desktop.sh
 python3 scripts/check-openapi.py
 python3 scripts/check-architecture.py
-python3 -m unittest tests.test_architecture_contract tests.test_openapi_contract
+python3 -m unittest tests.test_architecture_contract tests.test_openapi_contract tests.test_rust_free_contract
 git diff --check

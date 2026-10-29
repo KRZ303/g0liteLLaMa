@@ -13,3 +13,8 @@ printf 'Preserving models/\n'
 printf 'Running: git clean -xdf -e models/\n'
 
 git -C "$repo_root" clean -xdf -e models/
+
+# The Go desktop shell writes its binaries here. git clean removes them when the
+# ignore rules are in place; this line also covers a stale checkout.
+rm -rf "$repo_root/desktop/wails/bin"
+printf 'Removed the Go desktop shell build output: desktop/wails/bin\n'

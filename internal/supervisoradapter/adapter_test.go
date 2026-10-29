@@ -89,6 +89,28 @@ func TestRunnerControllerResolvesCurrentLiteRTDefaults(t *testing.T) {
 	}
 }
 
+func TestRunnerControllerCloseRunnerIgnoresCanceledRequestContext(t *testing.T) {
+	t.Parallel()
+
+	runtimeSupervisor := supervisor.New(supervisor.Config{DisableDefaultLiteRT: true})
+	controller := NewRunnerController(runtimeSupervisor)
+	if _, err := controller.CreateRunner(context.Background(), control.RunnerSpec{
+		ID: "close-me", Runtime: "llamacpp", Role: "main", Backend: "cpu",
+		Host: "127.0.0.1", Port: 9732, Upstream: "http://127.0.0.1:9732",
+	}); err != nil {
+		t.Fatalf("create runner: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := controller.CloseRunner(ctx, "close-me"); err != nil {
+		t.Fatalf("close runner with canceled context: %v", err)
+	}
+	if _, ok := runtimeSupervisor.Runner("close-me"); ok {
+		t.Fatal("runner record survived a close with a canceled request context")
+	}
+}
+
 func TestRunnerControllerPersistsCloseWithoutRemovingReplacementRoute(t *testing.T) {
 	t.Parallel()
 

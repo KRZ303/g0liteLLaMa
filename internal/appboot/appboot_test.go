@@ -62,10 +62,10 @@ func TestWaitForPathReportsStartupFailureDiagnostics(t *testing.T) {
 func TestLaunchModeDefaultsToHeadless(t *testing.T) {
 	t.Parallel()
 
-	if got, err := SelectMode(false, false, false); err != nil || got != ModeHeadless {
+	if got, err := SelectMode(false, false); err != nil || got != ModeHeadless {
 		t.Fatalf("default mode = %q, want headless (TUI is a separate binary)", got)
 	}
-	if got, err := SelectMode(true, false, false); err != nil || got != ModeHeadless {
+	if got, err := SelectMode(true, false); err != nil || got != ModeHeadless {
 		t.Fatalf("headless mode = %q, want headless", got)
 	}
 }

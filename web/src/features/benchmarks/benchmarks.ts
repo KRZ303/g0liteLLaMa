@@ -93,7 +93,9 @@ function normalizeBenchmarkRead(value: unknown): BenchmarkRead {
   const taskId = text(resultSource?.taskId);
   const role = text(reportSource?.role);
   const cases = array(reportSource?.cases).map((item) => normalizeCase(item));
-  const report = taskId !== '' && isRole(role) && cases.length === 12 ? {
+  const completeMetrics = ['durationMs', 'throughput', 'p50Ms', 'p95Ms', 'hitAt1', 'recallAt3', 'mrr', 'ndcgAt10']
+    .every((key) => typeof reportSource?.[key] === 'number' && Number.isFinite(reportSource[key]));
+  const report = taskId !== '' && isRole(role) && cases.length > 0 && completeMetrics ? {
     runnerId: text(reportSource?.runnerId),
     role,
     durationMs: finite(reportSource?.durationMs),

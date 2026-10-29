@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1923,4 +1924,149 @@ func zipArchiveWithModes(t *testing.T, files map[string]string, modes map[string
 		t.Fatal(err)
 	}
 	return buffer.Bytes()
+}
+
+func TestInstallKeepsReadPathsAvailableDuringLongCommand(t *testing.T) {
+	root := t.TempDir()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var commands atomic.Int64
+	installer := New(Config{
+		Root: root, GOOS: "darwin", GOARCH: "arm64",
+		LookupPath: func(string) (string, error) { return "/usr/bin/uv", nil },
+		RunCommand: func(ctx context.Context, _ string, _ []string, _ []string) error {
+			commands.Add(1)
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+		InspectCommand: func(context.Context, string, []string, []string) (string, error) {
+			return "", errors.New("inspection is not available in this test")
+		},
+	})
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := installer.Install(context.Background(), "litert-macos-arm64")
+		first <- err
+	}()
+	<-started
+
+	// A second mutation must wait for the first install to finish.
+	second := make(chan error, 1)
+	go func() {
+		_, err := installer.Install(context.Background(), "litert-macos-arm64")
+		second <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if got := commands.Load(); got != 1 {
+		t.Fatalf("concurrent install commands = %d, want 1", got)
+	}
+
+	// Reads must not wait for the multi-minute install command.
+	listed := make(chan error, 1)
+	go func() {
+		_, err := installer.List(context.Background())
+		listed <- err
+	}()
+	select {
+	case err := <-listed:
+		if err != nil {
+			t.Fatalf("list during install: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("list blocked behind the install command")
+	}
+
+	selected := make(chan error, 1)
+	go func() {
+		_, err := installer.SelectedLiteRT(context.Background())
+		selected <- err
+	}()
+	select {
+	case <-selected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("selected runtime lookup blocked behind the install command")
+	}
+
+	close(release)
+	if err := <-first; err == nil {
+		t.Fatal("first install succeeded without a valid runtime")
+	}
+	if err := <-second; err == nil {
+		t.Fatal("second install succeeded without a valid runtime")
+	}
+}
+
+func TestExtractZipRejectsWriteThroughSymlink(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "archive.zip")
+	if err := os.WriteFile(archive, zipArchive(t, map[string]string{"link/payload": "payload"}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	budget := maxManagedExtractedBytes
+	if err := extractZip(archive, root, &budget); err == nil {
+		t.Fatal("extractZip accepted write through symlink")
+	}
+}
+
+func TestExtractZipRejectsExistingSymlinkTarget(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../outside", filepath.Join(root, "bin", "lib.dylib")); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "archive.zip")
+	if err := os.WriteFile(archive, zipArchive(t, map[string]string{"bin/lib.dylib": "overwritten"}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	budget := maxManagedExtractedBytes
+	if err := extractZip(archive, root, &budget); err == nil {
+		t.Fatal("extractZip accepted a symlink entry target")
+	}
+}
+
+func TestSafeArchivePathRejectsWindowsNames(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{
+		`bin\payload.dll`,
+		"bin/payload.dll:stream",
+		`C:\payload.dll`,
+		"bin/payload\x00.dll",
+	} {
+		if _, err := safeArchivePath(root, name); err == nil {
+			t.Fatalf("safeArchivePath accepted %q", name)
+		}
+	}
+	if _, err := safeArchivePath(root, "bin/payload.dll"); err != nil {
+		t.Fatalf("safeArchivePath rejected a portable name: %v", err)
+	}
+}
+
+func TestExtractionBudgetRejectsOversizedEntry(t *testing.T) {
+	root := t.TempDir()
+	budget := int64(4)
+	header := &tar.Header{Name: "bin/payload", Typeflag: tar.TypeReg, Mode: 0o644, Size: 5}
+	if err := extractTarEntryBudget(root, header, strings.NewReader("hello"), &budget); err == nil {
+		t.Fatal("extraction budget accepted an oversized entry")
+	}
+	if budget != 4 {
+		t.Fatalf("budget = %d, want unchanged", budget)
+	}
 }

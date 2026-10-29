@@ -25,3 +25,4 @@ try {
 
 Write-Host "Binary folder: $Folder"
 Write-Host "Run: $PSScriptRoot\debug-g0litellama.ps1"
+exit $LASTEXITCODE

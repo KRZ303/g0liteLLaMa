@@ -258,11 +258,15 @@ func (c RunnerController) CloseRunner(
 		return control.RunnerSnapshot{}, err
 	}
 	previous := c.supervisor.RunnerRegistry()
-	runner, err := c.supervisor.CloseRunner(ctx, id)
+	// Closing removes the runner record, so a client disconnect must not
+	// abort it midway. The shutdown path calls the supervisor directly and
+	// keeps its own bounded context.
+	closeCtx := context.WithoutCancel(ctx)
+	runner, err := c.supervisor.CloseRunner(closeCtx, id)
 	if err != nil {
 		return control.RunnerSnapshot{}, err
 	}
-	if err := c.persistChange(ctx, previous); err != nil {
+	if err := c.persistChange(closeCtx, previous); err != nil {
 		return control.RunnerSnapshot{}, err
 	}
 	return toControlRunnerSnapshot(runner), nil

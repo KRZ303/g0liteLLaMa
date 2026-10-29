@@ -211,17 +211,47 @@ func (s *Server) nativeWebSocketAPIResponse(
 			Code:    ErrCodeUnsupported,
 		})
 	}
+	if requestPath.Path == DesktopSessionPath {
+		// The capability exchange is intentionally unavailable through the
+		// tunnel: the tunnel cannot deliver Set-Cookie, and consuming the
+		// one-time capability here would burn it without authenticating the
+		// client.
+		return jsonAPIResponse(http.StatusNotImplemented, &ActionAPIError{
+			Status:  http.StatusNotImplemented,
+			Message: "desktop session exchange is not supported through api.request",
+			Code:    ErrCodeUnsupported,
+		})
+	}
 	requestURL := "http://g0litellama.local" + requestPath.RequestURI()
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, bytes.NewReader(body))
 	if err != nil {
 		return textAPIResponse(http.StatusBadRequest, err.Error()+"\n")
 	}
-	for key, value := range headers {
-		req.Header.Set(key, value)
-	}
+	req.Header = websocketAPIHeaders(headers)
 	rec := &apiResponseRecorder{header: make(http.Header)}
 	s.Handler().ServeHTTP(rec, req)
 	return rec.rawAPIResponse()
+}
+
+// websocketAPIAllowedHeaders are the only client headers that may cross the
+// api.request tunnel. Forwarding and cookie headers are dropped because a
+// tunnel client can forge them; the tunnel is not a trusted proxy hop.
+var websocketAPIAllowedHeaders = map[string]struct{}{
+	"accept":        {},
+	"authorization": {},
+	"content-type":  {},
+}
+
+func websocketAPIHeaders(headers map[string]string) http.Header {
+	filtered := make(http.Header, len(headers))
+	for key, value := range headers {
+		canonical := strings.ToLower(strings.TrimSpace(key))
+		if _, ok := websocketAPIAllowedHeaders[canonical]; !ok {
+			continue
+		}
+		filtered.Set(canonical, value)
+	}
+	return filtered
 }
 
 type apiResponseRecorder struct {
@@ -339,9 +369,7 @@ func (s *Server) proxyWebSocketAPIRequest(
 		_ = writer.sendAPIError(message.ID, err.Error())
 		return
 	}
-	for key, value := range message.Headers {
-		request.Header.Set(key, value)
-	}
+	request.Header = websocketAPIHeaders(message.Headers)
 
 	client := &http.Client{
 		Transport:     s.proxy.Transport(),

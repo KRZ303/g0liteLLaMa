@@ -12,7 +12,7 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
   if ((-not [string]::IsNullOrWhiteSpace($Answer)) -and $Answer -notmatch "^(y|yes)$") {
     exit 1
   }
-  & winget install --id GoLang.Go --exact
+  & winget install --id GoLang.Go --exact --accept-package-agreements --accept-source-agreements
   if ($LASTEXITCODE -ne 0) {
     throw "Go installation failed with exit code $LASTEXITCODE"
   }

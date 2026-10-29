@@ -1,26 +1,126 @@
 # Desktop Acceptance Evidence
 
-Evidence is revision-specific. The WU-16 section records the current candidate.
+Evidence is revision-specific. The WU-16 section records the last accepted Tauri
+candidate. Everything from that generation describes `desktop/src-tauri`; the
+Rust shell has since been removed and replaced by the Wails v3 shell in
+`desktop/wails`. The October 29 receipt below covers the Wails source.
+No historical Tauri result carries forward as a current pass.
+
 The later platform and performance sections preserve historical receipts.
 WU-16 in [the roadmap](roadmap.md) records the September 26 candidate acceptance.
 Generated bundles, traces, models, runtimes, and databases stay outside Git.
 Canonical UI screenshots are deliberate tracked evidence under `docs/screenshots/current/`.
+Unprefixed desktop files remain historical Tauri captures.
+`wails-dashboard.png` is the October 29 native Wails capture described below.
 Signing, notarization, updater, store, telemetry, and autostart claims are absent.
 
-## Current Acceptance Boundary
+## October 29 Wails Migration Verification
 
-The September 6 review did not execute a native desktop or runtime acceptance run.
-Current instructions require an FHD-equivalent landscape display and live Tauri screenshot evidence.
-The user confirmed that the current Retina MacBook qualifies at its native scale.
-Record physical and logical dimensions separately; OS chrome and reserved areas reduce the content viewport.
-The historical narrow viewport checks below do not define supported layouts.
-Tauri starts maximized within the OS work area, with overflow prevention and a 1280x800 logical minimum window.
-Linux native bundle acceptance remains incomplete. Windows evidence below uses x64 emulation.
-Unsigned private packages do not require an updater, signing, or store publication.
-Native lifecycle and UI evidence still apply to every platform claimed by a candidate.
+The source migration is committed on `wails_to_go`.
+The implementation candidate is `ff458194b1b258d2449d5b60415a8b8cb0a00a22`.
+`4e2f305` checkpoints the previous working tree, including separate WU-18 remediation.
+`b1151b3` fixes reload-safe authentication; `ff45819` completes shell and build integration.
+This receipt does not accept WU-18, reactivate WU-17, or publish a release.
+
+The packaged macOS arm64 shell was built from clean candidate `ff45819`.
+`go version -m` confirms `production,webassets`, that revision, and `vcs.modified=false`.
+Its bundle includes the desktop executable, standalone CLI, icon, and `Info.plist`.
+The standalone CLI is not a child service for the desktop shell.
+The shell hosts the core in-process and exposes authenticated native commands.
+
+### Automated verification
+
+All commands below passed during migration completion:
+
+- `PYTHONDONTWRITEBYTECODE=1 scripts/validate.sh`, including root/TUI Go tests, targeted race tests, separate shell checks, OpenAPI, architecture, migration guards, and 25 Python tests.
+- `bun run web:check`: zero errors and warnings.
+- `bun run web:test`: 71 tests passed.
+- `bun run web:e2e --grep-invert 'Resources native picker|desktop session survives'`: 58 tests passed.
+- `bun run web:e2e --grep 'Resources native picker|desktop session survives'`: two tests passed.
+- `bun run e2e:tui`: all 47 rendered tests passed.
+- `(cd desktop/wails && GOWORK=off go test -tags private_mac_apis ./...)`.
+- `(cd desktop/wails && GOWORK=off go test -tags production,private_mac_apis ./...)`.
+- `scripts/build-desktop.sh /tmp/g0litellama-wails-migration aarch64-apple-darwin`.
+- `scripts/desktop-packaged-smoke.sh aarch64-apple-darwin /tmp/g0litellama-wails-migration/desktop-aarch64-apple-darwin/g0liteLLaMa.app`.
+- `scripts/desktop-lifecycle-e2e.sh`: one process, one loopback listener, no child core, clean SIGTERM, and no residue.
+
+A fresh development launch passed with `web/dist` temporarily absent.
+`desktop.sh` built without generated UI assets, Vite returned `200`, and the unauthenticated core returned `401`.
+The wrapper stopped its shell and Vite, then the test restored the original generated assets.
+
+Windows amd64 and arm64 cross-compilation passed with `GOOS=windows`, `CGO_ENABLED=0`, and `production,webassets`.
+An additional amd64 build with `-ldflags '-H windowsgui'` produced a PE GUI executable.
+Cross-compilation does not establish native Windows behavior.
+
+### Native macOS observations
+
+The development shell used Vite on `127.0.0.1:5173` and a core on `127.0.0.1:9379`.
+Computer Use operated the real Wails window on macOS 27.0.1 and Apple M2 Pro arm64.
+The development observations used the source later committed as candidate `ff45819`.
+The production observations used the clean candidate bundle directly.
+
+Confirmed observations:
+
+- Dashboard and Resources rendered with Service connected.
+- The macOS directory dialog opened through Browse; cancellation preserved the displayed path.
+- Reload kept authentication and native Browse controls in both development and production.
+- A native inspector request without a bearer header returned health `200` through the HttpOnly cookie.
+- The fragment was absent and `document.cookie` could not read the session secret.
+- Cmd+W and the native close button hid the fixed window while the listener remained.
+- A second launch restored the same window; the listener retained the same owning PID.
+- Cmd+Q exited and removed the listener.
+- An invalid disposable application home displayed the native startup-failure dialog. Its Quit button exited with status `1` and left no listener.
+- The opt-in native WebKit inspector opened after navigation.
+- The native inspector console confirmed Vite connected successfully.
+- The production context menu offered Reload without Inspect Element, and production excluded the private helper.
+
+The display measured 1512x982 logical pixels, with 3024x1964 physical pixels at 2x scale.
+Its usable area measured 1454x949 logical pixels at Cocoa origin (58,0).
+The observed window measured 1279x851 logical pixels at (145,49).
+The settled webview viewport measured 1279x820; horizontal overflow was false.
+These are observed native dimensions, not a 1920x1080 logical requirement.
+
+`docs/screenshots/current/wails-dashboard.png` is a native WebKit app-surface capture.
+Computer Use selected `.app-shell` and invoked Capture Screenshot in the native inspector.
+The PNG measures 2560x1642 and excludes window chrome.
+The image was inspected for clipped/transitional content and private data.
+Historical unprefixed screenshots remain Tauri evidence.
+
+### Production startup and memory
+
+Three background starts used clean candidate `ff45819`, an application-home override, and the configured model catalog.
+The timer stopped when the core logged its listening origin; it did not measure the first interactive paint.
+RSS was sampled five seconds after readiness and covers only the shell/core process, excluding WebKit helpers.
+No inference runner was launched.
+
+- Run 1: listener 4949.74 ms; shell RSS 108,608 KiB.
+- Run 2: listener 4881.94 ms; shell RSS 112,176 KiB.
+- Run 3: listener 4877.09 ms; shell RSS 111,888 KiB.
+
+Median listener startup was 4881.94 ms; median shell RSS was 111,888 KiB.
+This exceeds the historical 300–650 ms soft startup target.
+Model verification remains synchronous; the migration preserves checksum validation.
+The RSS scope differs from the historical controller-plus-sidecar measurements, so no memory improvement is claimed.
+
+### Scope and remaining platform evidence
+
+Independent review accepted the authentication, lifecycle, inspector, packaging, and migration-guard source without blocking findings.
+No first-party Rust/Cargo project or Tauri frontend dependency remains.
+Rust-built frontend tools remain third-party build dependencies and require no local Rust compiler.
+
+Native Windows/Linux builds and first-run UI checks remain unverified.
+PowerShell execution was unavailable on this host.
+Native status-menu Show/Hide/Quit actions were not exercised; the tool did not expose the macOS status item.
+Close, restoration, and Cmd+Q were verified separately.
+No fresh screen-reader or physical inference acceptance is claimed.
+The build emits upstream macOS object/deployment-version warnings; older macOS compatibility is not established.
+Signing, installers, updater, and publication remain outside this migration receipt.
+WU-13, WU-17, and the existing WU-18 review boundary remain unchanged.
 
 ### WU-15 Native Contract Verification — 2026-09-26
 
+This receipt describes the Tauri shell, which has since been removed. Keep it as
+historical evidence only.
 These observations used `c9202c5` with the WU-15 diff on macOS 26.6.2, Apple M2 Pro arm64.
 They establish the UI contract; WU-16 must bind release acceptance to one committed source revision.
 The live Tauri MCP connected to the debug application and its isolated Go service.
@@ -61,7 +161,11 @@ The WU-16 receipt below records the later native acceptance checks.
 The final automated checks passed: validator, 47 rendered TUI tests, 65 web tests, 60 browser tests, and 20 Rust tests.
 Svelte, production build, desktop configuration, six bridge tests, TypeScript, and whitespace checks also passed.
 
-## WU-16 Candidate Receipt — 2026-09-26 — Accepted
+## WU-16 Candidate Receipt — 2026-09-26 — Accepted (Tauri shell, historical)
+
+Accepted for the removed Tauri shell only. The source revision, artifact hashes,
+and runtime results below remain valid for that build; they describe neither the
+current tree nor the Wails shell.
 
 Tested source: `a1be33b069d09a48b20290b9145bb370472b898e` on `main`.
 WU-15 was independently accepted and archived before this candidate was declared from a clean checkout.
@@ -252,7 +356,10 @@ Generated bundles and deliberate raw receipts remain under ignored `dist/` paths
 `dist/wu16-evidence/` contains the measurement source, JSON, logs, sealed probe record, hashes, and candidate screenshot.
 No generated artifact or private key is staged for Git.
 
-## Platform matrix
+## Platform matrix (Tauri shell, historical)
+
+Every row below describes the removed Tauri build. Re-derive each platform claim
+against the Wails shell before using it as current evidence.
 
 | Platform | Build | Native lifecycle and UI | Status |
 | --- | --- | --- | --- |
@@ -268,6 +375,25 @@ CLI release directory. `scripts/build-release.*` continue to produce Go-only
 TUI/headless/API executables without the `webassets` build tag.
 
 ## Security review
+
+The Wails shell keeps these properties:
+
+- The session token is minted in-process and handed to the page only in the URL
+  fragment. The frontend strips it from history before the first request and
+  keeps it in memory for the document lifetime.
+- The page exchanges its fragment token for an HttpOnly SameSite=Strict cookie.
+  HTTP and WebSocket requests accept that cookie after reload. The initial
+  document can also use the bearer header or `g0session.<token>` subprotocol.
+- No token value is logged, persisted in application state, stored in browser
+  storage, or placed in a query string. The cookie is HttpOnly and session-only.
+- The shell exposes exactly two native commands, folder selection and quit, and
+  both are authenticated core routes that exist only while a native host is
+  registered.
+- The core binds loopback only and rejects untrusted origins; the development
+  origin must be one exact HTTP loopback origin whose host literal matches the
+  core host.
+
+The bullets below describe the removed Tauri shell. They are historical.
 
 - CSP defaults to self, allows only exact loopback HTTP/WebSocket connection
   targets, and contains no remote HTTPS source or `unsafe-eval`.
@@ -356,10 +482,11 @@ guardrail.
 
 ## Release checklist
 
-Follow WU-16 candidate acceptance and WU-17 distribution in [the roadmap](roadmap.md).
+Follow the October 28 Wails port entry and WU-17 distribution in [the roadmap](roadmap.md).
 Record the exact candidate, artifact hashes, platform, commands, results, and exclusions.
 Do not carry the historical platform results forward as a current pass.
+Re-capture the UI evidence through a current shell path before claiming desktop screenshots.
 Verify native tray/window behavior, OS warnings, and VoiceOver/Narrator order on claimed desktop platforms.
 Use the supported landscape boundary and record logical dimensions and device scale.
-Preserve canonical screenshots and deliberate receipts.
+Preserve deliberate receipts.
 Remove only task-created temporary artifacts and processes after verification.

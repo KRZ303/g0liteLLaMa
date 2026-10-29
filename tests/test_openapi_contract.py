@@ -1,4 +1,5 @@
 import shutil
+import json
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,14 @@ FIXTURE_FILES = (
 
 
 class OpenAPIContractTest(unittest.TestCase):
+    def test_desktop_authentication_declares_reload_cookie(self):
+        contract = json.loads((ROOT / "docs/openapi/g0litellama.openapi.json").read_text())
+        self.assertEqual(contract["components"]["securitySchemes"]["DesktopSessionCookie"]["in"], "cookie")
+        self.assertEqual(contract["components"]["securitySchemes"]["DesktopSessionCookie"]["name"], "g0litellama_session")
+        alternatives = contract["x-g0litellama-mode-security"]["desktop"]["security"]
+        self.assertIn({"DesktopSessionBearer": []}, alternatives)
+        self.assertIn({"DesktopSessionCookie": []}, alternatives)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)

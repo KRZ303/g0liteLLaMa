@@ -1,6 +1,22 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, mock, test } from 'bun:test';
 
-import {
+// The desktop shell authenticates every request with the fragment token. Mock
+// the session module so the transport assertions do not depend on browser
+// history or on test-file ordering.
+const SESSION_TOKEN = 'C'.repeat(43);
+let activeToken = SESSION_TOKEN;
+mock.module(new URL('../session.ts', import.meta.url).pathname, () => ({
+  consumeNativeToken: () => activeToken,
+  nativeSessionToken: () => activeToken,
+  nativeSessionHeaders: () => (activeToken === '' ? {} : { Authorization: `Bearer ${activeToken}` }),
+  isNativeSession: () => activeToken !== '',
+}));
+
+afterEach(() => {
+  activeToken = SESSION_TOKEN;
+});
+
+const {
   ApiError,
   createApiClient,
   invalidationTargetsForAction,
@@ -8,7 +24,7 @@ import {
   streamingFetch,
   subscribeEvents,
   subscribeLogsAndStatus,
-} from './index';
+} = await import('./index');
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -29,6 +45,20 @@ describe('fetch client', () => {
     expect(request.input).toBe('http://127.0.0.1:49152/g0litellama/v1/state');
     expect(request.init.credentials).toBe('include');
     expect(request.init.signal).toBe(controller.signal);
+    expect(new Headers(request.init.headers).get('authorization')).toBe(`Bearer ${SESSION_TOKEN}`);
+
+    let overrideHeaders;
+    const overridden = createApiClient({
+      baseOrigin: 'http://127.0.0.1:49152',
+      fetch: async (_input, init) => {
+        overrideHeaders = new Headers(init.headers);
+        return Response.json({ ok: true });
+      },
+    });
+    await overridden.request('/g0litellama/v1/health', {
+      headers: { authorization: 'Bearer caller-supplied' },
+    });
+    expect(overrideHeaders.get('authorization')).toBe('Bearer caller-supplied');
 
     const aborted = createApiClient({
       baseOrigin: 'http://127.0.0.1:49152',
@@ -84,7 +114,7 @@ describe('fetch client', () => {
   });
 });
 
-test('SSE retries from last committed revision and invalidates targeted reads', async () => {
+test('SSE advances the revision and survives a consumer callback failure', async () => {
   const abort = new AbortController();
   const urls = [];
   const invalidations = [];
@@ -121,14 +151,15 @@ test('SSE retries from last committed revision and invalidates targeted reads', 
   });
 
   await subscription.done;
-  expect(urls.map((value) => new URL(value).searchParams.get('after'))).toEqual(['5', '5', '6']);
+  expect(urls.map((value) => new URL(value).searchParams.get('after'))).toEqual(['5', '6', '6']);
   expect(subscription.revision()).toBe(6);
-  expect(invalidations[1].targets).toEqual([
+  expect(invalidations[0].targets).toEqual([
     '/g0litellama/v1/state/runners',
     '/g0litellama/v1/status',
     '/g0litellama/v1/tasks/runner-6',
   ]);
-  expect(invalidations[1].event).toMatchObject({ kind: 'event', revision: 6 });
+  expect(invalidations[0].event).toMatchObject({ kind: 'event', revision: 6 });
+  expect(errors).toHaveLength(1);
   expect(
     invalidationTargetsForAction({ id: 'task', type: 'task:progress', payload: { taskId: 'download/1' } }),
   ).toEqual(['/g0litellama/v1/tasks/download%2F1']);
@@ -208,14 +239,16 @@ test('SSE line and event buffers are bounded', async () => {
 test('WebSocket uses cookie-compatible URL, existing protocol, and bounded reconnect delay', async () => {
   const sockets = [];
   const urls = [];
+  const offered = [];
   const logs = [];
   const statuses = [];
   const subscription = subscribeLogsAndStatus({
     baseOrigin: 'https://127.0.0.1:49152',
     minReconnectMs: 10,
     maxReconnectMs: 10,
-    createSocket: (url) => {
+    createSocket: (url, protocols) => {
       urls.push(url);
+      offered.push(protocols);
       const socket = new FakeSocket();
       sockets.push(socket);
       return socket;
@@ -225,6 +258,7 @@ test('WebSocket uses cookie-compatible URL, existing protocol, and bounded recon
   });
 
   expect(urls).toEqual(['wss://127.0.0.1:49152/g0litellama/v1/ws']);
+  expect(offered).toEqual([[`g0session.${SESSION_TOKEN}`]]);
   sockets[0].open();
   expect(sockets[0].sent.map(JSON.parse)).toEqual([{ type: 'status.get' }, { type: 'logs.subscribe' }]);
   sockets[0].message({ type: 'status', status: { runtime: { state: 'running' } } });
@@ -243,6 +277,66 @@ test('WebSocket uses cookie-compatible URL, existing protocol, and bounded recon
   await subscription.done;
   expect(sockets[1].closed).toBe(true);
 });
+
+describe('desktop session headers', () => {
+  test('SSE sends, omits, and lets the caller override the session header', async () => {
+    expect((await captureSSEHeaders()).get('authorization')).toBe(`Bearer ${SESSION_TOKEN}`);
+
+    activeToken = '';
+    expect((await captureSSEHeaders()).get('authorization')).toBeNull();
+
+    activeToken = SESSION_TOKEN;
+    const overridden = await captureSSEHeaders({ headers: { authorization: 'Bearer caller-supplied' } });
+    expect(overridden.get('authorization')).toBe('Bearer caller-supplied');
+  });
+
+  test('streaming fetch sends, omits, and lets the caller override the session header', async () => {
+    expect((await captureStreamHeaders()).get('authorization')).toBe(`Bearer ${SESSION_TOKEN}`);
+
+    activeToken = '';
+    expect((await captureStreamHeaders()).get('authorization')).toBeNull();
+
+    activeToken = SESSION_TOKEN;
+    const overridden = await captureStreamHeaders({ headers: { authorization: 'Bearer caller-supplied' } });
+    expect(overridden.get('authorization')).toBe('Bearer caller-supplied');
+  });
+});
+
+async function captureSSEHeaders(options = {}) {
+  const abort = new AbortController();
+  let headers;
+  const subscription = subscribeEvents({
+    baseOrigin: 'http://127.0.0.1:9379',
+    signal: abort.signal,
+    minReconnectMs: 0,
+    maxReconnectMs: 0,
+    ...options,
+    fetch: async (_input, init) => {
+      headers = new Headers(init.headers);
+      abort.abort();
+      throw abort.signal.reason;
+    },
+    onInvalidate: () => undefined,
+  });
+  await subscription.done;
+  return headers;
+}
+
+async function captureStreamHeaders(init) {
+  let headers;
+  for await (const _chunk of streamingFetch({
+    baseOrigin: 'http://127.0.0.1:9379',
+    path: '/v1/chat/completions',
+    init,
+    fetch: async (_input, requestInit) => {
+      headers = new Headers(requestInit.headers);
+      return new Response(null);
+    },
+  })) {
+    // The empty body yields no chunks.
+  }
+  return headers;
+}
 
 describe('streaming fetch', () => {
   test('yields incremental bounded chunks with credentials', async () => {

@@ -30,8 +30,15 @@ func NewCommandBus(dbPath string, logf func(string, ...any)) (*store.CommandBus,
 
 	initialState, err := ReplayFromStore(s)
 	if err != nil {
-		logf("persistence: replay: %v — starting fresh", err)
-		initialState = store.AppState{}
+		// Never attach the event log to a fresh revision-0 bus. The log still
+		// contains the old revisions, so every dispatch would be rejected as a
+		// collision for the life of the process. Degrade exactly like the
+		// open-failure path instead.
+		logf("persistence: replay: %v — continuing without persistence", err)
+		if closeErr := s.Close(); closeErr != nil {
+			logf("persistence: close after replay failure: %v", closeErr)
+		}
+		return store.NewCommandBus(store.AppState{}), nil
 	}
 
 	bus := store.NewCommandBus(initialState,

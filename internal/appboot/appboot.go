@@ -1,7 +1,7 @@
 // Package appboot is the single composition root for the g0liteLLaMa core.
 //
 // Every entry point that boots the core goes through Boot: the g0litellama
-// command (headless and desktop-service modes) and the public pkg/coreboot
+// command (headless mode), the desktop shell, and the public pkg/coreboot
 // facade the TUI binary embeds. There is exactly one boot sequence here, so a
 // change to ordering, log tees, or the readiness protocol lands once.
 package appboot
@@ -42,28 +42,24 @@ const (
 	ModeHeadless Mode = "headless"
 	// ModeDesktopLauncher starts the installed desktop companion and exits.
 	ModeDesktopLauncher Mode = "desktop"
-	// ModeDesktopService is the core process the desktop companion supervises.
+	// ModeDesktopService is the core hosted inside the desktop shell's process.
 	ModeDesktopService Mode = "desktop-service"
 )
 
 // SelectMode resolves the mutually exclusive launch flags into a Mode.
-func SelectMode(headless bool, desktop bool, desktopService bool) (Mode, error) {
+func SelectMode(headless bool, desktop bool) (Mode, error) {
 	selected := 0
-	for _, enabled := range []bool{headless, desktop, desktopService} {
+	for _, enabled := range []bool{headless, desktop} {
 		if enabled {
 			selected++
 		}
 	}
 	if selected > 1 {
-		return "", errors.New("--headless, --desktop, and --desktop-service are mutually exclusive")
+		return "", errors.New("--headless and --desktop are mutually exclusive")
 	}
 	switch {
 	case desktop:
 		return ModeDesktopLauncher, nil
-	case desktopService:
-		return ModeDesktopService, nil
-	case headless:
-		return ModeHeadless, nil
 	default:
 		return ModeHeadless, nil
 	}
@@ -108,8 +104,18 @@ type Config struct {
 	ReadinessWriter io.Writer
 	// DesktopDevOrigin is the extra allowed origin for ModeDesktopService.
 	DesktopDevOrigin string
-	// DesktopInput is the desktop companion control pipe for ModeDesktopService.
-	DesktopInput io.ReadCloser
+	// Embedded marks a desktop core hosted inside the desktop shell's own
+	// process. It suppresses the readiness record because no parent process
+	// supervises it.
+	Embedded bool
+	// DesktopSession is the session the desktop shell owns. ModeDesktopService
+	// requires one; other modes ignore it.
+	DesktopSession *server.DesktopSession
+	// NativeHost receives desktop native commands. Nil disables the routes.
+	NativeHost server.NativeHost
+	// OnListening runs once the listener is bound and serving has started. It
+	// receives the exact loopback origin.
+	OnListening func(baseURL string)
 }
 
 // Boot resolves application artifacts, binds the listen address, and serves
@@ -157,9 +163,12 @@ func Boot(ctx context.Context, cfg Config) error {
 			runtimeVerbose:         cfg.RuntimeVerbose,
 			followRuntimeSelection: followRuntimeSelection,
 			desktopDevOrigin:       cfg.DesktopDevOrigin,
-			desktopInput:           cfg.DesktopInput,
 			emitReadiness:          cfg.EmitReadiness,
 			readinessWriter:        cfg.ReadinessWriter,
+			embedded:               cfg.Embedded,
+			desktopSession:         cfg.DesktopSession,
+			nativeHost:             cfg.NativeHost,
+			onListening:            cfg.OnListening,
 		})
 	})
 }
@@ -178,11 +187,18 @@ type applicationOptions struct {
 	runtimeVerbose         bool
 	followRuntimeSelection bool
 	desktopDevOrigin       string
-	desktopInput           io.ReadCloser
 	// emitReadiness is true when a parent process waits on a readiness record.
 	emitReadiness bool
 	// readinessWriter receives the readiness record when emitReadiness is set.
 	readinessWriter io.Writer
+	// embedded marks a desktop core hosted in the shell's own process.
+	embedded bool
+	// desktopSession is the injected session for an embedded desktop core.
+	desktopSession *server.DesktopSession
+	// nativeHost receives desktop native commands.
+	nativeHost server.NativeHost
+	// onListening runs once the listener is bound and serving has started.
+	onListening func(baseURL string)
 }
 
 func runApplication(ctx context.Context, addr string, start func(context.Context, net.Listener) error) error {
@@ -205,24 +221,19 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 	options.runtimeExe = canonicalExistingPath(options.runtimeExe)
 	options.modelFile = canonicalExistingPath(options.modelFile)
 	runCtx, cancel := context.WithCancel(ctx)
-	// The desktop companion always supervises this process and always waits on
-	// the readiness record, so that mode implies the readiness protocol.
-	emitReadiness := options.emitReadiness || options.mode == ModeDesktopService
+	// An embedded desktop core has no parent waiting on a readiness record, so
+	// it skips the protocol and starts serving immediately.
+	emitReadiness := options.emitReadiness && !options.embedded
 	if options.mode == ModeDesktopService {
 		if err := validateDesktopDevOriginHost(options.desktopDevOrigin, desktopBaseURL(listener)); err != nil {
 			cancel()
 			return err
 		}
 	}
-	var desktopSession *server.DesktopSession
-	var desktopCapability string
-	if options.mode == ModeDesktopService {
-		var err error
-		desktopSession, desktopCapability, err = server.NewDesktopSession()
-		if err != nil {
-			cancel()
-			return fmt.Errorf("create desktop session: %w", err)
-		}
+	desktopSession := options.desktopSession
+	if options.mode == ModeDesktopService && desktopSession == nil {
+		cancel()
+		return errors.New("desktop service mode requires a desktop session")
 	}
 	logs := server.NewLogBroadcaster(512)
 	statusEvents := server.NewStatusBroadcaster()
@@ -270,10 +281,8 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 		RunnerRuntimeDir: filepath.Join(options.artifacts.root, "runtime", "runners"),
 	})
 	restoreIssues := restoreRunnerRegistry(runtimeSupervisor, commandBus.State().RunnerRegistry, startDefaultRunner)
-	if options.mode != ModeDesktopService {
-		for _, issue := range restoreIssues {
-			log.Printf("runner registry restore runner=%q: %v", issue.RunnerID, issue.Err)
-		}
+	if !emitReadiness {
+		logRestoreIssues(restoreIssues)
 	}
 
 	initialUpstream := options.upstream
@@ -408,6 +417,7 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 		Maintenance:       maintenance,
 		LaunchService:     launchService,
 		LaunchRecovery:    launchRecovery,
+		NativeHost:        options.nativeHost,
 		BackendConfigPath: options.artifacts.backendConfigPath,
 		HostConfiguration: options.artifacts.hostConfiguration,
 		BackendOverrides:  backendOverrides,
@@ -456,7 +466,7 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 		}
 	}
 
-	if startDefaultRunner && !emitReadiness {
+	if startDefaultRunner && !emitReadiness && !options.embedded {
 		// Foreground core: nothing waits on a readiness budget, and the listener
 		// must not answer before the runtime is up, so callers never see an
 		// "available" status ahead of a serving runtime. Failure is non-fatal.
@@ -475,14 +485,10 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 	}()
 
 	if emitReadiness {
-		if err := writeReadinessRecord(options.readinessWriter, listener, desktopCapability); err != nil {
+		if err := writeReadinessRecord(options.readinessWriter, listener); err != nil {
 			return errors.Join(fmt.Errorf("%s: %w", readinessFailureLabel(options.mode), err), lifecycle.Close())
 		}
-		if options.mode == ModeDesktopService {
-			for _, issue := range restoreIssues {
-				log.Printf("runner registry restore runner=%q: %v", issue.RunnerID, issue.Err)
-			}
-		}
+		logRestoreIssues(restoreIssues)
 		if startDefaultRunner {
 			// Supervised core: the managed runtime starts only after the server
 			// is listening and readiness is on the wire, because model load can
@@ -497,16 +503,26 @@ func runConfiguredApplication(ctx context.Context, listener net.Listener, option
 		}
 	} else {
 		log.Printf("g0liteLLaMa listening on http://%s", listener.Addr())
+		if options.embedded && startDefaultRunner {
+			// The embedded shell must show its window before a model load can
+			// delay startup, so the managed runtime starts asynchronously.
+			runnerStartDone := make(chan struct{})
+			lifecycle.runnerStartDone = runnerStartDone
+			go func() {
+				defer close(runnerStartDone)
+				startDefaultRunnerFunc()
+			}()
+		}
+	}
+
+	if options.embedded && options.onListening != nil {
+		options.onListening(desktopBaseURL(listener))
 	}
 
 	var runErr error
-	if options.mode == ModeDesktopService {
-		runErr = waitForDesktopShutdown(runCtx, serverDone, options.desktopInput, cancel)
-	} else {
-		select {
-		case <-runCtx.Done():
-		case runErr = <-serverDone:
-		}
+	select {
+	case <-runCtx.Done():
+	case runErr = <-serverDone:
 	}
 	return errors.Join(runErr, lifecycle.Close())
 }
@@ -543,6 +559,15 @@ func restoreRunnerRegistry(runtimeSupervisor *supervisor.Supervisor, registry st
 		return supervisoradapter.RestoreRunnerRegistryKeepingDefault(runtimeSupervisor, registry)
 	}
 	return supervisoradapter.RestoreRunnerRegistry(runtimeSupervisor, registry)
+}
+
+// logRestoreIssues reports restored runners the supervisor could not rebuild.
+// It runs after the readiness record when this boot emits one, so no ordinary
+// log line ever precedes the record a parent parses.
+func logRestoreIssues(issues []supervisor.RestoreIssue) {
+	for _, issue := range issues {
+		log.Printf("runner registry restore runner=%q: %v", issue.RunnerID, issue.Err)
+	}
 }
 
 func proxyTargetResolver(runtimeSupervisor *supervisor.Supervisor) proxy.TargetResolver {

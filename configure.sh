@@ -485,6 +485,8 @@ run_backend_test() {
   while true; do
     output_file="$(mktemp "${TMPDIR:-/tmp}/backend-test-${config_runtime}-${backend}.XXXXXX.log")"
     set +e
+    # Interactive by design: the operator sees the full command and may edit it
+    # at the prompt above before it runs, so the shell must evaluate it here.
     eval "$command" >"$output_file" 2>&1
     exit_code=$?
     set -e

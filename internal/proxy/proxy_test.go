@@ -36,6 +36,65 @@ func TestNewBoundsOnlyRunnerTargetedResponseHeaderWait(t *testing.T) {
 	}
 }
 
+func TestProxyStripsClientCredentials(t *testing.T) {
+	t.Parallel()
+
+	var sawAuthorization, sawCookie, sawProxyAuthorization string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAuthorization = r.Header.Get("Authorization")
+		sawCookie = r.Header.Get("Cookie")
+		sawProxyAuthorization = r.Header.Get("Proxy-Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	proxy, err := New(upstream.URL)
+	if err != nil {
+		t.Fatalf("new proxy: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Cookie", "g0litellama_session=secret")
+	req.Header.Set("Proxy-Authorization", "Basic secret")
+	proxy.ServeHTTP(httptest.NewRecorder(), req)
+
+	if sawAuthorization != "" || sawCookie != "" || sawProxyAuthorization != "" {
+		t.Fatalf("upstream saw credentials: authorization=%q cookie=%q proxy=%q", sawAuthorization, sawCookie, sawProxyAuthorization)
+	}
+}
+
+func TestProxyStripsAbsoluteFormURLCredentials(t *testing.T) {
+	t.Parallel()
+
+	var sawAuthorization string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAuthorization = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	proxy, err := New(upstream.URL)
+	if err != nil {
+		t.Fatalf("new proxy: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "http://user:secret@upstream.invalid/v1/chat/completions", strings.NewReader("{}"))
+	proxy.ServeHTTP(httptest.NewRecorder(), req)
+
+	if sawAuthorization != "" {
+		t.Fatalf("upstream saw absolute-form credentials: authorization=%q", sawAuthorization)
+	}
+}
+
+func TestValidateTargetAcceptsLoopback(t *testing.T) {
+	t.Parallel()
+
+	if _, err := ValidateTarget("http://127.0.0.1:8080"); err != nil {
+		t.Fatalf("ValidateTarget rejected a plain loopback target: %v", err)
+	}
+}
+
 func TestProxyForwardsV1Requests(t *testing.T) {
 	t.Parallel()
 

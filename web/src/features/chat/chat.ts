@@ -7,6 +7,7 @@ export const CHAT_PERSIST_INTERVAL_MS = 300;
 export type ChatMessageStatus = 'final' | 'partial' | 'interrupted' | 'error';
 
 export interface ChatMessage {
+  id?: string;
   role: string;
   content: string;
   status?: ChatMessageStatus;
@@ -321,7 +322,8 @@ function parseChatMessage(value: unknown): ChatMessage | undefined {
   const status = ['final', 'partial', 'interrupted', 'error'].includes(rawStatus)
     ? rawStatus as ChatMessageStatus
     : undefined;
-  return { role, content: string(message?.content), ...(status === undefined ? {} : { status }) };
+  const id = string(message?.id);
+  return { ...(id === '' ? {} : { id }), role, content: string(message?.content), ...(status === undefined ? {} : { status }) };
 }
 
 function preferredMessage(left: ChatMessage, right: ChatMessage): ChatMessage {

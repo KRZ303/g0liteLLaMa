@@ -2,8 +2,6 @@ import { describe, expect, test } from 'bun:test';
 
 import {
   boundedAppend,
-  filterRunners,
-  healthSummary,
   loadWorkspaceSnapshot,
   matchesLog,
   parseLeadingLogSeverity,
@@ -13,82 +11,7 @@ import {
   sanitizeURLForDisplay,
 } from './workspace';
 
-function readySnapshot() {
-  return {
-    status: { state: 'available', persistence: 'sqlite' },
-    state: {},
-    hardware: {},
-    readiness: {
-      backends: [{ runtime: 'llamacpp', backend: 'cpu', state: 'available', reason: 'probe passed', sources: ['probe'], metadata: {}, doctorMessages: [] }],
-      doctorMessages: [],
-    },
-    runners: ['main', 'embedding', 'reranking'].map((role) => ({
-      id: `${role}-runner`,
-      role,
-      runtime: 'llamacpp',
-      backend: 'cpu',
-      state: 'running',
-      launch: true,
-      health: 'healthy',
-    })),
-    routes: { main: 'main-runner', embedding: 'embedding-runner', reranking: 'reranking-runner' },
-    tasks: [],
-    models: [{ id: 'required-model', role: 'main', runtime: 'llamacpp', state: 'present', required: true }],
-  };
-}
-
 describe('desktop workspace projections', () => {
-  test('derives ready health only when every required projection is ready', () => {
-    expect(healthSummary(readySnapshot())).toEqual({ state: 'ready', checks: ['all displayed checks are ready'] });
-  });
-
-  test('derives degraded health from known fallback or partial readiness', () => {
-    const snapshot = readySnapshot();
-    snapshot.status.persistence = 'memory';
-    snapshot.readiness.backends[0].state = 'likely';
-    snapshot.runners[0].health = 'degraded';
-    expect(healthSummary(snapshot)).toEqual({
-      state: 'degraded',
-      checks: [
-        'persistence is memory-backed',
-        'main runner health is degraded',
-        'main backend cpu is only likely available',
-        'embedding backend cpu is only likely available',
-        'reranking backend cpu is only likely available',
-      ],
-    });
-  });
-
-  test('derives failed health from required failures with highest precedence', () => {
-    const snapshot = readySnapshot();
-    snapshot.status.persistenceError = 'disk unavailable';
-    snapshot.runners[0].health = 'failed';
-    snapshot.readiness.backends[0].state = 'missing';
-    snapshot.models[0].state = 'error';
-    snapshot.tasks.push({ id: 'task-1', kind: 'runnerStart', status: 'failed', error: 'process exited' });
-    const health = healthSummary(snapshot);
-    expect(health.state).toBe('failed');
-    expect(health.checks).toContain('persistence reports an error: disk unavailable');
-    expect(health.checks).toContain('main backend cpu is missing');
-    expect(health.checks).toContain('required model required-model is error');
-    expect(health.checks).toContain('task task-1 failed: process exited');
-  });
-
-  test('derives unknown health when required evidence is inconclusive', () => {
-    const snapshot = readySnapshot();
-    snapshot.readiness.backends[0].state = 'unknown';
-    snapshot.runners[0].health = 'unknown';
-    expect(healthSummary(snapshot)).toEqual({
-      state: 'unknown',
-      checks: [
-        'main runner health is unknown',
-        'main backend readiness is unknown',
-        'embedding backend readiness is unknown',
-        'reranking backend readiness is unknown',
-      ],
-    });
-  });
-
   test('keeps an authoritative empty runner list instead of stale aggregate state', () => {
     const stale = { runners: { runners: [{ id: 'stale', role: 'main', runtime: 'llamacpp', backend: 'cpu', state: 'running' }] } };
     expect(runnerProjection(stale, { runners: [], routes: {} })).toEqual({ runners: [], routes: {} });
@@ -101,16 +24,13 @@ describe('desktop workspace projections', () => {
     expect(projection.runners[0]).not.toHaveProperty('upstream');
   });
 
-  test('filters runners and keeps logs bounded by source, stream, severity, and text', () => {
-    expect(filterRunners([
-      { id: 'main', role: 'main', runtime: 'llamacpp', backend: 'metal', state: 'running' },
-      { id: 'embed', role: 'embedding', runtime: 'litert', backend: 'cpu', state: 'stopped' },
-    ], 'main metal', 'all', 'running').map((runner) => runner.id)).toEqual(['main']);
+  test('filters logs by source, stream, severity, and text', () => {
     const entry = { source: 'main', stream: 'stderr', line: '[ERROR]: model missing' };
     expect(matchesLog(entry, 'main', 'stderr', 'error', 'missing')).toBeTrue();
     expect(matchesLog(entry, 'main', 'stdout', 'error', '')).toBeFalse();
     expect(matchesLog({ ...entry, line: 'model error without a leading label' }, 'main', 'stderr', 'error', '')).toBeFalse();
     expect(matchesLog({ ...entry, line: 'model error without a leading label' }, 'main', 'stderr', 'unlabeled', '')).toBeTrue();
+    expect(matchesLog({ ...entry, line: 'no label at render time', severity: 'error' }, 'main', 'stderr', 'error', '')).toBeTrue();
     expect(boundedAppend([1, 2], 3, 2)).toEqual([2, 3]);
   });
 

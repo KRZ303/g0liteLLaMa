@@ -13,3 +13,8 @@ Write-Host "Preserving models/"
 Write-Host "Running: git clean -xdf -e models/"
 
 & git -C $RepoRoot clean -xdf -e "models/"
+
+# The Go desktop shell writes its binaries here.
+$ShellBin = Join-Path $RepoRoot "desktop\wails\bin"
+if (Test-Path $ShellBin) { Remove-Item -Recurse -Force $ShellBin }
+Write-Host "Removed the Go desktop shell build output: desktop\wails\bin"

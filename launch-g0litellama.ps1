@@ -24,11 +24,17 @@ foreach ($Argument in $ExtraArgs) {
 }
 
 function Get-PowerShellExe {
-  if (Get-Command pwsh -ErrorAction SilentlyContinue) {
-    return (Get-Command pwsh).Source
+  $Pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
+  if ($null -ne $Pwsh) {
+    return $Pwsh.Source
   }
 
-  return (Get-Command powershell).Source
+  $PowerShell = Get-Command powershell -ErrorAction SilentlyContinue
+  if ($null -ne $PowerShell) {
+    return $PowerShell.Source
+  }
+
+  throw "No PowerShell executable found. Install PowerShell 7 (pwsh) or Windows PowerShell (powershell) and rerun this script."
 }
 
 function ConvertTo-PosixShellArgument {

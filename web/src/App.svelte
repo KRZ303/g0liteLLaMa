@@ -43,6 +43,7 @@
     matchesLog,
     parseLeadingLogSeverity,
     sanitizeStructuredEvidence,
+    type LogSeverity,
     type WorkspaceSnapshot,
   } from './lib/workspace';
   import {
@@ -53,13 +54,11 @@
   } from './lib/connection';
   import {
     createNativeBridge,
-    describeNativeRetryError,
-    isNativeBootstrap,
-    isNativeDesktop,
-    type NativeBootstrapStatus,
+    isNativeSession,
     type NativeBridge,
   } from './lib/native';
   import { onMount, tick } from 'svelte';
+  import { establishNativeSession } from './lib/session';
 
   type DestinationName =
     | 'Dashboard'
@@ -121,6 +120,10 @@
     dpr: number;
   }
 
+  // Severity is parsed once when the line arrives so the filter and every
+  // render read a cached value instead of re-running the label regex.
+  type LogRow = LogEntry & { severity: LogSeverity };
+
   // Per-workspace hue. `--card-hue` cascades, so tagging the workspace gives
   // every floating widget inside it a matching wash, hover border, and accent
   // until a widget declares its own `data-hue`.
@@ -175,8 +178,9 @@
   const serviceOrigin = (
     development ? (import.meta.env.VITE_G0LITELLAMA_ORIGIN ?? '') : ''
   ).replace(/\/$/, '');
-  const nativeDesktop = isNativeDesktop();
-  const nativeBootstrap = isNativeBootstrap();
+  // Reading the session consumes the `#g0token` fragment and strips it from
+  // history before any request is made.
+  const nativeDesktop = isNativeSession();
   const inspectorSizeKey = 'g0litellama.shell.inspector-size.v1';
   const logSizeKey = 'g0litellama.shell.log-size.v1';
   const inspectorOpenKey = 'g0litellama.shell.inspector-open.v2';
@@ -215,14 +219,14 @@
   let filteredPaletteItems: PaletteItem[] = [];
   let apiClient: ApiClient | undefined;
   let nativeBridge: NativeBridge | undefined;
-  let stopNativeStatus: (() => void) | undefined;
   let nativeDiagnosticsCopied = '';
   let developmentCapability = '';
   let exchangingCapability = false;
   let workspaceSnapshot: WorkspaceSnapshot | undefined;
   let selectedRunnerID = '';
-  let logEntries: LogEntry[] = [];
-  let pendingLogEntries: LogEntry[] = [];
+  let logEntries: LogRow[] = [];
+  let pendingLogEntries: LogRow[] = [];
+  let rawLogPinned = true;
   let logFiltersOpen = false;
   let logSource = 'all';
   let logStream = 'all';
@@ -289,6 +293,8 @@
     logsOpen;
     themeChoice;
     accentChoice;
+    workspaceSnapshot;
+    selectedRunnerID;
     filteredPaletteItems = filterPaletteItems(paletteQuery);
   }
   $: if (activePaletteIndex >= filteredPaletteItems.length) activePaletteIndex = 0;
@@ -324,13 +330,9 @@
     logHeight = readSize(logSizeKey, defaultLogHeight, minLogHeight, maxLogHeight());
     setDestinationFromPath();
     addActivity('Command shell initialized.', 'neutral');
-    if (nativeDesktop) void initializeNativeDesktop();
-    if (nativeBootstrap) {
-      serviceDetail = 'Starting the secure local desktop service.';
-    } else {
-      apiClient = createApiClient({ baseOrigin: serviceOrigin || window.location.origin });
-      void probeService(false);
-    }
+    apiClient = createApiClient({ baseOrigin: serviceOrigin || window.location.origin });
+    if (nativeDesktop) initializeNativeDesktop();
+    void connectService();
 
     const onPopState = () => setDestinationFromPath();
     window.addEventListener('popstate', onPopState);
@@ -341,12 +343,21 @@
       window.removeEventListener('resize', updateViewport);
       colorPreference.removeEventListener('change', onColorPreference);
       probeController?.abort();
-      stopNativeStatus?.();
       eventSubscription?.stop();
       logSubscription?.stop();
       if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
     };
   });
+
+  async function connectService(): Promise<void> {
+    try {
+      await establishNativeSession(serviceOrigin || window.location.origin);
+      await probeService(false);
+    } catch {
+      serviceState = 'fatal';
+      serviceDetail = 'The desktop session could not be established. Restart the desktop shell.';
+    }
+  }
 
   function clamp(value: number, minimum: number, maximum: number): number {
     return Math.min(Math.max(value, minimum), maximum);
@@ -611,6 +622,7 @@
   function clearLogs(): void {
     logEntries = [];
     pendingLogEntries = [];
+    rawLogPinned = true;
   }
 
   function announce(message: string): void {
@@ -655,14 +667,24 @@
   }
 
   function appendLog(entry: LogEntry): void {
+    const row: LogRow = { ...entry, severity: parseLeadingLogSeverity(entry.line) };
     if (logsPaused) {
-      pendingLogEntries = boundedAppend(pendingLogEntries, entry, 500);
+      pendingLogEntries = boundedAppend(pendingLogEntries, row, 500);
       return;
     }
-    logEntries = boundedAppend(logEntries, entry, 500);
-    void tick().then(() => {
-      rawLogList?.scrollTo({ top: rawLogList.scrollHeight });
-    });
+    logEntries = boundedAppend(logEntries, row, 500);
+    void tick().then(() => scrollRawLogs(false));
+  }
+
+  function onRawLogScroll(): void {
+    if (rawLogList === undefined) return;
+    rawLogPinned = rawLogList.scrollTop + rawLogList.clientHeight >= rawLogList.scrollHeight - 24;
+  }
+
+  function scrollRawLogs(force: boolean): void {
+    if (rawLogList === undefined || (!force && !rawLogPinned)) return;
+    rawLogList.scrollTo({ top: rawLogList.scrollHeight });
+    rawLogPinned = true;
   }
 
   function toggleLogPause(): void {
@@ -671,7 +693,7 @@
     logEntries = [...logEntries, ...pendingLogEntries].slice(-500);
     pendingLogEntries = [];
     announce('Following live logs.');
-    void tick().then(() => rawLogList?.scrollTo({ top: rawLogList.scrollHeight }));
+    void tick().then(() => scrollRawLogs(true));
   }
 
   async function refreshWorkspace(): Promise<void> {
@@ -810,46 +832,9 @@
     navigate('Dashboard', id);
   }
 
-  async function initializeNativeDesktop(): Promise<void> {
-    nativeBridge = createNativeBridge();
-    try {
-      stopNativeStatus = await nativeBridge.onBootstrapStatus(onNativeBootstrapStatus);
-      if (nativeBootstrap) await retryNativeService();
-    } catch {
-      serviceState = 'fatal';
-      serviceDetail = 'The desktop bridge could not start the local service.';
-      addActivity('Desktop bootstrap bridge is unavailable.', 'danger');
-    }
-  }
-
-  function onNativeBootstrapStatus(status: NativeBootstrapStatus): void {
-    nativeDiagnosticsCopied = '';
-    if (status.state === 'ready') {
-      serviceState = 'loading';
-      serviceDetail = 'Opening the authenticated local service.';
-      return;
-    }
-    serviceState = status.state === 'failed' ? 'fatal' : 'loading';
-    serviceDetail = status.detail || 'The desktop service did not report a diagnostic.';
-    addActivity(
-      status.state === 'failed' ? 'Desktop service startup failed.' : 'Desktop service is starting.',
-      status.state === 'failed' ? 'danger' : 'neutral',
-    );
-  }
-
-  async function retryNativeService(): Promise<void> {
-    if (nativeBridge === undefined) return;
-    nativeDiagnosticsCopied = '';
-    serviceState = 'loading';
-    serviceDetail = 'Starting the secure local desktop service.';
-    try {
-      await nativeBridge.retryDesktopService();
-    } catch (error) {
-      const failure = describeNativeRetryError(error);
-      serviceState = failure.waiting ? 'loading' : 'fatal';
-      serviceDetail = failure.detail;
-      if (!failure.waiting) addActivity('Desktop service startup failed.', 'danger');
-    }
+  function initializeNativeDesktop(): void {
+    if (apiClient === undefined) return;
+    nativeBridge = createNativeBridge({ client: apiClient });
   }
 
   async function copyNativeDiagnostics(): Promise<void> {
@@ -919,10 +904,6 @@
   }
 
   function serviceAction(): void {
-    if (nativeBootstrap) {
-      void retryNativeService();
-      return;
-    }
     if (serviceState === 'fatal') {
       window.location.reload();
       return;
@@ -931,7 +912,6 @@
   }
 
   function serviceActionLabel(): string {
-    if (nativeBootstrap) return 'Retry';
     switch (serviceState) {
       case 'unauthorized':
         return 'Retry session';
@@ -1268,10 +1248,6 @@
         </div>
         {#if nativeDesktop && serviceState === 'fatal'}
           <div class="native-recovery-actions">
-            <button type="button" onclick={() => void retryNativeService()}>
-              <RefreshCw size={17} aria-hidden="true" />
-              Retry
-            </button>
             <button type="button" onclick={() => void copyNativeDiagnostics()}>Copy diagnostics</button>
             <button type="button" onclick={() => void quitNativeApplication()}>Quit</button>
             {#if nativeDiagnosticsCopied}
@@ -1284,7 +1260,7 @@
             {serviceActionLabel()}
           </button>
         {/if}
-        {#if !nativeBootstrap && development && serviceState === 'unauthorized' && serviceOrigin !== ''}
+        {#if development && serviceState === 'unauthorized' && serviceOrigin !== ''}
           <form class="development-session" onsubmit={(event) => void exchangeDevelopmentCapability(event)}>
             <label for="development-capability">One-time development capability</label>
             <input
@@ -1469,11 +1445,11 @@
           <span class="service-state-mark" aria-hidden="true"></span>
           <strong>{serviceState}</strong>
         </div>
-        <code>{nativeBootstrap ? 'trusted service origin pending' : serviceOrigin || 'same origin'}</code>
+        <code>{serviceOrigin || 'same origin'}</code>
         <button
           class="secondary-button"
           type="button"
-          onclick={() => (nativeBootstrap ? void retryNativeService() : void probeService(true))}
+          onclick={() => void probeService(true)}
         >
           <RefreshCw size={16} aria-hidden="true" />
           Check connection
@@ -1578,7 +1554,7 @@
           <label>Level<select bind:value={logLevel}><option value="all">All</option>{#each LOG_SEVERITIES as level}<option value={level}>{level === 'unlabeled' ? 'Unlabeled' : level}</option>{/each}</select></label>
           <label>Text<input bind:value={logText} placeholder="Filter raw logs" /></label>
         </div>
-        <ul class="raw-log-list" bind:this={rawLogList} aria-live="polite">{#each visibleLogs as entry (`${entry.source}-${entry.seq}`)}<li><code>{entry.source} · {entry.stream} · {parseLeadingLogSeverity(entry.line)}</code><span>{entry.line}</span></li>{:else}<li class="workspace-muted">No buffered raw logs match these filters.</li>{/each}</ul>
+        <ul class="raw-log-list" bind:this={rawLogList} onscroll={onRawLogScroll} aria-live="polite">{#each visibleLogs as entry (`${entry.source}-${entry.seq}`)}<li><code>{entry.source} · {entry.stream} · {entry.severity}</code><span>{entry.line}</span></li>{:else}<li class="workspace-muted">No buffered raw logs match these filters.</li>{/each}</ul>
       </section>
     </div>
   </section>

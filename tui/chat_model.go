@@ -56,7 +56,6 @@ func applyChatCompletionMsg(m Model, msg chatCompletionMsg) Model {
 		m.chatWorkspace.state.pendingDraft = ""
 		m.notice = fmt.Sprintf("chat prompt failed: %v", msg.err)
 		m.persistChatCompletion(msg)
-		m.loadActiveChatSession()
 		return m
 	}
 	m.chatWorkspace.state.pendingDraft = ""
@@ -71,7 +70,6 @@ func applyChatCompletionMsg(m Model, msg chatCompletionMsg) Model {
 	}
 	m.notice = "sent chat prompt through /v1/chat/completions"
 	m.persistChatCompletion(msg)
-	m.loadActiveChatSession()
 	return m
 }
 

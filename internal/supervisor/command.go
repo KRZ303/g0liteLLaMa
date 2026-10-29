@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -86,10 +87,24 @@ func commandContext(ctx context.Context, command []string, snapshot RunnerSnapsh
 	}
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	if snapshot.Backend == BackendOpenVINO && snapshot.Device != "" {
-		cmd.Env = append(os.Environ(), "GGML_OPENVINO_DEVICE="+snapshot.Device)
+		cmd.Env = setEnv(os.Environ(), "GGML_OPENVINO_DEVICE", snapshot.Device)
 	}
 	configureManagedProcess(cmd)
 	return cmd, nil
+}
+
+// setEnv replaces every existing value for key so the child observes exactly
+// one value regardless of the platform's duplicate-variable lookup rules.
+func setEnv(env []string, key, value string) []string {
+	filtered := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		name, _, ok := strings.Cut(entry, "=")
+		if ok && (name == key || (runtime.GOOS == "windows" && strings.EqualFold(name, key))) {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return append(filtered, key+"="+value)
 }
 
 func buildLiteRTServeCommand(exe string, snapshot RunnerSnapshot, verbose bool) []string {

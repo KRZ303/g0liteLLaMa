@@ -374,3 +374,71 @@ func TestLongConnectionNoticeStaysOnOneHeaderRow(t *testing.T) {
 		t.Fatalf("header rendered %d lines, want 3 (top border, row, bottom border):\n%s", len(lines), header)
 	}
 }
+
+// Chat-session lifecycle results and persistence reloads must not fetch inside
+// Update; every request they need is carried by the command that produced the
+// message.
+func TestChatSessionUpdatePerformsNoIO(t *testing.T) {
+	seed := chatSnapshot{
+		activeSessionID: "session-1",
+		sessions: []chatSessionSnapshot{{
+			ID: "session-1", Revision: 1, Label: "Chat 1", TargetRole: "main",
+			AssistantIndex: -1, ScrollPinned: true,
+		}},
+	}
+	cases := []struct {
+		name string
+		msg  tea.Msg
+	}{
+		{
+			name: "create result",
+			msg: chatSessionOpMsg{op: chatSessionOpCreate, sessionID: "session-2", session: chatSessionSnapshot{
+				ID: "session-2", Revision: 1, Label: "Chat 2", TargetRole: "main",
+				AssistantIndex: -1, ScrollPinned: true,
+			}},
+		},
+		{
+			name: "select result",
+			msg:  chatSessionOpMsg{op: chatSessionOpSelect, sessionID: "session-1", session: seed.sessions[0]},
+		},
+		{
+			name: "close result",
+			msg:  chatSessionOpMsg{op: chatSessionOpClose, sessionID: "session-1"},
+		},
+		{
+			name: "create error",
+			msg:  chatSessionOpMsg{op: chatSessionOpCreate, err: errors.New("revision conflict")},
+		},
+		{
+			name: "persist reload",
+			msg:  chatPersistMsg{label: "finalize chat stream", sessionID: "session-1", revision: 2, reloadActive: true},
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			core := newStallCore(t)
+			model := newStallModel(t, core)
+			model.width = 140
+			model.height = 40
+			model.chatWorkspace.chatSnapshot = seed
+			core.stall(true)
+
+			before := core.total()
+			start := time.Now()
+			next, _ := model.Update(testCase.msg)
+			elapsed := time.Since(start)
+
+			if elapsed > 250*time.Millisecond {
+				t.Fatalf("Update(%T) blocked for %v; chat session work must run in a tea.Cmd", testCase.msg, elapsed)
+			}
+			if got := core.total() - before; got != 0 {
+				t.Fatalf("Update(%T) issued %d HTTP requests; want 0", testCase.msg, got)
+			}
+			view := next.(Model).View().Content
+			if view == "" {
+				t.Fatalf("Update(%T) rendered nothing", testCase.msg)
+			}
+		})
+	}
+}

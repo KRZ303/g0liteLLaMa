@@ -1,6 +1,7 @@
 import {
   apiErrorFromResponse,
   DEFAULT_MAX_JSON_BYTES,
+  mergeSessionHeaders,
   parseBaseOrigin,
   resolveApiURL,
   type FetchLike,
@@ -26,6 +27,7 @@ export async function* streamingFetch(options: StreamingFetchOptions): AsyncGene
   signal?.throwIfAborted();
   const response = await (options.fetch ?? fetch)(resolveApiURL(origin, options.path), {
     ...options.init,
+    headers: mergeSessionHeaders(options.init?.headers),
     credentials: 'include',
     signal,
   });

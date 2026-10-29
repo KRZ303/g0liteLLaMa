@@ -242,31 +242,41 @@ func (m Model) updateZombiePromptKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
+// confirmZombieKill dismisses the prompt immediately and kills the candidate
+// processes off the event loop. The modal owns the screen until the result
+// message reports which ports were released.
 func (m Model) confirmZombieKill() (Model, tea.Cmd, bool) {
-	killed := 0
-	failed := 0
-	for _, zombie := range m.zombiePrompt {
-		if !zombie.Killable || zombie.PID <= 0 {
-			continue
-		}
-		if err := m.killZombieRunner(m.ctx, zombie); err != nil {
-			failed++
-			m.launchWorkspace.state.busyPorts[zombie.Port] = true
-			continue
-		}
-		killed++
-		delete(m.launchWorkspace.state.busyPorts, zombie.Port)
-	}
+	zombies := append([]zombieRunner(nil), m.zombiePrompt...)
+	killer := m.killZombieRunner
 	m.zombiePrompt = nil
-	switch {
-	case failed > 0:
-		m.notice = fmt.Sprintf("zombie runner cleanup failed for %d process(es); wizard will skip busy ports", failed)
-	case killed > 0:
-		m.notice = fmt.Sprintf("killed %d zombie runner process(es)", killed)
-	default:
+	if killer == nil {
 		m.notice = "no killable zombie runners; wizard will skip busy ports"
+		return m, nil, true
 	}
-	return m, nil, true
+	targets := make([]zombieRunner, 0, len(zombies))
+	for _, zombie := range zombies {
+		if zombie.Killable && zombie.PID > 0 {
+			targets = append(targets, zombie)
+		}
+	}
+	if len(targets) == 0 {
+		m.notice = "no killable zombie runners; wizard will skip busy ports"
+		return m, nil, true
+	}
+	ctx := m.ctx
+	return m, func() tea.Msg {
+		result := zombieKillMsg{}
+		for _, zombie := range targets {
+			if err := killer(ctx, zombie); err != nil {
+				result.failed++
+				result.failedPorts = append(result.failedPorts, zombie.Port)
+				continue
+			}
+			result.killed++
+			result.killedPorts = append(result.killedPorts, zombie.Port)
+		}
+		return result
+	}, true
 }
 
 func (m Model) dismissZombiePrompt() Model {

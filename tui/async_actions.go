@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 
@@ -63,7 +64,27 @@ type chatPersistMsg struct {
 	sessionID    string
 	revision     uint64
 	reloadActive bool
+	session      chatSessionSnapshot
 	err          error
+}
+
+// Chat-session lifecycle operations issued off the event loop.
+const (
+	chatSessionOpCreate = "create"
+	chatSessionOpSelect = "select"
+	chatSessionOpClose  = "close"
+)
+
+// chatSessionOpMsg reports the result of a chat-session create, select, or
+// close round trip. The command reads canonical server state, so the handler
+// never needs a follow-up fetch.
+type chatSessionOpMsg struct {
+	op        string
+	sessionID string
+	session   chatSessionSnapshot
+	sessions  []chatSessionSnapshot
+	activeID  string
+	err       error
 }
 
 // queueCmd appends a background command produced by a helper with no tea.Cmd
@@ -248,12 +269,20 @@ func (m *Model) queueChatPersist(label string, sessionID string, reloadActive bo
 			"/g0litellama/v1/chat/sessions/"+sessionID, patch); err != nil {
 			return chatPersistMsg{label: label, sessionID: sessionID, err: err}
 		}
-		return chatPersistMsg{
+		result := chatPersistMsg{
 			label:        label,
 			sessionID:    sessionID,
 			revision:     session.Revision + 1,
 			reloadActive: reloadActive,
 		}
+		if reloadActive {
+			// Read the finalized session inside the command so the event loop
+			// never waits on a reload fetch.
+			if canonical, ok := fetchCanonicalChatSession(ctx, client, sessionID); ok {
+				result.session = canonical
+			}
+		}
+		return result
 	})
 }
 
@@ -266,15 +295,106 @@ func fetchCanonicalChatSession(ctx context.Context, client *apiclient.Client, id
 	return mirrorSessionToSnapshot(id, cs), true
 }
 
+// fetchChatSessionList reads all canonical chat sessions.
+func fetchChatSessionList(ctx context.Context, client *apiclient.Client) ([]chatSessionSnapshot, string, error) {
+	var result struct {
+		Sessions        map[string]clientstate.ChatSession `json:"sessions"`
+		ActiveSessionID string                             `json:"activeSessionId"`
+	}
+	if _, err := client.RequestJSON(ctx, http.MethodGet, "/g0litellama/v1/chat/sessions", nil, &result); err != nil {
+		return nil, "", err
+	}
+	sessions := make([]chatSessionSnapshot, 0, len(result.Sessions))
+	for id, cs := range result.Sessions {
+		sessions = append(sessions, mirrorSessionToSnapshot(id, cs))
+	}
+	sort.Slice(sessions, func(i, j int) bool {
+		return sessions[i].CreatedAt < sessions[j].CreatedAt
+	})
+	return sessions, result.ActiveSessionID, nil
+}
+
+// createChatSessionCmd creates a chat session off the event loop.
+func (m Model) createChatSessionCmd(label string, thinking bool) tea.Cmd {
+	client, ctx := m.apiClient, m.ctx
+	if client == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		var result struct {
+			Session clientstate.ChatSession `json:"session"`
+		}
+		body := map[string]any{"label": label, "thinking": thinking}
+		if _, err := client.RequestJSON(ctx, http.MethodPost, "/g0litellama/v1/chat/sessions", body, &result); err != nil {
+			return chatSessionOpMsg{op: chatSessionOpCreate, err: err}
+		}
+		id := result.Session.ID
+		if id == "" {
+			return chatSessionOpMsg{op: chatSessionOpCreate, err: errors.New("chat session response carried no id")}
+		}
+		return chatSessionOpMsg{
+			op:        chatSessionOpCreate,
+			sessionID: id,
+			session:   mirrorSessionToSnapshot(id, result.Session),
+		}
+	}
+}
+
+// selectChatSessionCmd selects a chat session off the event loop and returns
+// the canonical session it now points at.
+func (m Model) selectChatSessionCmd(id string) tea.Cmd {
+	client, ctx := m.apiClient, m.ctx
+	if client == nil || id == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		if _, err := client.RequestBytes(ctx, http.MethodPost, "/g0litellama/v1/chat/sessions/"+id+"/select", nil); err != nil {
+			return chatSessionOpMsg{op: chatSessionOpSelect, sessionID: id, err: err}
+		}
+		session, ok := fetchCanonicalChatSession(ctx, client, id)
+		if !ok {
+			return chatSessionOpMsg{op: chatSessionOpSelect, sessionID: id, err: errors.New("chat session is unavailable")}
+		}
+		return chatSessionOpMsg{op: chatSessionOpSelect, sessionID: id, session: session}
+	}
+}
+
+// closeChatSessionCmd closes a chat session off the event loop and returns the
+// session list the server leaves behind.
+func (m Model) closeChatSessionCmd(id string, expectedRevision uint64) tea.Cmd {
+	client, ctx := m.apiClient, m.ctx
+	if client == nil || id == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		body := map[string]any{"expectedRevision": expectedRevision}
+		if _, err := client.RequestBytes(ctx, http.MethodDelete, "/g0litellama/v1/chat/sessions/"+id, body); err != nil {
+			return chatSessionOpMsg{op: chatSessionOpClose, sessionID: id, err: err}
+		}
+		sessions, activeID, err := fetchChatSessionList(ctx, client)
+		if err != nil {
+			return chatSessionOpMsg{op: chatSessionOpClose, sessionID: id, err: err}
+		}
+		return chatSessionOpMsg{
+			op:        chatSessionOpClose,
+			sessionID: id,
+			sessions:  sessions,
+			activeID:  activeID,
+		}
+	}
+}
+
 // applyChatPersistResult folds a completed persistence round trip back into
-// the model: revision bookkeeping on success, a visible error otherwise.
+// the model: revision bookkeeping on success, a visible error otherwise. A
+// terminal persist carries the finalized canonical session, so the reload uses
+// server truth without another event-loop fetch.
 func (m *Model) applyChatPersistResult(msg chatPersistMsg) {
 	if msg.err != nil {
 		m.noteDataError(msg.label, msg.err)
 		m.notice = fmt.Sprintf("%s: %v", msg.label, msg.err)
 		// The optimistic local edit was not accepted; reload server truth.
 		if msg.sessionID == m.activeChatSessionID() {
-			m.loadActiveChatSession()
+			m.requestChatSessionReload()
 		}
 		return
 	}
@@ -287,7 +407,38 @@ func (m *Model) applyChatPersistResult(msg chatPersistMsg) {
 	if msg.sessionID == m.activeChatSessionID() {
 		m.chatWorkspace.state.sessionRevision = msg.revision
 		if msg.reloadActive {
-			m.loadActiveChatSession()
+			if msg.session.ID == "" {
+				m.requestChatSessionReload()
+				return
+			}
+			m.upsertChatSessionSnapshot(msg.session)
+			m.applyChatSessionToWorkspace(msg.session)
 		}
+	}
+}
+
+// requestChatSessionReload queues a canonical read so the next result reloads
+// server truth for the active session. It is the async fallback when a persist
+// or fetch did not return the session itself.
+func (m *Model) requestChatSessionReload() {
+	id := m.activeChatSessionID()
+	if id == "" {
+		return
+	}
+	m.queueCmd(m.reloadChatSessionCmd(id))
+}
+
+// reloadChatSessionCmd reads one canonical chat session off the event loop.
+func (m Model) reloadChatSessionCmd(id string) tea.Cmd {
+	client, ctx := m.apiClient, m.ctx
+	if client == nil || id == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		session, ok := fetchCanonicalChatSession(ctx, client, id)
+		if !ok {
+			return chatSessionOpMsg{op: chatSessionOpSelect, sessionID: id, err: errors.New("chat session is unavailable")}
+		}
+		return chatSessionOpMsg{op: chatSessionOpSelect, sessionID: id, session: session}
 	}
 }

@@ -116,8 +116,7 @@ func activePageHits(m Model) []buttonHit {
 	case "benchmark":
 		return visiblePageHits(m, m.benchmarkPage().Hits())
 	default:
-		if runner, ok := m.activeRunner(); ok {
-			m.selectOverviewRunner(runner.ID)
+		if _, ok := m.activeRunner(); ok {
 			return visiblePageHits(m, m.runnersPage().Hits())
 		}
 	}

@@ -41,36 +41,18 @@ func main() {
 	runtimeVerbose := flag.Bool("runtime-verbose", false, "pass --verbose to litert-lm serve")
 	headless := flag.Bool("headless", false, "run without the interactive terminal UI")
 	desktop := flag.Bool("desktop", false, "start the installed desktop companion and exit")
-	desktopService := flag.Bool("desktop-service", false, "internal desktop companion service mode")
-	desktopDevOrigin := flag.String("desktop-dev-origin", "", "exact HTTP loopback Vite origin matching the desktop-service host")
 	showVersion := flag.Bool("version", false, "print the build version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Printf("g0litellama %s\n", version)
 		return
 	}
-	mode, err := appboot.SelectMode(*headless, *desktop, *desktopService)
+	mode, err := appboot.SelectMode(*headless, *desktop)
 	if err != nil {
 		log.Fatal(err)
 	}
-	if *desktopDevOrigin != "" && mode != appboot.ModeDesktopService {
-		log.Fatal("-desktop-dev-origin requires --desktop-service")
-	}
-	if err := appboot.ValidateDesktopDevOrigin(*desktopDevOrigin); err != nil {
-		log.Fatal(err)
-	}
-	if mode == appboot.ModeDesktopService && *allowUnsafeBind {
-		log.Fatal("-allow-unsafe-bind is incompatible with --desktop-service")
-	}
-	if mode == appboot.ModeDesktopService {
-		addressSet := false
-		flag.Visit(func(current *flag.Flag) { addressSet = addressSet || current.Name == "addr" })
-		if !addressSet {
-			*addr = "127.0.0.1:0"
-		}
-	}
 	sidecar := os.Getenv(tuiSidecarEnv) != ""
-	allowEphemeralPort := mode == appboot.ModeDesktopService || sidecar
+	allowEphemeralPort := sidecar
 	if err := appboot.ValidateListenAddr(*addr, *allowUnsafeBind, allowEphemeralPort); err != nil {
 		log.Fatal(err)
 	}
@@ -99,10 +81,8 @@ func main() {
 		ModelID:            *modelID,
 		ImportModel:        *importModel,
 		RuntimeVerbose:     *runtimeVerbose,
-		EmitReadiness:      mode == appboot.ModeDesktopService || sidecar,
+		EmitReadiness:      sidecar,
 		ReadinessWriter:    os.Stdout,
-		DesktopDevOrigin:   *desktopDevOrigin,
-		DesktopInput:       os.Stdin,
 	})
 	if err != nil {
 		log.Fatal(err)

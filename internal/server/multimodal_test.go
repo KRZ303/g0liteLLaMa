@@ -208,6 +208,33 @@ func TestMultimodalEndpointUsesSelectedLiteRTRunner(t *testing.T) {
 	}
 }
 
+func TestMultimodalEndpointRejectsTooManyAttachmentsForSelectedRunner(t *testing.T) {
+	t.Parallel()
+
+	attachments := make([]map[string]string, maxMultimodalAttachments+1)
+	for index := range attachments {
+		attachments[index] = map[string]string{"name": "sample.bin", "dataBase64": ""}
+	}
+	body, err := json.Marshal(map[string]any{
+		"runnerId":    "selected",
+		"prompt":      "Describe",
+		"attachments": attachments,
+	})
+	if err != nil {
+		t.Fatalf("encode request: %v", err)
+	}
+	controller := staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{
+		{ID: "selected", Runtime: "litert", Role: "main", ModelID: "selected-model", Launch: true, State: "running", Health: "healthy", Upstream: "http://127.0.0.1:1"},
+	}}}
+	handler := New(Options{RunnerController: controller}).Handler()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/g0litellama/v1/multimodal", strings.NewReader(string(body))))
+
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "too many attachments") {
+		t.Fatalf("response = %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestMultimodalEndpointFallsBackToLegacyRunnerWhenConcreteRunnerIsUnavailable(t *testing.T) {
 	for _, test := range []struct {
 		name       string

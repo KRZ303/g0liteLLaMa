@@ -3,23 +3,26 @@
   "info": {
     "title": "g0liteLLaMa API",
     "version": "0.3.0",
-    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic is transparent except for the documented main-model rerank adapter. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. Every non-empty disallowed Origin is rejected before route handling. TUI/headless modes retain the unauthenticated localhost compatibility contract. Desktop-service fails closed before readiness on persistence degradation, uses its readiness-record base URL, and conditionally requires DesktopSessionCookie for native REST, SSE, WebSocket, and /v1 routes after a one-time capability exchange. An explicit Vite development origin must be exact HTTP loopback with the same host literal as the bound service."
+    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic is transparent except for the documented main-model rerank adapter. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. Every non-empty disallowed Origin is rejected before route handling. TUI/headless modes retain the unauthenticated localhost compatibility contract. The desktop shell is a single in-process Wails host: it mints the session token itself, fails closed on persistence degradation, and accepts DesktopSessionBearer or DesktopSessionCookie authentication for native REST, SSE, WebSocket, and /v1 routes. The page exchanges its fragment token for an HttpOnly session cookie before starting API consumers. Initial WebSocket connections may offer g0session.<token>; reloaded documents use the cookie. An explicit Vite development origin must be exact HTTP loopback with the same host literal as the core listener."
   },
   "servers": [
     {
       "url": "http://127.0.0.1:9379",
-      "description": "Default TUI/headless listener. Desktop-service uses the ephemeral baseURL from its readiness record."
+      "description": "Default TUI/headless listener. The desktop shell loads the ephemeral loopback origin the core announces when it starts listening."
     }
   ],
   "x-g0litellama-mode-security": {
     "tui-headless": "No authentication; loopback-only compatibility surface.",
-    "desktop-service": {
+    "desktop": {
       "security": [
+        {
+          "DesktopSessionBearer": []
+        },
         {
           "DesktopSessionCookie": []
         }
       ],
-      "appliesTo": "Native REST, SSE, WebSocket, and /v1 proxy routes. Static UI GET/HEAD and POST /g0litellama/v1/desktop/session are exempt."
+      "appliesTo": "Native REST, SSE, WebSocket, and /v1 proxy routes. Static UI GET/HEAD and POST /g0litellama/v1/desktop/session are exempt. WebSocket clients authenticate with the HttpOnly session cookie or offer the token as the g0session.<token> subprotocol."
     }
   },
   "x-g0litellama-litert-embedding": {
@@ -32,7 +35,7 @@
   },
   "x-g0litellama-launch-modes": {
     "mutuallyExclusive": true,
-    "packaging": "One installation and user-facing app/CLI may contain the g0litellama service executable plus the g0litellama-desktop companion executable.",
+    "packaging": "One installation and user-facing app/CLI may contain the g0litellama service executable plus the g0litellama-desktop companion executable. The companion links Wails and embeds the service; it starts no child process.",
     "modes": [
       {
         "name": "tui",
@@ -48,48 +51,78 @@
         "name": "desktop",
         "flag": "--desktop",
         "behavior": "Locate and start g0litellama-desktop relative to the executable/application bundle before PATH, then exit."
-      },
-      {
-        "name": "desktop-service",
-        "flag": "--desktop-service",
-        "behavior": "Internal companion-owned service; loopback ephemeral bind, no Bubble Tea/reset/default runner, and fail-closed persistence startup."
       }
     ],
-    "desktopReadiness": {
-      "emission": "Exactly one bounded JSON record on stdout after binding and before ordinary service logs.",
-      "schema": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "protocolVersion",
-          "pid",
-          "baseURL",
-          "capability"
-        ],
-        "properties": {
-          "protocolVersion": {
-            "type": "integer",
-            "const": 1
-          },
-          "pid": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "baseURL": {
-            "type": "string",
-            "format": "uri",
-            "description": "Exact HTTP loopback same-origin service URL."
-          },
-          "capability": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
-            "description": "Fresh 256-bit base64url capability exchanged once at POST /g0litellama/v1/desktop/session."
+    "desktopSession": {
+      "boot": "The shell calls g0litellama/pkg/desktopboot.Run in its own process on an ephemeral loopback port. There is no child service, readiness record, stdin shutdown, capability exchange, or session cookie.",
+      "tokenHandoff": "The core mints one raw base64url token, keeps only its SHA-256 hash, and reports origin plus token to the shell in-process. The shell loads <origin>/#g0token=<token>; the page strips the fragment from history before its first request and keeps the token in memory.",
+      "authentication": "HTTP sends Authorization: Bearer <token>. A WebSocket handshake offers g0session.<token> as Sec-WebSocket-Protocol and the server echoes it on 101.",
+      "developmentOrigin": "G0LITELLAMA_DESKTOP_DEV=1 loads http://127.0.0.1:5173 and boots the core with that exact HTTP loopback origin allowed; the host literal must match the core listener."
+    },
+    "desktopNativeRoutes": "Conditional routes registered only while a native host is present: POST /g0litellama/v1/desktop/native/select-directory and POST /g0litellama/v1/desktop/native/quit. See x-g0litellama-desktop-native-routes."
+  },
+  "x-g0litellama-desktop-native-routes": [
+    {
+      "path": "/g0litellama/v1/desktop/native/select-directory",
+      "method": "POST",
+      "registration": "Only when the desktop shell registers a native host. Unregistered in every TUI and headless boot.",
+      "authentication": "Desktop session required.",
+      "requestBody": "Empty.",
+      "responses": {
+        "200": {
+          "description": "One selected directory, or a cancelled picker.",
+          "schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Absolute directory path, or null when the user cancels."
+              }
+            }
+          }
+        },
+        "500": {
+          "description": "The native picker failed. The host error text is withheld because it can contain a filesystem path.",
+          "schema": {
+            "type": "object",
+            "required": [
+              "error",
+              "code"
+            ],
+            "properties": {
+              "error": {
+                "const": "select directory failed"
+              },
+              "code": {
+                "const": "internal_error"
+              }
+            }
           }
         }
       },
-      "bootstrap": "The one-time capability yields a host-only HttpOnly SameSite=Strict session cookie; production UI and API share baseURL, and any explicit Vite HTTP loopback origin must use the same host literal."
+      "errors": "405 with {\"error\":\"method not allowed\",\"code\":\"unsupported\"} for any other method; 401 without a valid desktop session."
+    },
+    {
+      "path": "/g0litellama/v1/desktop/native/quit",
+      "method": "POST",
+      "registration": "Only when the desktop shell registers a native host. Unregistered in every TUI and headless boot.",
+      "authentication": "Desktop session required.",
+      "requestBody": "Empty.",
+      "responses": {
+        "202": {
+          "description": "Accepted with an empty body. The response is flushed before the shell starts cancel-core, wait-at-most-2s, then quit."
+        }
+      },
+      "errors": "405 with {\"error\":\"method not allowed\",\"code\":\"unsupported\"} for any other method; 401 without a valid desktop session."
     }
-  },
+  ],
   "x-g0litellama-proxy-paths": [
     {
       "path": "/v1/chat/completions",
@@ -125,15 +158,15 @@
   "paths": {
     "/g0litellama/v1/desktop/session": {
       "post": {
-        "summary": "Exchange one desktop capability for a session cookie",
-        "description": "Desktop-service only. Accepts one bounded JSON capability or Authorization: Bearer capability. The capability expires after 60 seconds and is invalidated by the first successful exchange. Success sets the host-only HttpOnly SameSite=Strict g0litellama_session cookie. Missing, wrong, expired, and replayed values share the same 401 response. This route is not available through WebSocket api.request.",
+        "summary": "Establish the desktop browser session",
+        "description": "Registered only when a desktop session exists. The Wails shell posts Authorization: Bearer <session token> to establish an HttpOnly SameSite=Strict g0litellama_session cookie and a nonsecret g0litellama_desktop=1 marker, both host-only with Path=/. Returns 204 and Cache-Control: no-store. Reloaded documents authenticate through the cookie. Missing, invalid, and closed tokens return 401 without cookies. Compatibility sessions retain the bounded legacy one-time capability exchange. This route is unavailable through WebSocket api.request.",
         "security": [],
         "parameters": [
           {
             "name": "Authorization",
             "in": "header",
             "required": false,
-            "description": "Alternative to the JSON body: Bearer followed by the one-time readiness capability.",
+            "description": "Bearer followed by the current desktop session token; compatibility sessions accept their bootstrap capability.",
             "schema": {
               "type": "string",
               "maxLength": 4096
@@ -152,10 +185,10 @@
         },
         "responses": {
           "204": {
-            "description": "Session established",
+            "description": "The desktop session cookies were established. The response has no body and uses Cache-Control: no-store.",
             "headers": {
               "Set-Cookie": {
-                "description": "Host-only g0litellama_session cookie with Path=/, HttpOnly, and SameSite=Strict.",
+                "description": "Host-only HttpOnly SameSite=Strict g0litellama_session cookie and nonsecret g0litellama_desktop=1 marker, with Path=/ and no persistent expiry.",
                 "schema": {
                   "type": "string"
                 }
@@ -727,6 +760,9 @@
           "413": {
             "$ref": "#/components/responses/RequestTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/StructuredError"
+          },
           "405": {
             "$ref": "#/components/responses/StructuredError"
           },
@@ -773,6 +809,9 @@
           },
           "413": {
             "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/StructuredError"
           },
           "405": {
             "$ref": "#/components/responses/StructuredError"
@@ -1702,7 +1741,12 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "g0litellama_session",
-        "description": "Process-local desktop-service session. Required conditionally in desktop-service mode; unused in TUI/headless modes."
+        "description": "Host-only HttpOnly SameSite=Strict desktop session cookie. Established by POST /g0litellama/v1/desktop/session; supports reload-safe HTTP, SSE, and WebSocket authentication."
+      },
+      "DesktopSessionBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Process-local desktop token. The initial document uses Authorization: Bearer <token> or the g0session.<token> WebSocket subprotocol. POST /g0litellama/v1/desktop/session sets an HttpOnly cookie for reload-safe HTTP, SSE, and WebSocket authentication. Unused in TUI/headless modes."
       }
     },
     "parameters": {
@@ -1735,7 +1779,7 @@
         }
       },
       "Unauthorized": {
-        "description": "Missing or invalid desktop-service session/capability",
+        "description": "Missing or invalid desktop session token",
         "content": {
           "application/json": {
             "schema": {
@@ -2151,6 +2195,7 @@
               "revision_conflict",
               "runner_not_found",
               "runner_external",
+              "runner_self_route",
               "runner_incompatible",
               "runner_stopped",
               "runner_unready",
@@ -2160,6 +2205,7 @@
               "launch_recovery_unavailable",
               "launch_plan_stale",
               "launch_invalid",
+              "benchmark_active",
               "recovery_confirmation_not_found",
               "recovery_permission_denied",
               "recovery_confirmation_stale",
@@ -3122,6 +3168,7 @@
           },
           "attachments": {
             "type": "array",
+            "maxItems": 16,
             "items": {
               "$ref": "#/components/schemas/Attachment"
             }
@@ -3584,7 +3631,14 @@
           "createdAt": {
             "type": "integer"
           }
-        }
+        },
+        "required": [
+          "revision",
+          "actionId",
+          "type",
+          "payload",
+          "createdAt"
+        ]
       },
       "EventStreamEnvelope": {
         "type": "object",

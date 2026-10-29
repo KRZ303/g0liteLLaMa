@@ -48,25 +48,52 @@ require_supported_platform() {
 
 require_supported_platform
 
-install_go_command() {
+# Prints the Go install command when the mode is "print", and runs the same
+# commands when the mode is "run". The plan is fixed data, so no user input
+# reaches the executed argv.
+install_go() {
+  local mode="$1"
+  local -a prepare=()
+  local -a install=()
+
   case "$(uname -s)" in
     Darwin)
-      command -v brew >/dev/null 2>&1 && printf 'brew install go\n'
+      command -v brew >/dev/null 2>&1 || return 0
+      install=(brew install go)
       ;;
     Linux)
       if command -v apt-get >/dev/null 2>&1; then
-        printf 'sudo apt-get update && sudo apt-get install -y golang-go\n'
+        prepare=(sudo apt-get update)
+        install=(sudo apt-get install -y golang-go)
       elif command -v dnf >/dev/null 2>&1; then
-        printf 'sudo dnf install -y golang\n'
+        install=(sudo dnf install -y golang)
       elif command -v pacman >/dev/null 2>&1; then
-        printf 'sudo pacman -Sy --needed --noconfirm go\n'
+        install=(sudo pacman -Sy --needed --noconfirm go)
+      else
+        return 0
       fi
       ;;
+    *)
+      return 0
+      ;;
   esac
+
+  if [[ "$mode" == "print" ]]; then
+    if (( ${#prepare[@]} > 0 )); then
+      printf '%s && ' "${prepare[*]}"
+    fi
+    printf '%s\n' "${install[*]}"
+    return 0
+  fi
+
+  if (( ${#prepare[@]} > 0 )); then
+    "${prepare[@]}"
+  fi
+  "${install[@]}"
 }
 
 if ! command -v go >/dev/null 2>&1; then
-  command_text="$(install_go_command)"
+  command_text="$(install_go print)"
   if [[ -z "$command_text" ]]; then
     printf 'Go is required. Install it from https://go.dev/dl/ and rerun this script.\n' >&2
     exit 1
@@ -74,7 +101,7 @@ if ! command -v go >/dev/null 2>&1; then
   printf 'Go is required to build g0liteLLaMa. Run: %s [Y/n] ' "$command_text"
   read -r answer
   case "${answer:-y}" in
-    y|Y|yes|YES) eval "$command_text" ;;
+    y|Y|yes|YES) install_go run ;;
     *) exit 1 ;;
   esac
 fi

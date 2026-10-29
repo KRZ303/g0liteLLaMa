@@ -80,12 +80,14 @@ func TestChatSessionLifecycleOverHTTP(t *testing.T) {
 
 	first := model.activeChatSessionID()
 	(&model).createChatSession()
+	model = settleAsync(t, model)
 	second := model.activeChatSessionID()
 	if second == "" || second == first {
 		t.Fatalf("createChatSession: active %q -> %q, want new session", first, second)
 	}
 
 	(&model).selectChatSession(first)
+	model = settleAsync(t, model)
 	if got := model.activeChatSessionID(); got != first {
 		t.Fatalf("selectChatSession: active = %q, want %q", got, first)
 	}
@@ -94,6 +96,7 @@ func TestChatSessionLifecycleOverHTTP(t *testing.T) {
 	}
 
 	(&model).closeChatSession(first)
+	model = settleAsync(t, model)
 	if calls := core.calls("DELETE /g0litellama/v1/chat/sessions/" + first); len(calls) == 0 {
 		t.Fatal("close did not go through the session delete route")
 	}

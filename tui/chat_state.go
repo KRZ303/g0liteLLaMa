@@ -5,7 +5,6 @@ import (
 	"sort"
 	"strings"
 
-	"g0litellama/pkg/apiclient"
 	"g0litellama/tui/clientstate"
 )
 
@@ -48,18 +47,17 @@ type chatSnapshot struct {
 	activeSessionID string
 }
 
-// refreshChatSnapshot copies session data from the mirror into the TUI's local
-// cache. If mirror is nil the snapshot is cleared.
-func (m *Model) refreshChatSnapshot() {
-	if m.mirror == nil {
+// applyChatSnapshot copies session data from a mirror projection into the
+// TUI's local cache. It runs once per projection, so session lookups such as
+// activeChatSessionID are pure reads instead of deep clones.
+func (m *Model) applyChatSnapshot(state clientstate.StateSnapshot) {
+	if len(state.ChatSessions) == 0 && state.ChatActiveID == "" && m.chatWorkspace.chatSnapshot.activeSessionID == "" {
 		m.chatWorkspace.chatSnapshot = chatSnapshot{}
 		return
 	}
-	state := m.mirror.State()
 	if len(state.ChatSessions) == 0 && state.ChatActiveID == "" {
-		// The mirror has not seen chat state yet (e.g. a session was just
-		// created over HTTP and no snapshot refresh has run). Keep the
-		// HTTP-fetched local snapshot instead of clobbering it.
+		// The mirror has not seen the locally selected session yet (e.g. a
+		// session created over HTTP). Keep the local snapshot.
 		return
 	}
 	sessions := make([]chatSessionSnapshot, 0, len(state.ChatSessions))
@@ -69,9 +67,19 @@ func (m *Model) refreshChatSnapshot() {
 	sort.Slice(sessions, func(i, j int) bool {
 		return sessions[i].CreatedAt < sessions[j].CreatedAt
 	})
+	activeID := state.ChatActiveID
+	if pending := m.chatWorkspace.pendingActiveSessionID; pending != "" {
+		if state.ChatActiveID == pending {
+			m.chatWorkspace.pendingActiveSessionID = ""
+		} else {
+			// A snapshot fetched before the server applied the local choice
+			// must not revert the session the user just selected.
+			activeID = pending
+		}
+	}
 	m.chatWorkspace.chatSnapshot = chatSnapshot{
 		sessions:        sessions,
-		activeSessionID: state.ChatActiveID,
+		activeSessionID: activeID,
 	}
 }
 
@@ -166,94 +174,22 @@ func (m *Model) apiSelectChatSession(id string) error {
 	return nil
 }
 
-// apiCloseChatSession closes a chat session through the HTTP API.
-func (m *Model) apiCloseChatSession(id string, expectedRevision uint64) error {
-	if m.apiClient == nil {
-		return fmt.Errorf("API client not available")
-	}
-	body := map[string]any{"expectedRevision": expectedRevision}
-	_, err := m.apiClient.RequestBytes(m.ctx, "DELETE", "/g0litellama/v1/chat/sessions/"+id, body)
-	if err != nil {
-		return fmt.Errorf("close chat session: %w", err)
-	}
-	return nil
-}
-
-// apiRenameChatSession renames a chat session through the HTTP API.
-func (m *Model) apiRenameChatSession(id string, label string, expectedRevision uint64) error {
-	if m.apiClient == nil {
-		return fmt.Errorf("API client not available")
-	}
-	body := map[string]any{
-		"expectedRevision": expectedRevision,
-		"label":            label,
-	}
-	_, err := m.apiClient.RequestBytes(m.ctx, "PATCH", "/g0litellama/v1/chat/sessions/"+id, body)
-	if err != nil {
-		return fmt.Errorf("rename chat session: %w", err)
-	}
-	return nil
-}
-
-// apiPatchChatSession patches a chat session through the HTTP API.
-func (m *Model) apiPatchChatSession(id string, expectedRevision uint64, patch map[string]any) error {
-	if m.apiClient == nil {
-		return fmt.Errorf("API client not available")
-	}
-	patch["expectedRevision"] = expectedRevision
-	_, err := m.apiClient.RequestBytes(m.ctx, "PATCH", "/g0litellama/v1/chat/sessions/"+id, patch)
-	if err != nil {
-		return fmt.Errorf("patch chat session: %w", err)
-	}
-	// Track the server-side revision bump in the local cache so successive
-	// patches carry a fresh expectedRevision.
-	for i := range m.chatWorkspace.chatSnapshot.sessions {
-		if m.chatWorkspace.chatSnapshot.sessions[i].ID == id {
-			m.chatWorkspace.chatSnapshot.sessions[i].Revision = expectedRevision + 1
-			break
-		}
-	}
-	return nil
-}
-
-// apiFetchChatSession fetches the canonical chat session from the server.
-func (m *Model) apiFetchChatSession(id string) (chatSessionSnapshot, error) {
-	if m.apiClient == nil {
-		return chatSessionSnapshot{}, fmt.Errorf("API client not available")
-	}
-	var cs clientstate.ChatSession
-	_, err := m.apiClient.RequestJSON(m.ctx, "GET", "/g0litellama/v1/chat/sessions/"+id, nil, &cs)
-	if err != nil {
-		return chatSessionSnapshot{}, fmt.Errorf("fetch chat session: %w", err)
-	}
-	return mirrorSessionToSnapshot(id, cs), nil
-}
-
 // apiFetchChatSessions fetches all chat sessions from the server.
 func (m *Model) apiFetchChatSessions() ([]chatSessionSnapshot, string, error) {
 	if m.apiClient == nil {
 		return nil, "", fmt.Errorf("API client not available")
 	}
-	var result struct {
-		Sessions        map[string]clientstate.ChatSession `json:"sessions"`
-		ActiveSessionID string                             `json:"activeSessionId"`
-	}
-	_, err := m.apiClient.RequestJSON(m.ctx, "GET", "/g0litellama/v1/chat/sessions", nil, &result)
+	sessions, activeID, err := fetchChatSessionList(m.ctx, m.apiClient)
 	if err != nil {
 		return nil, "", fmt.Errorf("fetch chat sessions: %w", err)
 	}
-	sessions := make([]chatSessionSnapshot, 0, len(result.Sessions))
-	for id, cs := range result.Sessions {
-		sessions = append(sessions, mirrorSessionToSnapshot(id, cs))
-	}
-	sort.Slice(sessions, func(i, j int) bool {
-		return sessions[i].CreatedAt < sessions[j].CreatedAt
-	})
-	return sessions, result.ActiveSessionID, nil
+	return sessions, activeID, nil
 }
 
 // ensureChatSnapshotLoaded fetches chat sessions from the server if
-// the local cache is empty and the API client is available.
+// the local cache is empty and the API client is available. It is only used
+// during construction, before the Bubble Tea program starts; the running
+// program reprojects sessions from applyMirrorState.
 func (m *Model) ensureChatSnapshotLoaded() {
 	if len(m.chatWorkspace.chatSnapshot.sessions) > 0 {
 		return
@@ -268,16 +204,6 @@ func (m *Model) ensureChatSnapshotLoaded() {
 	}
 	m.chatWorkspace.chatSnapshot.sessions = sessions
 	m.chatWorkspace.chatSnapshot.activeSessionID = activeID
-}
-
-// reloadChatSessions drops the cached session list and re-fetches it from the
-// server (mirror refresh + session list route).
-func (m *Model) reloadChatSessions() {
-	if m.mirror != nil {
-		_ = m.mirror.Refresh(m.ctx)
-	}
-	m.chatWorkspace.chatSnapshot.sessions = nil
-	m.ensureChatSnapshotLoaded()
 }
 
 // buildPatchBody builds a PATCH body map from the chat workspace state for
@@ -357,24 +283,6 @@ func (m Model) buildPatchBody() map[string]any {
 	body["assistantIndex"] = ws.assistantIndex
 
 	return body
-}
-
-// chatSnapshotSessions converts cached sessions to the format needed by view helpers.
-func (m Model) chatSnapshotSessions() []chatSessionSnapshot {
-	return m.chatWorkspace.chatSnapshot.sessions
-}
-
-// handleChatAPIError handles a chat API error uniformly.
-func (m *Model) handleChatAPIError(operation string, err error) {
-	if err == nil {
-		return
-	}
-	var apiErr *apiclient.APIError
-	if fmtErr := fmt.Sprintf(""); false {
-		_ = fmtErr
-	}
-	m.notice = fmt.Sprintf("%s: %v", operation, err)
-	_ = apiErr // may inspect for revision conflicts
 }
 
 // localChatSessionsSnapshot returns the cached chat sessions sorted by creation time.

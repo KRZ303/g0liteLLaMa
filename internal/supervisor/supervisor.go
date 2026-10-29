@@ -309,16 +309,19 @@ type Supervisor struct {
 }
 
 type runnerRecord struct {
-	snapshot          RunnerSnapshot
-	launch            bool
-	executable        string
-	commandOverride   []string
-	huggingFaceToken  string
-	verbose           bool
-	mode              RuntimeMode
-	cmd               *exec.Cmd
-	done              chan error
-	stopped           bool
+	snapshot         RunnerSnapshot
+	launch           bool
+	executable       string
+	commandOverride  []string
+	huggingFaceToken string
+	verbose          bool
+	mode             RuntimeMode
+	cmd              *exec.Cmd
+	done             chan error
+	stopped          bool
+	// stopGeneration increments on every explicit stop or close. A scheduled
+	// restart captures it and aborts if it changed while the backoff ran.
+	stopGeneration    uint64
 	restarting        bool
 	startSeq          uint64
 	startCancel       context.CancelFunc
@@ -591,17 +594,19 @@ func (s *Supervisor) UpdateRunner(id string, patch RunnerPatch) error {
 	}
 	s.applyRouteForRecordLocked(record)
 	s.mu.Unlock()
+	var cleanupErr error
 	if oldLiteRT != nil && oldLiteRT.ConfigPath != "" && (normalized.LiteRT == nil || normalized.LiteRT.ConfigPath != oldLiteRT.ConfigPath) {
-		if err := removeLiteRTRuntimeDir(oldLiteRT); err != nil {
-			return err
-		}
+		cleanupErr = removeLiteRTRuntimeDir(oldLiteRT)
 	}
+	// Stop the old monitor and publish the new record even when filesystem
+	// cleanup fails. Returning early here would strand the captured cancel and
+	// leave the record without a health monitor.
 	if stopHealth != nil {
 		stopHealth()
 	}
 	s.publishStatusChange()
 	s.startHealthMonitor(record)
-	return nil
+	return cleanupErr
 }
 
 // writeLiteRTEmbeddingScript installs the embedded server script at the
@@ -768,8 +773,10 @@ func (s *Supervisor) StopRunner(ctx context.Context, id string) error {
 		s.opMu.Unlock()
 		return fmt.Errorf("runner %q is restarting", id)
 	}
+	s.bumpStopGeneration(record)
 	if !s.markRecordStopping(record) {
-		err := s.stopRecord(ctx, record)
+		// Caller cancellation must not abort process cleanup.
+		err := s.stopRecord(context.Background(), record)
 		s.opMu.Unlock()
 		if err == nil {
 			s.clearRunnerLogs(id)
@@ -777,7 +784,7 @@ func (s *Supervisor) StopRunner(ctx context.Context, id string) error {
 		return err
 	}
 	s.opMu.Unlock()
-	err = s.stopRecord(ctx, record)
+	err = s.stopRecord(context.Background(), record)
 	if err == nil {
 		s.clearRunnerLogs(id)
 	}
@@ -795,6 +802,7 @@ func (s *Supervisor) CloseRunner(ctx context.Context, id string) (RunnerSnapshot
 	if s.runnerRestarting(record) {
 		return RunnerSnapshot{}, fmt.Errorf("runner %q is restarting", id)
 	}
+	s.bumpStopGeneration(record)
 	closed := s.runnerSnapshot(record)
 	if err := s.stopRecord(ctx, record); err != nil {
 		return RunnerSnapshot{}, err
@@ -825,6 +833,17 @@ func (s *Supervisor) CloseRunner(ctx context.Context, id string) (RunnerSnapshot
 }
 
 func (s *Supervisor) RestartRunner(ctx context.Context, id string) error {
+	return s.restartRunner(ctx, id, nil, 0)
+}
+
+// restartScheduledRunner runs an automatic restart. The captured generation
+// makes an explicit stop that arrives during the backoff win over the restart,
+// even after the scheduled path already stopped the old process.
+func (s *Supervisor) restartScheduledRunner(ctx context.Context, id string, record *runnerRecord, generation uint64) error {
+	return s.restartRunner(ctx, id, record, generation)
+}
+
+func (s *Supervisor) restartRunner(ctx context.Context, id string, scheduled *runnerRecord, generation uint64) error {
 	s.opMu.Lock()
 	record, err := s.recordForUpdate(id)
 	if err != nil {
@@ -841,12 +860,17 @@ func (s *Supervisor) RestartRunner(ctx context.Context, id string) error {
 	}
 	s.markRecordStopping(record)
 	s.opMu.Unlock()
-	if err := s.stopRecord(ctx, record); err != nil {
+	if err := s.stopRecord(context.Background(), record); err != nil {
 		s.clearRecordRestarting(record)
 		return err
 	}
 	s.clearRunnerLogs(id)
 	s.opMu.Lock()
+	if scheduled != nil && !s.scheduledRestartAllowed(scheduled, generation) {
+		s.opMu.Unlock()
+		s.clearRecordRestarting(record)
+		return nil
+	}
 	startSeq, start, err := s.prepareRecordStartLocked(id, record, true, false)
 	s.opMu.Unlock()
 	if err != nil || !start {
@@ -915,7 +939,7 @@ func (s *Supervisor) RestartDefaultLiteRT(
 	}
 	s.markRecordStopping(record)
 	s.opMu.Unlock()
-	if err := s.stopRecord(ctx, record); err != nil {
+	if err := s.stopRecord(context.Background(), record); err != nil {
 		s.clearRecordRestarting(record)
 		return err
 	}
@@ -1323,6 +1347,26 @@ func (s *Supervisor) markRecordStopping(record *runnerRecord) bool {
 	return false
 }
 
+// bumpStopGeneration records an explicit stop so a restart scheduled before it
+// cannot revive the runner. Callers hold opMu.
+func (s *Supervisor) bumpStopGeneration(record *runnerRecord) {
+	s.mu.Lock()
+	record.stopGeneration++
+	s.mu.Unlock()
+}
+
+// scheduledRestartAllowed reports whether an automatic restart may still
+// start. The caller holds opMu, so an explicit stop cannot interleave between
+// this check and beginRecordStart.
+func (s *Supervisor) scheduledRestartAllowed(record *runnerRecord, generation uint64) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return !s.closed &&
+		s.runners[record.snapshot.ID] == record &&
+		record.stopGeneration == generation
+}
+
 func (s *Supervisor) runnerSnapshot(record *runnerRecord) RunnerSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1363,12 +1407,17 @@ func (s *Supervisor) publishStartCancel(record *runnerRecord, startSeq uint64, c
 	return true
 }
 
-func (s *Supervisor) clearStartCancel(record *runnerRecord, startSeq uint64, _ context.CancelFunc) {
+func (s *Supervisor) clearStartCancel(record *runnerRecord, startSeq uint64, cancel context.CancelFunc) {
 	s.mu.Lock()
 	if s.runners[record.snapshot.ID] == record && record.startSeq == startSeq {
 		record.startCancel = nil
 	}
 	s.mu.Unlock()
+	// Release the per-start context on the success path too. Cancel is
+	// idempotent, and the child was started with a detached context.
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (s *Supervisor) updateStartingRecord(record *runnerRecord, startSeq uint64, update func(*RunnerSnapshot)) bool {
@@ -1421,7 +1470,8 @@ func (s *Supervisor) startStopped(record *runnerRecord, startSeq uint64) bool {
 }
 
 func (s *Supervisor) startStoppedLocked(record *runnerRecord, startSeq uint64) bool {
-	return s.runners[record.snapshot.ID] != record ||
+	return s.closed ||
+		s.runners[record.snapshot.ID] != record ||
 		record.startSeq != startSeq ||
 		record.stopped
 }
@@ -1663,7 +1713,6 @@ func (s *Supervisor) nextRunnerIDLocked(spec RunnerSpec) string {
 	if strings.TrimSpace(spec.ID) != "" {
 		return strings.TrimSpace(spec.ID)
 	}
-	s.nextID++
 	role := spec.Role
 	if role == "" {
 		role = RoleMain
@@ -1672,5 +1721,11 @@ func (s *Supervisor) nextRunnerIDLocked(spec RunnerSpec) string {
 	if runtimeName == "" {
 		runtimeName = RuntimeLiteRT
 	}
-	return string(role) + "-" + string(runtimeName) + "-" + strconv.Itoa(s.nextID)
+	for {
+		s.nextID++
+		candidate := string(role) + "-" + string(runtimeName) + "-" + strconv.Itoa(s.nextID)
+		if _, exists := s.runners[candidate]; !exists {
+			return candidate
+		}
+	}
 }

@@ -492,7 +492,8 @@ func (s *Store) Save(state store.AppState) error {
 	defer s.lifecycleMu.RUnlock()
 
 	s.ssMu.Lock()
-	s.ssBuf = &state
+	cloned := store.CloneAppState(state)
+	s.ssBuf = &cloned
 	s.ssMu.Unlock()
 	return nil
 }
@@ -649,5 +650,5 @@ func replayFromStore(s *Store, strictSnapshot bool) (store.AppState, error) {
 		}
 		replayState = store.RootReduce(replayState, action)
 	}
-	return replayState, nil
+	return store.MigrateChatState(replayState), nil
 }

@@ -1,6 +1,0 @@
-"$schema" = "schemas/schema.json"
-
-[[permission]]
-identifier = "desktop-bridge"
-description = "Allows the main window to call the approved desktop bridge commands."
-commands.allow = ["select_directory", "retry_desktop_service", "quit_application"]

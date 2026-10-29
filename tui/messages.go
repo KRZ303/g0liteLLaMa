@@ -119,6 +119,15 @@ type setupMaintenanceMsg struct {
 	err     error
 }
 
+// zombieKillMsg reports the outcome of killing known runner processes off the
+// event loop.
+type zombieKillMsg struct {
+	killed      int
+	failed      int
+	killedPorts []int
+	failedPorts []int
+}
+
 type chatCompletionMsg struct {
 	sessionID string
 	requestID uint64

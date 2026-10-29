@@ -1,18 +1,47 @@
 # Current Desktop UI Screenshots
 
-This directory contains the canonical current Tauri desktop screenshots.
-Capture each image through live Tauri MCP on an FHD-equivalent landscape display.
+This directory contains historical Tauri captures and explicitly named Wails captures.
+The unprefixed desktop captures used live Tauri MCP on an FHD-equivalent landscape display.
+The Tauri shell has been removed. Codex Computer Use now captures the native Wails window inline.
 The current Retina MacBook qualifies at 1512x982 logical pixels, 3024x1964 physical pixels, and 2x scale.
 Native chrome and OS-reserved areas reduce the content viewport.
 Record physical and logical display sizes, usable area, content viewport, device scale, and PNG dimensions for each capture.
 
-Agents MUST replace every affected screenshot after a visible Web or Tauri UI
-change. Agents MUST add a stable filename for each new page or significant
+Agents MUST refresh affected evidence after a visible desktop UI change. Agents MUST add a stable filename for each new page or significant
 component state. A significant state includes a persistent tab, workflow,
 dialog, drawer, inspector, or global control.
 
-Follow [the Tauri MCP debugging guide](../../tauri-mcp-debugging.md). Playwright
-screenshots do not replace this live desktop evidence.
+Follow [the desktop debugging guide](../../desktop-debugging.md). The unprefixed desktop images
+were captured through the removed Tauri debug bridge. Treat those files as historical
+evidence until each is replaced by an identified Wails capture. Playwright screenshots do not replace
+live desktop evidence.
+
+## October 29 Wails native coverage
+
+`wails-dashboard.png` was exported from the native Wails WebKit inspector.
+Computer Use selected `.app-shell` and invoked Capture Screenshot.
+The PNG measures 2560x1642 pixels and excludes native window chrome.
+It contains no token, private chat, or personal path.
+The ordinary content viewport measured 1279x820 logical pixels at 2x scale.
+The app surface capture includes a one-pixel rounding difference at each edge.
+The display measured 1512x982 logical pixels and 3024x1964 physical pixels.
+Its usable area measured 1454x949 logical pixels, starting at (58,0) in Cocoa coordinates.
+The native window measured 1279x851 logical pixels at (145,49).
+The initial content bounds measured 1279x819 before the final webview layout.
+The inspector console later measured the settled 1279x820 viewport without horizontal overflow.
+
+Other PNG files retain their historical provenance.
+Use these stable state names when repeating the native workflow:
+
+- `wails-dashboard`: open Dashboard and confirm Service connected before capture.
+- `wails-resources-reload`: open Resources, reload, and confirm Service connected and Browse controls remain.
+- `wails-directory-cancel`: open Browse, cancel the native directory dialog, and confirm the path stays unchanged.
+- `wails-startup-failure`: use a disposable file as the application home, confirm the native error dialog, then Quit and verify exit status 1.
+- `wails-close-restore`: close the main window, launch again, and confirm the same core process serves the restored window.
+
+Resources reload, directory cancellation, close, restoration, and explicit Quit were inspected through native accessibility actions.
+Do not infer a retained screenshot for every inspected state.
+See `docs/desktop-acceptance.md` for dimensions, final checks, and remaining limits.
 
 ## Recorded Dimensions
 

@@ -230,7 +230,7 @@ func TestEvaluateWorkingLlamaProbeMarksBackendAvailable(t *testing.T) {
 		"version": 1,
 		"runtimes": {
 			"llamacpp": {
-				"metal": {"working": true, "output": "loaded Metal backend"}
+				"metal": {"working": true, "command": "llama-server --probe", "output": "loaded Metal backend"}
 			}
 		}
 	}`)
@@ -239,6 +239,25 @@ func TestEvaluateWorkingLlamaProbeMarksBackendAvailable(t *testing.T) {
 	record := findRecord(t, report.Backends, "llamacpp", "metal")
 	if record.State != StateAvailable || record.ProbeState != StateAvailable {
 		t.Fatalf("llama probe state = %#v, want available", record)
+	}
+}
+
+func TestEvaluateWorkingProbeWithoutCommandStaysMissing(t *testing.T) {
+	t.Parallel()
+
+	status := loadStatus(t, `{
+		"version": 1,
+		"runtimes": {
+			"llamacpp": {
+				"metal": {"working": true, "output": "loaded Metal backend"}
+			}
+		}
+	}`)
+	report := Evaluate(hardware.Inventory{OS: "darwin"}, status)
+
+	record := findRecord(t, report.Backends, "llamacpp", "metal")
+	if record.State == StateAvailable || record.ProbeState == StateAvailable {
+		t.Fatalf("commitless llama probe promoted backend: %#v", record)
 	}
 }
 

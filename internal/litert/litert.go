@@ -268,8 +268,7 @@ func (o *limitedCommandOutput) Text() string {
 
 func ModelInRegistry(ctx context.Context, exe string, modelID string) (bool, string, error) {
 	cmd := exec.CommandContext(ctx, exe, "list")
-	output, err := cmd.CombinedOutput()
-	outputText := string(output)
+	outputText, err := boundedCombinedOutput(cmd)
 	if err != nil {
 		return false, outputText, err
 	}
@@ -452,8 +451,8 @@ func RunOnce(ctx context.Context, exe string, request RunRequest) (string, error
 		return "", err
 	}
 	cmd := BuildRunCommandContext(ctx, exe, request)
-	output, err := cmd.CombinedOutput()
-	text := redactSensitiveText(strings.TrimSpace(string(output)), request.HuggingFaceToken)
+	outputText, err := boundedCombinedOutput(cmd)
+	text := redactSensitiveText(strings.TrimSpace(outputText), request.HuggingFaceToken)
 	if err != nil {
 		if text != "" {
 			return "", fmt.Errorf("run litert-lm prompt: %w: %s", err, text)

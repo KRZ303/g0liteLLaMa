@@ -55,6 +55,8 @@ describe('chat workspace contracts', () => {
     expect(buildChatCompletionRequest(map.sessions['chat-1'], runner).messages).toHaveLength(MAX_CHAT_MESSAGES + 5);
     const array = parseChatState({ sessions: [{ ...session(), id: 'chat-2' }] });
     expect(array.activeSessionId).toBe('chat-2');
+    const identified = parseChatState({ sessions: { 'chat-1': { ...session(), messages: [{ id: 'm-1', role: 'user', content: 'Hi', status: 'final' }] } } });
+    expect(identified.sessions['chat-1'].messages[0].id).toBe('m-1');
   });
 
   test('reports concrete runner recovery without changing target selection', () => {

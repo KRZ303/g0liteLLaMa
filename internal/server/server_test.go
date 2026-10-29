@@ -1983,6 +1983,35 @@ func testRunnerSnapshotResponse(snapshot supervisor.Snapshot) RunnerSnapshotResp
 	}
 }
 
+func TestRunnerRoutesReturnMethodErrorBeforeMediaError(t *testing.T) {
+	t.Parallel()
+
+	handler := New(Options{RunnerController: staticRunnerController{}}).Handler()
+	for _, test := range []struct {
+		name        string
+		method      string
+		path        string
+		contentType string
+		want        int
+	}{
+		{"create non-json", http.MethodPost, "/g0litellama/v1/runners", "text/plain", http.StatusUnsupportedMediaType},
+		{"patch non-json", http.MethodPatch, "/g0litellama/v1/runners/one", "text/plain", http.StatusUnsupportedMediaType},
+		{"unsupported method", http.MethodPut, "/g0litellama/v1/runners", "text/plain", http.StatusMethodNotAllowed},
+		{"json media parameter", http.MethodPost, "/g0litellama/v1/runners", "application/json; charset=utf-8", http.StatusBadRequest},
+		{"json prefix is not json", http.MethodPost, "/g0litellama/v1/runners", "application/json-patch+json", http.StatusUnsupportedMediaType},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(test.method, test.path, strings.NewReader("{}"))
+			request.Header.Set("Content-Type", test.contentType)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			if recorder.Code != test.want {
+				t.Fatalf("status = %d, want %d: %s", recorder.Code, test.want, recorder.Body.String())
+			}
+		})
+	}
+}
+
 func testRunnerSnapshot(snapshot supervisor.RunnerSnapshot) RunnerSnapshot {
 	return RunnerSnapshot{
 		ID:           snapshot.ID,

@@ -40,7 +40,7 @@
 
   onMount(() => void load());
   $effect(() => {
-    const signature = (snapshot?.tasks ?? []).map((task) => `${task.id}:${task.status}:${task.progress?.percent ?? ''}`).join('|');
+    const signature = (snapshot?.tasks ?? []).map((task) => `${task.id}:${task.status}`).join('|');
     if (system !== undefined && signature !== lastTaskSignature) { lastTaskSignature = signature; void load(false); }
   });
 

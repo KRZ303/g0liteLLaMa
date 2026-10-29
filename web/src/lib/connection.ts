@@ -1,7 +1,7 @@
 import type { ApiClient, InvalidationCause } from './api';
 import {
-  loadWorkspaceSnapshot,
   modelsProjection,
+  readinessProjection,
   runnerProjection,
   taskProjection,
   type Task,
@@ -68,7 +68,7 @@ export async function applyTargetedUpdates(
     next = { ...next, status: await client.request(STATUS_TARGET) };
   }
   if (targets.includes(READINESS_TARGET)) {
-    next = { ...next, readiness: (await loadWorkspaceSnapshot(client)).readiness };
+    next = { ...next, readiness: readinessProjection(await client.request(READINESS_TARGET)) };
   }
   if (targets.includes(RUNNERS_TARGET)) {
     const runnerState = await client.request<Record<string, unknown>>(RUNNERS_TARGET);

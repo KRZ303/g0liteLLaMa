@@ -105,3 +105,4 @@ foreach ($Target in $Targets) {
 }
 
 Write-Host "Built g0liteLLaMa release artifacts in $OutDir"
+exit 0

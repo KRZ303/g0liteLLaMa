@@ -105,13 +105,13 @@ func TestRootBuildAndDebugScriptsUseExistingImplementations(t *testing.T) {
 		"debug-g0litellama.ps1": {"g0liteLLaMaBin", "launch-g0litellama.ps1"},
 		"g0litellama.sh":        {"build-debug.sh", "debug-g0litellama.sh"},
 		"g0litellama.ps1":       {"build-debug.ps1", "debug-g0litellama.ps1"},
-		"desktop.sh":            {"desktop:prepare", "desktop:dev"},
+		"desktop.sh":            {"bun run web:dev", "G0LITELLAMA_DESKTOP_DEV=1", "go build -trimpath"},
 		"desktop-build.sh":      {"scripts/build-desktop.sh"},
 		"desktop-install.sh":    {"desktop-build.sh", "/Applications/g0liteLLaMa.app", "ditto"},
 		"desktop-release.sh":    {"desktop-install.sh", "open"},
-		"desktop.ps1":           {"desktop:prepare", "desktop:dev"},
+		"desktop.ps1":           {"web:dev", "G0LITELLAMA_DESKTOP_DEV", "go build -trimpath"},
 		"desktop-build.ps1":     {"scripts\\build-desktop.ps1"},
-		"desktop-install.ps1":   {"desktop-build.ps1", "Start-Process", "*.exe"},
+		"desktop-install.ps1":   {"desktop-build.ps1", "LOCALAPPDATA", "Copy-Item"},
 		"desktop-release.ps1":   {"desktop-install.ps1", "LOCALAPPDATA", "Start-Process"},
 	}
 	for name, fragments := range checks {

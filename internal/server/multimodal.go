@@ -122,6 +122,12 @@ func (s *Server) runMultimodalGenerate(
 	httpRequest *http.Request,
 	request MultimodalGenerateRequest,
 ) (MultimodalRunResponse, error) {
+	if len(request.Attachments) > maxMultimodalAttachments {
+		return MultimodalRunResponse{}, multimodalHTTPError{
+			status:  http.StatusBadRequest,
+			message: fmt.Sprintf("too many attachments: at most %d are supported", maxMultimodalAttachments),
+		}
+	}
 	runnerID := strings.TrimSpace(request.RunnerID)
 	if runnerID != "" {
 		if s.runnerController == nil {
@@ -304,10 +310,15 @@ func multimodalErrorResponse(err error) (int, string) {
 	return http.StatusInternalServerError, "run multimodal prompt"
 }
 
+const maxMultimodalAttachments = 16
+
 func writeMultimodalAttachments(
 	dir string,
 	attachments []MultimodalAttachmentRequest,
 ) ([]string, error) {
+	if len(attachments) > maxMultimodalAttachments {
+		return nil, fmt.Errorf("too many attachments: at most %d are supported", maxMultimodalAttachments)
+	}
 	paths := make([]string, 0, len(attachments))
 	for index, attachment := range attachments {
 		decoded, err := decodeAttachmentData(attachment.DataBase64)

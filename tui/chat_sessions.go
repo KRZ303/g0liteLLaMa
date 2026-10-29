@@ -3,7 +3,9 @@ package tui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,12 +14,13 @@ import (
 // --- active session lookup ---------------------------------------------------
 
 func (m Model) activeChatSessionID() string {
-	m.refreshChatSnapshot()
 	return m.chatWorkspace.chatSnapshot.activeSessionID
 }
 
 // --- ensure active session ---------------------------------------------------
 
+// ensureActiveChatSession runs during construction, before the Bubble Tea
+// program starts, so its HTTP calls never block the event loop.
 func (m *Model) ensureActiveChatSession() {
 	m.ensureChatSnapshotLoaded()
 	if m.chatWorkspace.chatSnapshot.activeSessionID != "" {
@@ -35,28 +38,36 @@ func (m *Model) ensureActiveChatSession() {
 		return
 	}
 	// No sessions: create one.
-	id, _, err := m.apiCreateChatSession("Chat 1", false)
+	id, revision, err := m.apiCreateChatSession("Chat 1", false)
 	if err != nil {
 		m.notice = fmt.Sprintf("create chat session: %v", err)
 		return
 	}
 	m.chatWorkspace.chatSnapshot.activeSessionID = id
+	m.upsertChatSessionSnapshot(chatSessionSnapshot{
+		ID:             id,
+		Revision:       revision,
+		Label:          "Chat 1",
+		Source:         "tui",
+		TargetRole:     "main",
+		Stream:         true,
+		ScrollPinned:   true,
+		AssistantIndex: -1,
+		CreatedAt:      m.nowTime().UTC().Format(time.RFC3339),
+	})
 }
 
 // --- create / close / select sessions ----------------------------------------
 
+// createChatSession creates a session off the event loop. The new session is
+// projected optimistically so the workspace switches immediately, and the
+// following mirror refresh replaces it with server truth.
 func (m *Model) createChatSession() {
 	if m.activeChatSessionID() != "" && !m.saveActiveChatSession() {
 		return
 	}
 	label := fmt.Sprintf("Chat %d", len(m.chatWorkspace.chatSnapshot.sessions)+1)
-	id, _, err := m.apiCreateChatSession(label, m.chatWorkspace.state.thinking)
-	if err != nil {
-		m.notice = fmt.Sprintf("create chat session: %v", err)
-		return
-	}
-	m.chatWorkspace.chatSnapshot.activeSessionID = id
-	m.loadActiveChatSession()
+	m.queueCmd(m.createChatSessionCmd(label, m.chatWorkspace.state.thinking))
 }
 
 func (m *Model) closeActiveChatSession() {
@@ -65,42 +76,27 @@ func (m *Model) closeActiveChatSession() {
 
 func (m *Model) closeChatSession(id string) {
 	if id == "" {
-		m.chatWorkspace.state.draft = ""
-		m.chatWorkspace.state.runnerID = ""
-		m.chatWorkspace.state.messages = nil
-		m.chatWorkspace.state.thinkingText = ""
-		m.chatWorkspace.state.showThinking = false
-		m.chatWorkspace.state.scrollBox = ScrollBox{Pinned: true}
+		m.resetChatWorkspace()
 		return
 	}
 	session, ok := m.chatSessionByID(id)
 	if !ok {
 		return
 	}
-	if err := m.apiCloseChatSession(id, session.Revision); err != nil {
-		m.notice = fmt.Sprintf("close chat session: %v", err)
-		return
-	}
-	m.loadActiveChatSession()
+	m.queueCmd(m.closeChatSessionCmd(id, session.Revision))
 }
 
 func (m *Model) selectChatSession(id string) {
-	if id == "" {
+	if id == "" || id == m.activeChatSessionID() {
 		return
 	}
 	if m.activeChatSessionID() != "" && !m.saveActiveChatSession() {
 		return
 	}
-	if err := m.apiSelectChatSession(id); err != nil {
-		m.notice = fmt.Sprintf("select chat session: %v", err)
-		return
-	}
-	m.chatWorkspace.chatSnapshot.activeSessionID = id
-	m.loadActiveChatSession()
+	m.queueCmd(m.selectChatSessionCmd(id))
 }
 
 func (m *Model) selectRelativeChatSession(delta int) {
-	m.refreshChatSnapshot()
 	sessions := m.chatWorkspace.chatSnapshot.sessions
 	if len(sessions) == 0 {
 		return
@@ -122,9 +118,9 @@ func (m *Model) selectRelativeChatSession(delta int) {
 
 // --- load / save active session ----------------------------------------------
 
+// loadActiveChatSession applies the cached session snapshot. It performs no
+// I/O; applyMirrorState refreshes the cache before this runs.
 func (m *Model) loadActiveChatSession() {
-	m.reloadChatSessions()
-	m.refreshChatSnapshot()
 	session, ok := m.activeChatSessionSnapshot()
 	if !ok {
 		return
@@ -311,6 +307,87 @@ func (m *Model) saveChatSession(id string) bool {
 		return patch, true
 	})
 	return true
+}
+
+// --- session cache helpers ----------------------------------------------------
+
+func (m *Model) upsertChatSessionSnapshot(session chatSessionSnapshot) {
+	sessions := m.chatWorkspace.chatSnapshot.sessions
+	for i := range sessions {
+		if sessions[i].ID == session.ID {
+			sessions[i] = session
+			return
+		}
+	}
+	sessions = append(append([]chatSessionSnapshot(nil), sessions...), session)
+	sort.Slice(sessions, func(i, j int) bool {
+		return sessions[i].CreatedAt < sessions[j].CreatedAt
+	})
+	m.chatWorkspace.chatSnapshot.sessions = sessions
+}
+
+func (m *Model) resetChatWorkspace() {
+	m.chatWorkspace.state.draft = ""
+	m.chatWorkspace.state.runnerID = ""
+	m.chatWorkspace.state.messages = nil
+	m.chatWorkspace.state.thinkingText = ""
+	m.chatWorkspace.state.showThinking = false
+	m.chatWorkspace.state.scrollBox = ScrollBox{Pinned: true}
+}
+
+// applyChatSessionOpResult folds a completed session lifecycle round trip back
+// into the model from the canonical state its command fetched.
+func (m *Model) applyChatSessionOpResult(msg chatSessionOpMsg) []tea.Cmd {
+	switch msg.op {
+	case chatSessionOpCreate, chatSessionOpSelect:
+		label := "create chat session"
+		if msg.op == chatSessionOpSelect {
+			label = "select chat session"
+		}
+		if msg.err != nil {
+			m.noteDataError(label, msg.err)
+			m.notice = label + ": " + msg.err.Error()
+			return nil
+		}
+		if msg.session.ID == "" {
+			m.notice = label + ": server returned no session"
+			return nil
+		}
+		m.upsertChatSessionSnapshot(msg.session)
+		m.chatWorkspace.pendingActiveSessionID = msg.session.ID
+		m.chatWorkspace.chatSnapshot.activeSessionID = msg.session.ID
+		m.applyChatSessionToWorkspace(msg.session)
+	case chatSessionOpClose:
+		if msg.err != nil {
+			m.noteDataError("close chat session", msg.err)
+			m.notice = "close chat session: " + msg.err.Error()
+			return nil
+		}
+		if m.chatWorkspace.pendingActiveSessionID == msg.sessionID {
+			m.chatWorkspace.pendingActiveSessionID = ""
+		}
+		m.chatWorkspace.chatSnapshot.sessions = msg.sessions
+		m.chatWorkspace.chatSnapshot.activeSessionID = msg.activeID
+		if msg.activeID != "" {
+			m.chatWorkspace.pendingActiveSessionID = msg.activeID
+		}
+		if session, ok := m.activeChatSessionSnapshot(); ok {
+			m.applyChatSessionToWorkspace(session)
+		} else {
+			m.resetChatWorkspace()
+		}
+	}
+	return m.invalidateData()
+}
+
+// renameChatSession queues a label PATCH on the ordered chat persistence chain.
+func (m *Model) renameChatSession(id string, label string) {
+	if id == "" || strings.TrimSpace(label) == "" {
+		return
+	}
+	m.queueChatPersist("rename chat session", id, true, func(chatSessionSnapshot) (map[string]any, bool) {
+		return map[string]any{"label": label}, true
+	})
 }
 
 // --- request controls (TUI-local) ---------------------------------------------

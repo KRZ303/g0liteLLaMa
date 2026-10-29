@@ -219,6 +219,12 @@ type chatModel struct {
 type chatWorkspace struct {
 	state        chatModel
 	chatSnapshot chatSnapshot
+	// pendingActiveSessionID pins the session chosen locally until the mirror
+	// snapshot reports it as active, so an in-flight refresh cannot revert it.
+	pendingActiveSessionID string
+	// messageLinesCache holds the wrapped transcript for the last rendered
+	// content and width; model copies share it.
+	messageLinesCache *chatMessageLineCache
 }
 
 type launchWorkspace struct {
@@ -322,7 +328,7 @@ func NewModel(options ModelOptions) Model {
 			maxTokens:       "default",
 			streamBuffers:   map[string]*chatStreamBuffer{},
 			requestControls: map[string]chatRequestControl{},
-		}},
+		}, messageLinesCache: &chatMessageLineCache{}},
 		runnersWorkspace:   runnersWorkspace{runnerLogBox: ScrollBox{Pinned: true}},
 		benchmarkWorkspace: benchmarkWorkspace{role: "main", runnerIDs: map[string]string{}},
 		active:             0,
@@ -606,6 +612,9 @@ func (m Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.commandPalette.Open {
+			return m.updateCommandPaletteMouse(msg)
+		}
 		if m.launchWorkspace.state.ctxMenu != nil {
 			return m.updateMouse(msg)
 		}
@@ -710,6 +719,23 @@ func (m Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		refreshCmds = (&m).invalidateData()
 	case chatPersistMsg:
 		(&m).applyChatPersistResult(msg)
+	case chatSessionOpMsg:
+		refreshCmds = append(refreshCmds, (&m).applyChatSessionOpResult(msg)...)
+	case zombieKillMsg:
+		for _, port := range msg.killedPorts {
+			delete(m.launchWorkspace.state.busyPorts, port)
+		}
+		for _, port := range msg.failedPorts {
+			m.launchWorkspace.state.busyPorts[port] = true
+		}
+		switch {
+		case msg.failed > 0:
+			m.notice = fmt.Sprintf("zombie runner cleanup failed for %d process(es); wizard will skip busy ports", msg.failed)
+		case msg.killed > 0:
+			m.notice = fmt.Sprintf("killed %d zombie runner process(es)", msg.killed)
+		default:
+			m.notice = "no killable zombie runners; wizard will skip busy ports"
+		}
 	case connectionStateMsg:
 		(&m).setConnectionState(msg.state)
 	case sidecarExitMsg:
@@ -1066,12 +1092,15 @@ func (m *Model) applyMirrorState(state clientstate.StateSnapshot) {
 		}
 	}
 
-	// Log entries arrive via the WS subscription pushed through Mirror.PushLog.
-	logEntries := state.LogEntries
-	if len(logEntries) > 0 || len(m.logEntries) == 0 {
-		m.logEntries = mirrorLogsToControl(logEntries)
-	}
+	// Log entries arrive via the WS subscription pushed through Mirror.PushLog,
+	// and a mirror projection is the authoritative list. An explicitly empty
+	// projection therefore clears stale entries.
+	m.logEntries = mirrorLogsToControl(state.LogEntries)
 	m.syncRunnerLogBox()
+
+	// Chat sessions are projected once per snapshot so session lookups are pure
+	// reads.
+	m.applyChatSnapshot(state)
 
 	m.clampSetupSelection()
 	m.normalizeWizardSelection()

@@ -110,7 +110,7 @@ func (s *Supervisor) stopHealthMonitor(record *runnerRecord) {
 }
 
 func (s *Supervisor) isHealthMonitorEligibleLocked(record *runnerRecord) bool {
-	if s.runners[record.snapshot.ID] != record || record.snapshot.Upstream == "" {
+	if record.stopped || s.runners[record.snapshot.ID] != record || record.snapshot.Upstream == "" {
 		return false
 	}
 	return isRouteable(record.snapshot.State) || record.healthUnavailable
@@ -234,6 +234,7 @@ func (s *Supervisor) scheduleRestart(record *runnerRecord, cause error) {
 	record.healthySince = time.Time{}
 	attempt := record.snapshot.RestartAttempts
 	record.restartPending = true
+	generation := record.stopGeneration
 	ctx := s.healthContext
 	s.mu.Unlock()
 	s.publishStatusChange()
@@ -242,7 +243,14 @@ func (s *Supervisor) scheduleRestart(record *runnerRecord, cause error) {
 		delay := restartDelay(s.restartBackoff, attempt)
 		err := s.restartWait(ctx, delay)
 		if err == nil {
-			err = s.RestartRunner(ctx, record.snapshot.ID)
+			// A user stop during the backoff window must win over the
+			// scheduled restart, and Close must not revive the runner.
+			s.mu.RLock()
+			enabled := !s.closed && s.runners[record.snapshot.ID] == record && s.restartEnabledLocked(record)
+			s.mu.RUnlock()
+			if enabled {
+				err = s.restartScheduledRunner(ctx, record.snapshot.ID, record, generation)
+			}
 		}
 
 		s.mu.Lock()
@@ -251,7 +259,8 @@ func (s *Supervisor) scheduleRestart(record *runnerRecord, cause error) {
 			return
 		}
 		record.restartPending = false
-		if err != nil && !record.stopped {
+		stopped := record.stopped
+		if err != nil && !stopped {
 			record.snapshot.State = StateUnavailable
 			record.snapshot.LastError = err.Error()
 			record.snapshot.Detail = fmt.Sprintf("Runner restart attempt %d failed: %v", attempt, err)
@@ -264,7 +273,9 @@ func (s *Supervisor) scheduleRestart(record *runnerRecord, cause error) {
 			s.scheduleRestart(record, err)
 			return
 		}
-		s.startHealthMonitor(record)
+		if !stopped {
+			s.startHealthMonitor(record)
+		}
 	}()
 }
 

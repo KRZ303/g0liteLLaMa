@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { Check, Clipboard, RefreshCw, Rocket, RotateCcw, Save, SlidersHorizontal } from 'lucide-svelte';
 
   import { ApiError, type ApiClient } from '../../lib/api';
@@ -23,6 +23,7 @@
   } from './launch';
 
   type Tone = 'neutral' | 'success' | 'warning' | 'danger';
+  const PLAN_DEBOUNCE_MS = 300;
 
   let {
     api,
@@ -54,6 +55,8 @@
   let loading = $state(true);
   let planning = $state(false);
   let planRevision = 0;
+  let planQueued = $state(false);
+  let planTimer: ReturnType<typeof setTimeout> | undefined;
   let launching = $state(false);
   let profileBusy = $state(false);
   let error = $state('');
@@ -118,12 +121,13 @@
   });
 
   $effect(() => {
-    if (step2Complete() && plan === undefined && !planning && !launching && error === '') {
+    if (step2Complete() && plan === undefined && !planning && !planQueued && !launching && error === '') {
       void createPlan();
     }
   });
 
   onMount(() => void refreshDiscovery());
+  onDestroy(() => cancelScheduledPlan());
 
   export async function refreshDiscovery(): Promise<void> {
     const client = launchAPI();
@@ -160,7 +164,7 @@
     }
   }
 
-  function invalidatePlan(): void {
+  function invalidatePlan(defer = false): void {
     planRevision += 1;
     plan = undefined;
     recovery = undefined;
@@ -168,6 +172,27 @@
     skippedRecoveryPort = undefined;
     copyMessage = '';
     error = '';
+    cancelScheduledPlan();
+    if (defer) schedulePlan();
+  }
+
+  // Free-text options fire on every keystroke. Coalesce those replans so typing
+  // a number does not queue one server request per character.
+  function schedulePlan(): void {
+    if (planTimer !== undefined) clearTimeout(planTimer);
+    planQueued = true;
+    planTimer = setTimeout(() => {
+      planTimer = undefined;
+      planQueued = false;
+    }, PLAN_DEBOUNCE_MS);
+  }
+
+  function cancelScheduledPlan(): void {
+    if (planTimer !== undefined) {
+      clearTimeout(planTimer);
+      planTimer = undefined;
+    }
+    planQueued = false;
   }
 
   function chooseRole(role: LaunchRole): void {
@@ -238,7 +263,7 @@
   function setPort(value: string): void {
     if (selection === undefined) return;
     selection.port = Number.parseInt(value, 10) || 0;
-    invalidatePlan();
+    invalidatePlan(true);
   }
 
   function setOption(option: LaunchOption, value: string | boolean): void {
@@ -248,7 +273,7 @@
 	else overrides[option.id] = typeof value === 'boolean' ? String(value) : value;
     selection.optionOverrides = overrides;
     selection.removedDefaults = selection.removedDefaults.filter((id) => id !== option.id);
-    invalidatePlan();
+    invalidatePlan(option.kind === 'string' || option.kind === 'int');
   }
 
   function setDefaultRemoved(option: LaunchOption, removed: boolean): void {
@@ -267,6 +292,7 @@
   async function createPlan(): Promise<void> {
     const client = launchAPI();
     if (client === undefined || selection === undefined || discovery === undefined) return;
+    cancelScheduledPlan();
     planning = true;
     const revision = planRevision;
     error = '';
@@ -491,7 +517,7 @@
               {#each devices() as device}<option value={device.target || device.id} disabled={!device.verified}>{device.description || device.id} · {device.verified ? 'verified' : 'unverified'}</option>{/each}
             </select></label>
           {/if}
-          <label class="launch-field"><span>Offload</span><select aria-label="Offload" bind:value={selection.offloadMode} onchange={invalidatePlan}>
+          <label class="launch-field"><span>Offload</span><select aria-label="Offload" bind:value={selection.offloadMode} onchange={() => invalidatePlan()}>
             <option value="fit-to-memory">Fit to memory</option><option value="offload-all">Offload all</option>
           </select></label>
           <div class="launch-field"><span>Port</span><label class="launch-checkbox"><input type="checkbox" checked={selection.portAuto} onchange={(event) => setPortAuto(event.currentTarget.checked)} />Choose an available port automatically</label><input aria-label="Manual port" type="number" min="1" max="65535" value={selection.port || ''} disabled={selection.portAuto} oninput={(event) => setPort(event.currentTarget.value)} /></div>
@@ -536,7 +562,7 @@
     {#if step2Complete()}
       <section class="launch-stage launch-review" aria-labelledby="launch-review-title">
         <header><p class="eyebrow">Step 3</p><h2 id="launch-review-title">Review the server plan</h2><p>The opaque plan is the only launch input; the previewed argv is the executed argv.</p></header>
-        {#if planning}
+        {#if planning || planQueued}
           <div class="workspace-empty" aria-live="polite"><p>Preparing launch plan from current server evidence…</p></div>
         {:else if plan}
           <dl class="launch-summary"><div><dt>Runner</dt><dd>{plan.spec.id}</dd></div><div><dt>Role</dt><dd>{plan.spec.role}</dd></div><div><dt>Runtime</dt><dd>{plan.spec.runtime} / {plan.spec.backend}</dd></div><div><dt>Model</dt><dd>{plan.spec.modelId ?? selection.modelId}</dd></div><div><dt>Device</dt><dd>{plan.spec.device || 'runtime default'}</dd></div><div><dt>Port</dt><dd>{plan.spec.port ?? 'server assigned'}</dd></div><div><dt>Expires</dt><dd>{plan.expiresAt ? new Date(plan.expiresAt).toLocaleTimeString() : 'not reported'}</dd></div></dl>

@@ -1,9 +1,9 @@
 # g0liteLLaMa
 
 Localhost-only Go TUI/API workbench for managing LiteRT-LM and llama.cpp
-runners. The repo also contains a Svelte command shell and a small Tauri 2
-desktop companion. Workspace parity remains incremental; the desktop shell
-does not replace the TUI.
+runners. The repo also contains a Svelte command shell and a single-process Go
+desktop shell built on Wails v3. Workspace parity remains incremental; the
+desktop shell does not replace the TUI.
 
 The repo root is the Go module. There is no nested project directory. Root
 scripts install, configure, launch, clean, test, and build the native TUI/API
@@ -31,7 +31,7 @@ service.
 ## Layout
 
 - `cmd/` - Go entry points.
-- `desktop/` - Tauri 2 window, tray, approved native dialogs, and sidecar owner.
+- `desktop/wails/` - Wails v3 shell module: window, tray, in-process core, and native commands.
 - `internal/` - runtime, proxy, server, supervisor, TUI, and store code.
 - `web/` - Svelte 5, strict TypeScript, Vite, and Tailwind desktop/web shell.
 - `e2e/` - Go runtime/backend and TUI fixture tests.
@@ -75,11 +75,12 @@ it:
 ```
 
 CLI/TUI builders create raw directories, not archives or system packages. They
-do not create checksum manifests or signatures. Desktop packaging is separate
-and native. Linux stages Tauri-generated AppImage, deb, and rpm files when the
-required package backends exist. Windows stages native x64 NSIS and MSI
-installers. AUR packaging, signing, an updater, and store publication are not
-configured. Generated artifacts are ignored and are not part of a checkout.
+do not create checksum manifests or signatures. The desktop shell ships as one
+Go binary beside the core binary; the desktop builders stage an unsigned app
+bundle and no installer package. The previous Tauri AppImage, deb, rpm, NSIS,
+and MSI outputs were removed with the Rust shell. AUR packaging, signing, an
+updater, and store publication are not configured. Generated artifacts are
+ignored and are not part of a checkout.
 
 ## Fresh Windows or Linux Checkout
 
@@ -88,8 +89,8 @@ No binary release is currently published in
 an authenticated source checkout, or copy a trusted host artifact from another
 builder. A local `dist/` directory does not prove remote publication.
 
-The CLI/TUI path needs Git and Go 1.27.3 or newer. It does not need Bun, Rust,
-or the desktop prerequisites. The helpers build all six raw target directories
+The CLI/TUI path needs Git and Go 1.27.3 or newer. It does not need Bun or the
+desktop shell prerequisites. The helpers build all six raw target directories
 under `dist/`. They do not install g0liteLLaMa into `PATH` or download a runtime
 or model.
 
@@ -157,17 +158,18 @@ Complete the first inference setup inside the application:
 5. Open Setup and run the application-managed backend probe.
 6. Open Launch and start the runner.
 
-Desktop packages require the complete native toolchain described below.
-Windows builds unsigned x64 NSIS and MSI installers, including for x64
-emulation on Windows ARM. Linux builds unsigned AppImage, deb, and rpm outputs
-when Tauri emits them. Linux native bundle acceptance remains incomplete.
-Installers do not add the CLI to `PATH`.
+Desktop builds use the shell toolchain described below. There are no current
+desktop installers: the Tauri packaging outputs were removed with the Rust
+shell, and native Linux and Windows shell builds have not been produced for the
+Wails port yet. A desktop installation today is a directory containing
+`g0litellama-desktop` and `g0litellama`.
 
 ## Developer Quickstart
 
 Run these commands from the repository root. The CLI/TUI needs Go 1.27.3 or
-newer. The desktop companion additionally needs Bun 1.4.4, Rust 1.95 or newer,
-and the native Tauri prerequisites for the host platform.
+newer. The desktop shell additionally needs Bun 1.4.4 for the frontend build,
+Xcode command line tools on macOS, GTK4 and WebKitGTK 6 development packages on
+Linux, and the WebView2 runtime on Windows. No Rust toolchain is required.
 
 ### Linux (Debian or Ubuntu)
 
@@ -177,8 +179,7 @@ and the native Tauri prerequisites for the host platform.
 sudo apt update
 sudo apt install -y \
   build-essential curl wget file unzip \
-  libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
-  libayatana-appindicator3-dev librsvg2-dev
+  libgtk-4-dev libwebkitgtk-6.0-dev
 
 # Install the current stable Go toolchain from the official distribution.
 GO_VERSION="$(curl -fsSL 'https://go.dev/VERSION?m=text' | sed -n '1p')"
@@ -189,10 +190,6 @@ sudo tar -C /usr/local -xzf "${GO_VERSION}.linux-${GO_ARCH}.tar.gz"
 rm "${GO_VERSION}.linux-${GO_ARCH}.tar.gz"
 export PATH="/usr/local/go/bin:$PATH"
 
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
-  sh -s -- -y
-. "$HOME/.cargo/env"
-
 curl -fsSL https://bun.com/install |
   bash -s "bun-v1.4.4"
 export PATH="$HOME/.bun/bin:$PATH"
@@ -200,9 +197,10 @@ export PATH="$HOME/.bun/bin:$PATH"
 bun install --frozen-lockfile
 ```
 
-Persist `/usr/local/go/bin` and `$HOME/.bun/bin` in your shell `PATH`. For
-another Linux distribution, use its package names from the
-[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+Persist `/usr/local/go/bin` and `$HOME/.bun/bin` in your shell `PATH`. Wails
+links GTK 4 and WebKitGTK 6 through cgo, so the development packages and a C
+toolchain are required. Other distributions use their own package names for the
+same libraries.
 
 2. Build debug:
 
@@ -210,11 +208,11 @@ another Linux distribution, use its package names from the
 # CLI/TUI
 ./build-debug.sh
 
-# Desktop sidecar and native development app
+# Desktop shell: builds from source and runs against Vite
 ./desktop.sh
 ```
 
-`desktop:dev` stays attached and runs the desktop app. Stop it with `Ctrl+C`.
+`desktop.sh` stays attached. Stop it with `Ctrl+C`.
 
 3. Build release:
 
@@ -222,13 +220,13 @@ another Linux distribution, use its package names from the
 # Thin CLI/TUI release artifacts
 ./build-release.sh
 
-# Unsigned native desktop packages for this Linux host
+# Unsigned desktop bundle for this Linux host
 ./desktop-build.sh
 ```
 
-Desktop output is under `dist/desktop-<target>/`. Build Linux packages on the
-oldest supported distribution because newer glibc builds may not run on older
-systems.
+The desktop bundle is under `dist/desktop-<target>/g0liteLLaMa/` and holds
+`g0litellama-desktop` plus `g0litellama`. There is no package, archive, or
+checksum manifest.
 
 4. Clean:
 
@@ -251,25 +249,18 @@ git clean -ndx -e models/
 # Release CLI/TUI
 ./launch-g0litellama.sh
 
-# Release desktop AppImage
-TARGET="$(rustc -vV | awk '/^host:/ { print $2 }')"
-chmod +x "dist/desktop-$TARGET/"*.AppImage
-"dist/desktop-$TARGET/"*.AppImage
+# Desktop shell
+(cd desktop/wails && GOWORK=off go run -tags production,webassets .)
 ```
-
-Alternatively install the generated Debian package with
-`sudo apt install ./dist/desktop-"$TARGET"/*.deb`.
 
 6. Useful checks:
 
 ```bash
 go version
-rustc --version
 bun --version
 scripts/validate.sh
 bun run web:check
-bun run desktop:check
-cargo test --manifest-path desktop/src-tauri/Cargo.toml
+(cd desktop/wails && GOWORK=off go vet ./...)
 ```
 
 ### Windows (PowerShell)
@@ -278,25 +269,17 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
 ```powershell
 winget install --exact --id GoLang.Go
-winget install --exact --id Rustlang.Rustup
-winget install --exact --id Microsoft.VisualStudio.2022.BuildTools `
-  --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-
 iex "& {$(irm https://bun.com/install.ps1)} -Version 1.4.4"
 ```
 
 Restart PowerShell so the new tools are on `PATH`, then run:
 
 ```powershell
-rustup toolchain install stable-x86_64-pc-windows-msvc
-rustup default stable-x86_64-pc-windows-msvc
 bun install --frozen-lockfile
 ```
 
-The release target is x64, including on Windows on ARM. Windows 10 1803 and
-newer normally include WebView2. If MSI creation reports `light.exe` or
-VBSCRIPT errors, enable the Windows VBSCRIPT optional feature as described in
-the [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows).
+Windows 10 1803 and newer normally include WebView2, which the Wails shell
+requires. No Rust toolchain and no Visual Studio build tools are needed.
 
 2. Build debug:
 
@@ -304,11 +287,11 @@ the [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#wind
 # CLI/TUI
 .\build-debug.ps1
 
-# Desktop sidecar and native development app
+# Desktop shell: builds from source and runs against Vite
 .\desktop.ps1
 ```
 
-`desktop:dev` stays attached and runs the desktop app. Stop it with `Ctrl+C`.
+`desktop.ps1` stays attached. Stop it with `Ctrl+C`.
 
 3. Build release:
 
@@ -316,12 +299,13 @@ the [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#wind
 # Thin CLI/TUI release artifacts
 .\build-release.ps1
 
-# Native x64 NSIS/MSI desktop installers
+# Unsigned desktop bundle for this host
 .\desktop-build.ps1
 ```
 
-Desktop installers are under
-`dist\desktop-x86_64-pc-windows-msvc\`.
+The desktop bundle is under `dist\desktop-x86_64-pc-windows-msvc\g0liteLLaMa\`
+and holds `g0litellama-desktop.exe` plus `g0litellama.exe`. There is no NSIS
+installer, MSI package, or checksum manifest.
 
 4. Clean:
 
@@ -344,24 +328,26 @@ git clean -ndx -e models/
 # Release CLI/TUI
 .\launch-g0litellama.ps1
 
-# Build and install the desktop app
-.\desktop-install.ps1
-
-# Build, install, and run the desktop app
-.\desktop-release.ps1
+# Desktop shell
+Push-Location desktop\wails
+$env:GOWORK = "off"
+go run -tags production,webassets .
+Pop-Location
 ```
 
 6. Useful checks:
 
 ```powershell
 go version
-rustc --version
 bun --version
 go test ./...
 bun run web:check
-bun run desktop:check
-cargo test --manifest-path desktop/src-tauri/Cargo.toml
+Push-Location desktop\wails; $env:GOWORK = "off"; go vet ./...; Pop-Location
 ```
+
+There is no Windows installer package. `desktop-install.ps1` copies the staged
+bundle into `%LOCALAPPDATA%\g0liteLLaMa`; it does not create a system
+installation or add the CLI to `PATH`.
 
 ### macOS
 
@@ -371,10 +357,6 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
 xcode-select --install
 brew install go
 
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
-  sh -s -- -y
-. "$HOME/.cargo/env"
-
 curl -fsSL https://bun.com/install |
   bash -s "bun-v1.4.4"
 export PATH="$HOME/.bun/bin:$PATH"
@@ -383,7 +365,9 @@ bun install --frozen-lockfile
 ```
 
 The commands assume [Homebrew](https://brew.sh/) is installed. Persist
-`$HOME/.bun/bin` in your shell `PATH`.
+`$HOME/.bun/bin` in your shell `PATH`. Xcode command line tools provide the C
+toolchain and the Cocoa/WebKit frameworks the Wails shell links; no Rust
+toolchain is needed.
 
 2. Build debug:
 
@@ -391,11 +375,11 @@ The commands assume [Homebrew](https://brew.sh/) is installed. Persist
 # CLI/TUI
 ./build-debug.sh
 
-# Desktop sidecar and native development app
+# Desktop shell: builds from source and runs against Vite
 ./desktop.sh
 ```
 
-`desktop:dev` stays attached and runs the desktop app. Stop it with `Ctrl+C`.
+`desktop.sh` stays attached. Stop it with `Ctrl+C`.
 
 3. Build release:
 
@@ -403,11 +387,19 @@ The commands assume [Homebrew](https://brew.sh/) is installed. Persist
 # Thin CLI/TUI release artifacts
 ./build-release.sh
 
-# Unsigned native .app and development .dmg for this Mac
+# Unsigned macOS app bundle
 ./desktop-build.sh
+
+# Copy the bundle to /Applications
+./desktop-install.sh
+
+# Install, then open it
+./desktop-release.sh
 ```
 
-Desktop output is under `dist/desktop-<target>/`.
+The bundle is `dist/desktop-<target>/g0liteLLaMa.app`. It contains
+`g0litellama-desktop`, `g0litellama`, an icon, and `Info.plist`. There is no
+DMG, notarization, or updater.
 
 4. Clean:
 
@@ -430,27 +422,21 @@ git clean -ndx -e models/
 # Release CLI/TUI
 ./launch-g0litellama.sh
 
-# Build and install the desktop app
-./desktop-install.sh
-
-# Build, install, and run the desktop app
-./desktop-release.sh
+# Desktop shell
+(cd desktop/wails && GOWORK=off go run -tags production,webassets .)
 ```
 
 6. Useful checks:
 
 ```bash
 go version
-rustc --version
 bun --version
 scripts/validate.sh
 bun run web:check
-bun run desktop:check
-cargo test --manifest-path desktop/src-tauri/Cargo.toml
-scripts/desktop-packaged-smoke.sh
+(cd desktop/wails && GOWORK=off go vet ./...)
 ```
 
-Release bundles are unsigned. Signing, notarization, updater, and store
+Desktop builds are unsigned. Signing, notarization, updater, and store
 publication are separate release-operator work.
 
 ## Run
@@ -474,8 +460,8 @@ go run ./cmd/g0litellama-tui
 ```
 
 Use `--headless` or `-Headless` for scripts, CI, or any process without a TTY.
-These modes select the standalone core binary. `--desktop` and
-`--desktop-service` also select the core binary.
+These modes select the standalone core binary. `--desktop` starts the companion
+binary and exits.
 Interactive TUI starts lazy: it does not start a default runtime runner until
 one is launched from the wizard. Headless mode preserves default LiteRT runner
 startup for automation.
@@ -492,9 +478,7 @@ Useful flags:
 -import-model=false
 -runtime-verbose
 --headless
---desktop          # launch the installed desktop companion and exit
---desktop-service  # internal companion-owned service; not for normal users
--desktop-dev-origin http://127.0.0.1:5173
+--desktop           # launch the installed desktop companion and exit
 -allow-unsafe-bind  # unsafe: do not expose this project to LAN clients
 ```
 
@@ -502,29 +486,27 @@ The `g0litellama-tui` binary starts the interactive TUI without a mode flag.
 Its `--headless` mode runs the embedded core. The standalone `g0litellama`
 binary runs headless by default and preserves default-runner startup for
 automation. `--desktop` finds `g0litellama-desktop` beside the core executable,
-in its application-bundle/release locations, then `PATH`, starts it, and exits.
-`--desktop-service` is the internal companion-owned mode: it binds
-loopback on an ephemeral port by default, restores persisted state without
-starting managed runners, never initializes Bubble Tea, and stops gracefully on
-stdin EOF or a line containing `quit`. It fails before readiness if its SQLite
-path, open, or replay is degraded instead of starting with empty state. The
-installed desktop may therefore contain the user-facing companion plus the
-internal Go service executable.
+in its release directory, in the macOS bundle, or on `PATH`, starts it, and
+exits. The companion then boots the core in its own process; there is no
+internal service mode, no child executable, and no readiness record.
 
-Desktop-service writes one JSON readiness line to stdout before normal service
-logs. It contains protocol version `1`, PID, exact base URL, and a fresh
-one-time capability. The companion exchanges that capability at
-`POST /g0litellama/v1/desktop/session` for a host-only, `HttpOnly`,
-`SameSite=Strict` session cookie. Desktop REST, SSE, WebSocket, and `/v1/*`
-traffic require the cookie; normal TUI/headless API compatibility is unchanged.
-Never log, persist, or place the capability/session in a URL or browser storage.
+The desktop shell mints one session token in-process. It hands the token to the
+page as `#g0token=<token>`, and the page strips the fragment before its first
+request. The page exchanges that bearer token through
+`POST /g0litellama/v1/desktop/session` for an `HttpOnly`, `SameSite=Strict`
+session cookie. A separate `g0litellama_desktop=1` cookie selects native controls
+after reload; it contains no secret and grants no access. HTTP accepts the
+bearer token or the session cookie. WebSocket accepts `g0session.<token>` as a
+subprotocol or the session cookie. Reload preserves authentication and native
+controls. TUI/headless API compatibility is unchanged. Never log the token or
+place it in a query string or browser storage.
 
-Registered production UI assets are served from the same Go listener. A phase-1
-Go-only build has no compiled SPA and returns a clear `503` for UI routes while
-API routes remain available. Vite access is development-only and requires one
-exact HTTP loopback `-desktop-dev-origin` whose host literal matches the
-readiness base URL; HTTPS, wildcards, remote hosts, and arbitrary origins are
-not accepted.
+Registered production UI assets are served from the same Go listener. A Go-only
+build has no compiled SPA and returns a clear `503` for UI routes while API
+routes remain available, so production shells use `-tags production,webassets`.
+Vite access is development-only: `G0LITELLAMA_DESKTOP_DEV=1` loads
+`http://127.0.0.1:5173` and boots the core with that exact loopback origin
+allowed. HTTPS, wildcards, remote hosts, and arbitrary origins are rejected.
 
 ### Web command-shell foundation
 
@@ -534,36 +516,43 @@ Install the pinned frontend toolchain from the one root lockfile:
 bun install --frozen-lockfile
 ```
 
-For browser development, start desktop-service with the exact Vite origin:
+For desktop development with hot reload, run one command:
 
 ```bash
-go run ./cmd/g0litellama --desktop-service \
-  -desktop-dev-origin http://127.0.0.1:5173
+bun run desktop:dev
 ```
 
-Use the readiness record's `baseURL` for Vite:
+It builds the shell, starts Vite with `VITE_G0LITELLAMA_ORIGIN` pointing at the
+fixed development core port `127.0.0.1:9379`, and launches the shell with
+`G0LITELLAMA_DESKTOP_DEV=1`. The page keeps the session token, the native
+commands, and hot reload.
+
+To run the pieces by hand:
 
 ```bash
-VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:<readiness-port> bun run web:dev
+VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379 bun run web:dev
+(cd desktop/wails && GOWORK=off go build -o bin/g0litellama-desktop . && G0LITELLAMA_DESKTOP_DEV=1 ./bin/g0litellama-desktop)
 ```
 
-If the service requests authentication, paste the readiness record's one-time
-capability into the development-only password field. The shell exchanges it in
-the bounded session POST, clears it from memory, and never puts it in a URL or
-browser storage. Production builds omit this development form; the Tauri
-companion will own the exchange.
+Production builds omit the development session form and reject the development
+origin sentinel. The desktop shell owns the token handoff.
 
 The release builders run a fresh `web:build` and compile Go with the
-`webassets` build tag. Plain `go test` and Go-only development builds use no
+`production,webassets` build tags for the shell. Development uses Vite and
+omits `webassets`, so a fresh checkout needs no pre-existing `web/dist`.
+Plain `go test` and Go-only development builds use no
 generated frontend, so stale `web/dist` output cannot enter them.
 
-The September 26 candidate `a1be33b` emits 454,984 JS/CSS bytes, or 114,028 bytes with gzip-9 (111.4 KiB).
+The September 26 Tauri candidate `a1be33b` emitted 454,984 JS/CSS bytes, or 114,028 bytes with gzip-9 (111.4 KiB).
 Bundled fonts are separate assets.
-Three unlocked native macOS arm64 starts measured a 5,910.25 ms median to the owned Go listener, above the 300–650 ms soft target.
-Median controller-plus-sidecar RSS was 110.3 MiB after five seconds, within the historical soft range.
-The earlier locked-host median was 5,162.54 ms; neither measurement establishes authenticated interactive time.
-WU-16 accepted the declared macOS scope after independent review, native observations, and shutdown checks.
-See `docs/desktop-acceptance.md` for exact source, artifact hashes, physical runtime results, and measurement limits.
+Its three unlocked native macOS arm64 starts measured a 5,910.25 ms median to the owned Go listener.
+Its median controller-plus-sidecar RSS was 110.3 MiB after five seconds.
+Those figures describe the removed two-process Tauri shell.
+The October 29 Wails candidate measured a 4,881.94 ms median to the listener
+and 111,888 KiB median shell/core RSS after five seconds. RSS excludes WebKit
+helpers, so it does not establish a memory improvement over the historical
+controller-plus-sidecar measurement.
+See `docs/desktop-acceptance.md` for the historical receipts and their limits.
 
 The shell has two independent appearance axes. The Theme control selects
 `system`, `dark`, or `light` and writes `data-theme` on the root element. The
@@ -572,63 +561,74 @@ the accent, its hover/selection washes, and its ambient bloom change with the
 accent; the ground, role, and status colours stay fixed. Both choices persist in
 `localStorage`. The shell also steps its type, rail width, control height, and workspace padding up at 1700, 2100, 2600, and 3200 CSS pixels, so a larger desktop panel shows a larger interface instead of the same interface further away.
 
-### Tauri desktop companion
+### Desktop shell (Wails v3)
 
-Build the production web assets and the target-suffixed Go sidecar before
-starting the native shell in development:
+The desktop shell is `desktop/wails`, a separate Go module. It links Wails v3
+and boots the core in its own process, so it needs no sidecar build step and no
+Rust toolchain:
 
 ```bash
 bun run web:build
-scripts/build-desktop-sidecar.sh
-bun run desktop:dev
+(cd desktop/wails && GOWORK=off go build -tags production,webassets -o bin/g0litellama-desktop .)
+(cd desktop/wails && GOWORK=off go run -tags production,webassets .)
 ```
 
-Use [the Tauri MCP debugging guide](docs/tauri-mcp-debugging.md) for live
-desktop inspection and screenshot regeneration.
+`-tags webassets` embeds `web/dist` in the shell, which serves the page from its
+own process. A shell built without it returns `503` on UI routes.
 
-The Tauri process starts only that packaged sidecar with `--desktop-service`,
-validates its one-record readiness handshake, exchanges the capability, checks
-the authenticated health route, and then navigates the main window to the
-same-origin Go service. Closing the window hides it; the tray exposes only
-Show, Hide, and Quit. Quit first writes `quit` to the owned child, then applies
-a bounded kill fallback and waits for termination. A second companion launch
-focuses the existing window instead of starting a second service.
+Use [the desktop debugging guide](docs/desktop-debugging.md) for development
+mode, the loopback origin, and the webview inspector.
 
-The renderer bridge contains only folder selection, service retry, application
-quit, and typed bootstrap-status events. It cannot choose executables or invoke
-generic shell, filesystem, process, or HTTP operations.
+The shell creates the tray before the platform event loop starts. It boots the
+core asynchronously after the event loop starts. Once the core reports
+readiness, the shell creates the main window with its final URL and session
+fragment. Cold model verification has no arbitrary shell deadline, and tray Quit
+remains available. Closing the window hides it; the tray exposes Show, Hide,
+and Quit. Quit cancels the core, waits at most twenty seconds, and exits.
+macOS Cmd+Q uses the same path. A second launch focuses the existing window
+instead of booting a second core.
+
+The page has exactly two native commands: folder selection and application
+quit. Both are authenticated core routes. The renderer cannot choose
+executables or invoke generic shell, filesystem, process, or HTTP operations.
 
 Run the desktop checks with:
 
 ```bash
-bun run desktop:check
-cargo test --manifest-path desktop/src-tauri/Cargo.toml
+bun run web:check
+scripts/check-desktop.sh
+python3 scripts/check-rust-free.py
 scripts/desktop-lifecycle-e2e.sh
+python3 scripts/check-openapi.py
 ```
 
-Build an unsigned native development bundle on the current platform:
+The lifecycle script builds the shell, launches it headless with a temporary
+application home, and asserts one process, one loopback listener, no child core
+process, and a clean SIGTERM exit with no residue. It skips when the platform
+libraries are missing and does not cover window, tray, dialog, or Cmd+Q
+behaviour.
 
-```bash
-scripts/build-desktop.sh dist aarch64-apple-darwin
-scripts/build-desktop.sh dist x86_64-apple-darwin
-```
+Native UI inspection and capture use Codex Computer Use with the Wails window
+and platform webview inspector. Follow [the debugging guide](docs/desktop-debugging.md).
+The headless lifecycle gate does not replace these native checks. Current
+receipts and screenshot provenance are recorded in
+[desktop acceptance](docs/desktop-acceptance.md).
 
-Native Windows uses `scripts/build-desktop.ps1 -OutDir dist -Target
-x86_64-pc-windows-msvc`. Builders use explicit target triples, print every
-artifact path, and keep generated bundles separate from the thin CLI output of
-`scripts/build-release.*`. Signing, notarization, an updater, and store
-publication are not configured.
+No first-party Rust source, Cargo project, Tauri dependency, or Rust compiler
+requirement remains. Frontend build dependencies include tools written in Rust;
+removing Tauri does not remove those packaged tools.
 
-See [docs/desktop.md](docs/desktop.md) for installation/CLI access, the trust
-boundary, build inputs, lifecycle contract, and platform support. Historical
-native, accessibility, security, and performance evidence is in
-[docs/desktop-acceptance.md](docs/desktop-acceptance.md).
+See [docs/desktop.md](docs/desktop.md) for prerequisites, build, session
+token handling, installation and CLI access, and the lifecycle contract.
+Historical Tauri evidence is in
+[docs/desktop-acceptance.md](docs/desktop-acceptance.md); it does not describe
+this shell.
 
 ## Install And Setup
 
 CLI release users run `g0litellama-tui` for the interactive application or
-`g0litellama` for the headless API. Desktop bundles contain the internal core
-companion described above. Use Install for the application home, runtime
+`g0litellama` for the headless API. A desktop bundle contains the Wails shell
+plus the core binary. Use Install for the application home, runtime
 installs/updates, runtime selection, and model downloads. Use Setup for hardware
 readiness, backend probes, and maintenance. These flows do not call
 source-checkout scripts.
@@ -645,8 +645,8 @@ paths resolve from the launch directory; `~` expands to the user home.
 The desktop Resources workspace uses the same Go services as Install. It shows
 effective and saved-next-start storage paths, active overrides, derived
 database/runtime paths, platform runtime candidates, catalog integrity, and
-shared task progress. Browser users enter absolute writable directories;
-Tauri adds only its approved folder picker and submits the selected path to the
+shared task progress. Browser users enter absolute writable directories; the
+desktop shell adds only its folder picker and submits the selected path to the
 same typed host-configuration API. Saving paths never moves existing data.
 Runtime/model downloads continue across renderer navigation, reload, and window
 hide, then converge from task/SSE state; full application Quit cancels them.
@@ -762,6 +762,8 @@ bun run web:test
 bun run web:build
 bun run web:e2e
 scripts/build-release.sh dist
+scripts/desktop-lifecycle-e2e.sh
+(cd desktop/wails && GOWORK=off go vet ./...)
 ```
 
 Run `scripts/validate.sh` before archiving or committing non-trivial server,
@@ -824,10 +826,10 @@ service.
 The runner control API executes caller-supplied commands directly. `POST
 /g0litellama/v1/runners` and the `.../start` / `.../restart` actions take
 `executable`, `command`, and `commandLine` fields and run them as-is — there is
-no allow-list. TUI/headless compatibility mode has no authentication; desktop
-service mode requires its per-launch session. Any authorized client, or any
-client that can reach a legacy-mode port, can launch arbitrary local commands
-with the privileges of the server process.
+no allow-list. TUI/headless compatibility mode has no authentication; the
+desktop shell requires its in-process bearer session. Any authorized client, or
+any client that can reach a legacy-mode port, can launch arbitrary local
+commands with the privileges of the server process.
 
 The default startup enforces a loopback bind (`127.0.0.1:9379`, `localhost`, or
 `[::1]`) plus strict Origin rejection. Treat the port as a fully trusted,

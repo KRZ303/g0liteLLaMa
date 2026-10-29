@@ -1,3 +1,4 @@
+import { nativeSessionToken } from '../session';
 import { parseBaseOrigin } from './client';
 
 const WEBSOCKET_PATH = '/g0litellama/v1/ws';
@@ -20,7 +21,7 @@ export type WebSocketLike = Pick<
 
 export interface WebSocketSubscriptionOptions {
   baseOrigin: string;
-  createSocket?: (url: string) => WebSocketLike;
+  createSocket?: (url: string, protocols?: string[]) => WebSocketLike;
   signal?: AbortSignal;
   onLog?(entry: LogEntry): void;
   onStatus?(status: StatusSnapshot): void;
@@ -39,7 +40,12 @@ export interface WebSocketSubscription {
 /** Existing API.md logs/status protocol; browser cookie handling stays native. */
 export function subscribeLogsAndStatus(options: WebSocketSubscriptionOptions): WebSocketSubscription {
   const url = webSocketURL(options.baseOrigin);
-  const createSocket = options.createSocket ?? ((value: string) => new WebSocket(value));
+  const sessionToken = nativeSessionToken();
+  const protocols = sessionToken === '' ? undefined : [`g0session.${sessionToken}`];
+  const createSocket =
+    options.createSocket ??
+    ((value: string, offered?: string[]) =>
+      offered === undefined ? new WebSocket(value) : new WebSocket(value, offered));
   const minimum = nonNegativeInteger(options.minReconnectMs ?? 250, 'minReconnectMs');
   const maximum = nonNegativeInteger(options.maxReconnectMs ?? 10_000, 'maxReconnectMs');
   const maxMessageBytes = positiveInteger(
@@ -92,7 +98,7 @@ export function subscribeLogsAndStatus(options: WebSocketSubscriptionOptions): W
     options.onState?.(reconnectAttempt === 0 ? 'connecting' : 'reconnecting');
     let socket: WebSocketLike;
     try {
-      socket = createSocket(url);
+      socket = createSocket(url, protocols);
     } catch (error) {
       options.onError?.(error);
       scheduleReconnect();

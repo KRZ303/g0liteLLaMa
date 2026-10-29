@@ -16,6 +16,8 @@ $OutDir = (Resolve-Path $OutDir).Path
 $Stage = Join-Path $OutDir "desktop-$Target"
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+$Bundle = Join-Path $Stage "g0liteLLaMa"
+New-Item -ItemType Directory -Force -Path $Bundle | Out-Null
 
 Push-Location $Root
 try {
@@ -23,26 +25,37 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "bun install failed" }
   bun run desktop:check
   if ($LASTEXITCODE -ne 0) { throw "desktop checks failed" }
-  $PreviousTarget = [Environment]::GetEnvironmentVariable("TAURI_ENV_TARGET_TRIPLE")
-  $env:TAURI_ENV_TARGET_TRIPLE = $Target
+  bun run web:build
+  if ($LASTEXITCODE -ne 0) { throw "web build failed" }
+
+  $PreviousWork = $env:GOWORK
+  $env:GOWORK = "off"
   try {
-    bun run desktop:build -- --target $Target
-    if ($LASTEXITCODE -ne 0) { throw "desktop build failed" }
+    go build -tags webassets -trimpath -o (Join-Path $Bundle "g0litellama.exe") ./cmd/g0litellama
+    if ($LASTEXITCODE -ne 0) { throw "core build failed" }
+    Push-Location (Join-Path $Root "desktop\wails")
+    try {
+      go build -tags production,webassets -ldflags "-H windowsgui" -trimpath -o (Join-Path $Bundle "g0litellama-desktop.exe") .
+      if ($LASTEXITCODE -ne 0) { throw "desktop shell build failed" }
+    } finally {
+      Pop-Location
+    }
   } finally {
-    if ($null -eq $PreviousTarget) { Remove-Item Env:TAURI_ENV_TARGET_TRIPLE -ErrorAction SilentlyContinue }
-    else { $env:TAURI_ENV_TARGET_TRIPLE = $PreviousTarget }
+    if ($null -eq $PreviousWork) { Remove-Item Env:GOWORK -ErrorAction SilentlyContinue } else { $env:GOWORK = $PreviousWork }
   }
+
+  $Icon = Join-Path $Root "desktop\wails\assets\icon.png"
+  if (-not (Test-Path $Icon)) { $Icon = Join-Path $Root "desktop\wails\assets\tray-icon.png" }
+  if (Test-Path $Icon) { Copy-Item -Force $Icon (Join-Path $Bundle "icon.png") }
 } finally {
   Pop-Location
 }
 
-$Bundle = Join-Path $Root "desktop/src-tauri/target/$Target/release/bundle"
-if (-not (Test-Path $Bundle)) { throw "desktop bundle output is missing: $Bundle" }
-$SourceSidecar = Join-Path $Root "desktop/src-tauri/binaries/g0litellama-$Target.exe"
-$StagedSidecar = Join-Path $Root "desktop/src-tauri/target/$Target/release/g0litellama.exe"
-if ((Get-FileHash $SourceSidecar).Hash -ne (Get-FileHash $StagedSidecar).Hash) { throw "bundled sidecar does not match the target build" }
-$Artifacts = @(Get-ChildItem -Recurse -File $Bundle | Where-Object { $_.Extension -in ".exe", ".msi" })
-if ($Artifacts.Count -eq 0) { throw "Windows installer is missing" }
-$Artifacts | ForEach-Object { Copy-Item -Force $_.FullName $Stage }
+if (-not (Test-Path (Join-Path $Bundle "g0litellama-desktop.exe"))) {
+  throw "desktop shell binary is missing: $Bundle"
+}
+if (-not (Test-Path (Join-Path $Bundle "g0litellama.exe"))) {
+  throw "desktop core binary is missing: $Bundle"
+}
 Write-Host "Desktop artifacts ($Target):"
-Get-ChildItem -File $Stage | ForEach-Object { Write-Host $_.FullName }
+Get-ChildItem -Recurse -File $Stage | ForEach-Object { Write-Host $_.FullName }

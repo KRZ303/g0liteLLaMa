@@ -285,7 +285,6 @@ func (m Model) chatStatusLine() string {
 }
 
 func (m Model) chatSessionTabsView() string {
-	m.refreshChatSnapshot()
 	sessions := m.localChatSessionsSnapshot()
 
 	parts := []string{"Sessions:"}
@@ -368,12 +367,38 @@ func (m Model) chatComposerLines() []string {
 	}
 }
 
+// chatMessageLineCache keys wrapped transcript lines by content and width so
+// rendering, hit testing, and scroll math do not re-wrap unchanged messages.
+type chatMessageLineCache struct {
+	key   string
+	lines []string
+}
+
+func chatMessageLinesKey(messages []chatMessage, width int) string {
+	var builder strings.Builder
+	builder.WriteString(strconv.Itoa(width))
+	for _, message := range messages {
+		builder.WriteByte('\x00')
+		builder.WriteString(message.role)
+		builder.WriteByte('\x00')
+		builder.WriteString(message.status)
+		builder.WriteByte('\x00')
+		builder.WriteString(message.content)
+	}
+	return builder.String()
+}
+
 func (m Model) chatMessageLines() []string {
 	if len(m.chatWorkspace.state.messages) == 0 {
 		return nil
 	}
 
 	fullWidth := panelBodyWidth(m.width) - 1 // content before scrollbar
+	key := chatMessageLinesKey(m.chatWorkspace.state.messages, fullWidth)
+	cache := m.chatWorkspace.messageLinesCache
+	if cache != nil && cache.key == key {
+		return cache.lines
+	}
 	lines := make([]string, 0, len(m.chatWorkspace.state.messages))
 	for _, message := range m.chatWorkspace.state.messages {
 		for _, line := range wrapRenderedText(message.content, maxInt(1, fullWidth-2)) {
@@ -407,6 +432,10 @@ func (m Model) chatMessageLines() []string {
 			}
 			lines = append(lines, clipRenderedLine(rendered, fullWidth))
 		}
+	}
+	if cache != nil {
+		cache.key = key
+		cache.lines = lines
 	}
 	return lines
 }
@@ -864,17 +893,7 @@ func (m Model) runChatCommand(command string) (Model, tea.Cmd) {
 		if label == "" {
 			break
 		}
-		rev := m.chatWorkspace.state.sessionRevision
-		if rev == 0 {
-			if s, ok := m.activeChatSessionSnapshot(); ok {
-				rev = s.Revision
-			}
-		}
-		if err := m.apiRenameChatSession(m.activeChatSessionID(), label, rev); err != nil {
-			m.notice = fmt.Sprintf("rename chat session: %v", err)
-		} else {
-			m.loadActiveChatSession()
-		}
+		m.renameChatSession(m.activeChatSessionID(), label)
 	case command == "/settings":
 		m.chatWorkspace.state.settingsOpen = true
 		if m.chatUsesLiteRT() {

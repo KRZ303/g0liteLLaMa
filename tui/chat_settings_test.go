@@ -160,6 +160,7 @@ func TestLegacyChatRequiresExplicitEligibleMainRunner(t *testing.T) {
 	if got := session["messages"].([]map[string]string); len(got) != 2 || got[1]["content"] != "remote update" {
 		t.Fatalf("concurrent server history was lost: %#v", got)
 	}
+	model = refreshModel(t, model)
 	model.loadActiveChatSession()
 	if model.chatWorkspace.state.draft != "new local draft" || len(model.chatWorkspace.state.messages) != 2 {
 		t.Fatalf("reopened session lost draft or remote history: draft=%q messages=%d", model.chatWorkspace.state.draft, len(model.chatWorkspace.state.messages))

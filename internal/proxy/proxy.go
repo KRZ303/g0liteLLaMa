@@ -66,7 +66,11 @@ func New(target string) (*Proxy, error) {
 		target: targetURL,
 	}
 	reverse := httputil.NewSingleHostReverseProxy(targetURL)
-	targetedTransport := http.DefaultTransport.(*http.Transport).Clone()
+	baseTransport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		baseTransport = &http.Transport{}
+	}
+	targetedTransport := baseTransport.Clone()
 	// Bound the wait for upstream headers without imposing a deadline on a
 	// streaming response body after those headers arrive. Global /v1 requests
 	// retain the default transport's unbounded response-header wait.
@@ -76,12 +80,19 @@ func New(target string) (*Proxy, error) {
 		targeted: targetedTransport,
 	}
 	reverse.Director = func(req *http.Request) {
+		// Client credentials authenticate the caller to this workbench; they
+		// must not travel to a runner or external upstream. This matches the
+		// concrete-runner path in runner_target.go.
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+		req.Header.Del("Proxy-Authorization")
 		nextTarget, _ := req.Context().Value(targetContextKey{}).(*url.URL)
 		if nextTarget == nil {
 			nextTarget = targetURL
 		}
 		req.URL.Scheme = nextTarget.Scheme
 		req.URL.Host = nextTarget.Host
+		req.URL.User = nil
 		req.URL.Path, req.URL.RawPath = proxyroute.JoinURLPath(nextTarget, req.URL)
 		req.Host = nextTarget.Host
 	}
@@ -176,6 +187,8 @@ func (p *Proxy) SetTargetResolver(resolver TargetResolver) {
 func (p *Proxy) SetTransport(transport http.RoundTripper) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// Callers layer observation by replacing the whole transport and reading
+	// it back via Transport(); preserve that contract.
 	p.reverse.Transport = transport
 }
 

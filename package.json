@@ -13,11 +13,9 @@
     "web:test": "bun test web/src",
     "web:build": "vite build --config web/vite.config.ts",
     "web:e2e": "playwright test --config web/playwright.config.ts",
-    "desktop": "tauri --config desktop/src-tauri/tauri.conf.json",
-    "desktop:dev": "tauri dev --config desktop/src-tauri/tauri.conf.json",
-    "desktop:build": "tauri build --config desktop/src-tauri/tauri.conf.json",
-    "desktop:prepare": "bun run web:build && bun run scripts/build-desktop-sidecar.ts",
-    "desktop:check": "bun run scripts/check-desktop-config.ts && bun test web/src/lib/native.test.js && tsc --noEmit --project desktop/tsconfig.json"
+    "desktop:dev": "bash desktop.sh",
+    "desktop:build": "bash scripts/build-desktop.sh",
+    "desktop:check": "bun run scripts/check-desktop-config.ts"
   },
   "devDependencies": {
     "@fontsource-variable/bricolage-grotesque": "5.3.0",
@@ -28,8 +26,6 @@
     "@playwright/test": "1.64.1",
     "@sveltejs/vite-plugin-svelte": "7.3.1",
     "@tailwindcss/vite": "4.3.3",
-    "@tauri-apps/api": "2.12.4",
-    "@tauri-apps/cli": "2.12.4",
     "@typescript/native": "npm:typescript@7.0.2",
     "bits-ui": "2.20.2",
     "clsx": "2.1.1",

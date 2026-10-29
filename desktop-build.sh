@@ -2,4 +2,4 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "$root/scripts/build-desktop.sh" "$root/dist"
+exec "$root/scripts/build-desktop.sh" "$root/dist" "$@"

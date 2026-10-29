@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,40 @@ func TestCommandBusPersistsBeforeCommitAndPublish(t *testing.T) {
 	if got := backend.saved.Revision; got != bus.State().Revision {
 		t.Fatalf("snapshot revision = %d, want committed revision %d", got, bus.State().Revision)
 	}
+}
+
+func TestCommandBusSkipsPreSaveWhenSnapshotRollbackPointUnreadable(t *testing.T) {
+	backend := &unreadableSnapshotStore{}
+	bus := NewCommandBus(
+		AppState{},
+		WithEventLog(failingAtomicEventLog{err: errors.New("append failed")}),
+		WithSnapshotStore(backend),
+		WithSnapshotInterval(1),
+	)
+
+	if _, err := bus.Dispatch(context.Background(), ActionEnvelope{
+		Type:    ActionTypeSelectTab,
+		Source:  SourceTUI,
+		Payload: MustPayload(SelectTabPayload{TabID: "chat"}),
+	}); err == nil {
+		t.Fatal("Dispatch error = nil, want append failure")
+	}
+	if backend.saves != 0 {
+		t.Fatalf("snapshot saves = %d, want 0 without a readable rollback point", backend.saves)
+	}
+}
+
+type unreadableSnapshotStore struct {
+	saves int
+}
+
+func (s *unreadableSnapshotStore) LoadLatest() (AppState, StateRevision, error) {
+	return AppState{}, 0, errors.New("snapshot unreadable")
+}
+
+func (s *unreadableSnapshotStore) Save(AppState) error {
+	s.saves++
+	return nil
 }
 
 func TestCommandBusResetClearsStateLogAndPersistence(t *testing.T) {

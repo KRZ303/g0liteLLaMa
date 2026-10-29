@@ -58,6 +58,24 @@
   };
   const tabAvailable = (runner: Runner, tab: typeof inspectorTab) =>
     tab !== 'capabilities' || Object.keys(runner.capabilities ?? {}).length > 0;
+  const tabsFor = (runner: Runner) => (['overview', 'configuration', 'capabilities', 'logs'] as const)
+    .filter((tab) => tabAvailable(runner, tab));
+  const tabID = (tab: typeof inspectorTab) => `runner-tab-${tab}`;
+  const tabPanelID = (tab: typeof inspectorTab) => `runner-tab-panel-${tab}`;
+  const onTabKey = (event: KeyboardEvent, runner: Runner) => {
+    const available = tabsFor(runner);
+    const index = available.indexOf(inspectorTab);
+    let next = index;
+    if (event.key === 'ArrowRight') next = (index + 1) % available.length;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + available.length) % available.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = available.length - 1;
+    else return;
+    event.preventDefault();
+    const tab = available[next];
+    inspectorTab = tab;
+    void tick().then(() => document.getElementById(tabID(tab))?.focus());
+  };
   const blocked = (runner: Runner) => busyByRunner[runner.id] !== undefined || activeTaskFor(runner) !== undefined;
   const isLiveManaged = (runner: Runner) => runner.launch && (runner.state === 'running' || runner.state === 'starting' || runner.state === 'restarting');
   const select = (runner: Runner) => {
@@ -221,12 +239,26 @@
           </section>
         {/if}
         <div class="runner-tabs" role="tablist" aria-label="Runner details">
-          {#each ['overview', 'configuration', 'capabilities', 'logs'] as tab}
-            {#if tabAvailable(runner, tab as typeof inspectorTab)}
-              <button type="button" role="tab" aria-selected={inspectorTab === tab} onclick={() => (inspectorTab = tab as typeof inspectorTab)}>{tab}</button>
-            {/if}
+          {#each tabsFor(runner) as tab}
+            <button
+              id={tabID(tab)}
+              type="button"
+              role="tab"
+              aria-selected={inspectorTab === tab}
+              aria-controls={tabPanelID(tab)}
+              tabindex={inspectorTab === tab ? 0 : -1}
+              onclick={() => (inspectorTab = tab)}
+              onkeydown={(event) => onTabKey(event, runner)}
+            >{tab}</button>
           {/each}
         </div>
+        <div
+          class="runner-tab-panel"
+          role="tabpanel"
+          id={tabPanelID(inspectorTab)}
+          aria-labelledby={tabID(inspectorTab)}
+          tabindex="0"
+        >
         {#if inspectorTab === 'overview'}
           <dl class="detail-list">
             <div><dt>Endpoint</dt><dd>{endpointEvidence(runner)}</dd></div><div><dt>PID</dt><dd>{runner.pid || '—'}</dd></div>
@@ -256,6 +288,7 @@
         {:else}
           <ul class="scoped-log-list">{#each logs.filter((entry) => entry.source === `runner:${runner.id}`) as entry (`${entry.source}-${entry.seq}`)}<li><code>{entry.stream}</code> {entry.line}</li>{:else}<li class="workspace-muted">No buffered logs for this runner.</li>{/each}</ul>
         {/if}
+        </div>
       </aside>
     {:else}
       <aside class="runner-inspector workspace-empty"><p>Select a runner for real configuration and control evidence.</p></aside>

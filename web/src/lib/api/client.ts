@@ -1,3 +1,5 @@
+import { nativeSessionHeaders } from '../session';
+
 export const DEFAULT_MAX_JSON_BYTES = 1024 * 1024;
 
 export type FetchLike = typeof fetch;
@@ -43,6 +45,19 @@ export interface ApiClientOptions {
   maxJsonBytes?: number;
 }
 
+/**
+ * Session headers are applied first so an explicit caller header wins on any
+ * shared key, including a case-different `authorization`.
+ */
+export function mergeSessionHeaders(...layers: Array<HeadersInit | undefined>): Headers {
+  const merged = new Headers(nativeSessionHeaders());
+  for (const layer of layers) {
+    if (layer === undefined) continue;
+    new Headers(layer).forEach((value, key) => merged.set(key, value));
+  }
+  return merged;
+}
+
 export function createApiClient(options: ApiClientOptions): ApiClient {
   const origin = parseBaseOrigin(options.baseOrigin);
   const fetcher = options.fetch ?? fetch;
@@ -53,6 +68,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const { maxResponseBytes = defaultLimit, ...requestInit } = init;
       const response = await fetcher(resolveApiURL(origin, path), {
         ...requestInit,
+        headers: mergeSessionHeaders(requestInit.headers),
         credentials: 'include',
       });
       return responseJSON<T>(response, positiveLimit(maxResponseBytes));

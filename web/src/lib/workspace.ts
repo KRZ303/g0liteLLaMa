@@ -89,11 +89,6 @@ export interface WorkspaceSnapshot {
   models: Model[];
 }
 
-export interface HealthSummary {
-  state: 'ready' | 'degraded' | 'failed' | 'unknown';
-  checks: string[];
-}
-
 export async function loadWorkspaceSnapshot(client: ApiClient): Promise<WorkspaceSnapshot> {
   const [status, state, hardware, readiness, runnerState, modelState] = await Promise.all([
     client.request<Record<string, unknown>>('/g0litellama/v1/status'),
@@ -155,81 +150,6 @@ export function readinessProjection(value: unknown): BackendReadinessReport {
     doctorMessages: strings(report?.doctorMessages),
     revision: number(report?.revision) ?? 0,
   };
-}
-
-export function healthSummary(snapshot: WorkspaceSnapshot): HealthSummary {
-  const checks: string[] = [];
-  let state: HealthSummary['state'] = 'ready';
-  // A known failure outranks degradation, which outranks incomplete evidence.
-  const precedence: Record<HealthSummary['state'], number> = { ready: 0, unknown: 1, degraded: 2, failed: 3 };
-  const report = (next: HealthSummary['state'], message: string) => {
-    checks.push(message);
-    if (precedence[next] > precedence[state]) state = next;
-  };
-
-  const service = string(snapshot.status.state);
-  if (service === '') report('unknown', 'service status is unknown');
-  else if (service !== 'available') report('failed', `service is ${service}`);
-
-  const persistence = string(snapshot.status.persistence);
-  const persistenceError = string(snapshot.status.persistenceError);
-  if (persistenceError) report('failed', `persistence reports an error: ${persistenceError}`);
-  else if (persistence === 'memory') report('degraded', 'persistence is memory-backed');
-  else if (persistence !== 'sqlite') report('unknown', 'persistence mode is unknown');
-
-  if (snapshot.readiness.backends.length === 0) report('unknown', 'backend readiness is unknown');
-  for (const role of ['main', 'embedding', 'reranking']) {
-    const runnerID = snapshot.routes[role];
-    if (!runnerID) {
-      report('degraded', `${role} route is not configured`);
-      continue;
-    }
-    const runner = snapshot.runners.find((candidate) => candidate.id === runnerID);
-    if (runner === undefined) {
-      report('failed', `${role} route points to missing runner ${runnerID}`);
-      continue;
-    }
-    if (runner.state === 'unavailable' || runner.state === 'exited') report('failed', `${role} runner is ${runner.state}`);
-    else if (runner.state === 'created' || runner.state === 'starting' || runner.state === 'stopped') report('degraded', `${role} runner is ${runner.state}`);
-    else if (runner.state !== 'running' && runner.state !== 'external') report('unknown', `${role} runner state is unknown`);
-
-    if (runner.health === 'failed') report('failed', `${role} runner health failed`);
-    else if (runner.health === 'degraded') report('degraded', `${role} runner health is degraded`);
-    else if (runner.health !== 'healthy') report('unknown', `${role} runner health is unknown`);
-
-    if (runner.launch) {
-      const backend = snapshot.readiness.backends.find((candidate) =>
-        candidate.runtime === runner.runtime && candidate.backend === readinessBackend(runner.backend));
-      if (backend === undefined || backend.state === 'unknown') report('unknown', `${role} backend readiness is unknown`);
-      else if (backend.state === 'likely') report('degraded', `${role} backend ${backend.backend} is only likely available`);
-      else if (backend.state === 'degraded') report('degraded', `${role} backend ${backend.backend} is degraded`);
-      else if (backend.state === 'missing' || backend.state === 'unsupported' || backend.state === 'blocked') report('failed', `${role} backend ${backend.backend} is ${backend.state}`);
-    }
-  }
-  for (const task of snapshot.tasks) {
-    if (task.status === 'failed') report('failed', `task ${task.id} failed${task.error ? `: ${task.error}` : ''}`);
-  }
-  for (const model of snapshot.models.filter((candidate) => candidate.required)) {
-    if (model.state === 'missing' || model.state === 'error') report('failed', `required model ${model.id} is ${model.state}`);
-    else if (model.state === 'downloading') report('degraded', `required model ${model.id} is downloading`);
-    else if (model.state !== 'present') report('unknown', `required model ${model.id} state is unknown`);
-  }
-  return state === 'ready' ? { state, checks: ['all displayed checks are ready'] } : { state, checks };
-}
-
-export function filterRunners(runners: readonly Runner[], query: string, role: string, state: string): Runner[] {
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return runners
-    .filter((runner) => (role === 'all' ? true : runner.role === role))
-    .filter((runner) => (state === 'all' ? true : runner.state === state))
-    .filter((runner) => {
-      const text = [runner.id, runner.role, runner.runtime, runner.backend, runner.modelId, runner.state]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      return terms.every((term) => text.includes(term));
-    })
-    .sort((left, right) => left.id.localeCompare(right.id));
 }
 
 export function boundedAppend<T>(items: readonly T[], next: T, maximum: number): T[] {
@@ -299,7 +219,7 @@ export function parseLeadingLogSeverity(line: string): LogSeverity {
 }
 
 export function matchesLog(
-  entry: { source: string; stream: string; line: string },
+  entry: { source: string; stream: string; line: string; severity?: LogSeverity },
   source: string,
   stream: string,
   severity: string,
@@ -308,7 +228,7 @@ export function matchesLog(
   return (
     (source === 'all' || entry.source === source) &&
     (stream === 'all' || entry.stream === stream) &&
-    (severity === 'all' || parseLeadingLogSeverity(entry.line) === severity) &&
+    (severity === 'all' || (entry.severity ?? parseLeadingLogSeverity(entry.line)) === severity) &&
     entry.line.toLowerCase().includes(text.trim().toLowerCase())
   );
 }
@@ -397,10 +317,6 @@ function readinessState(value: unknown): BackendReadinessState {
   const state = string(value);
   return ['available', 'likely', 'missing', 'unsupported', 'unknown', 'degraded', 'blocked'].includes(state)
     ? state as BackendReadinessState : 'unknown';
-}
-
-function readinessBackend(backend: string): string {
-  return /^cuda\d+$/i.test(backend) ? 'cuda' : backend;
 }
 
 function isCredentialName(value: string): boolean {

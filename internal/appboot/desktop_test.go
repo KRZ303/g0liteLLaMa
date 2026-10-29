@@ -1,7 +1,6 @@
 package appboot
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -28,53 +27,116 @@ import (
 	storesqlite "g0litellama/internal/store/sqlite"
 )
 
-func TestDesktopBootNeedsNoSelectedRuntime(t *testing.T) {
+func TestEmbeddedDesktopBootNeedsNoReadinessWriterAndReportsListening(t *testing.T) {
 	root := isolatedBootRoot(t)
-	var readiness strings.Builder
-	ctx, cancel := context.WithTimeout(context.Background(), bootStepBudget)
-	defer cancel()
-	err := Boot(ctx, Config{
-		Mode:               ModeDesktopService,
-		Addr:               "127.0.0.1:0",
-		AppRoot:            root,
-		AllowEphemeralPort: true,
-		Upstream:           platform.DefaultUpstreamURL,
-		LaunchRuntime:      true, // The CLI default must not require a runtime in desktop mode.
-		ReadinessWriter:    &readiness,
-		DesktopInput:       io.NopCloser(strings.NewReader("quit\n")),
-	})
+	session, token, err := server.NewDesktopSessionToken()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ready desktopReadiness
-	if err := json.Unmarshal([]byte(readiness.String()), &ready); err != nil {
-		t.Fatalf("decode desktop readiness: %v", err)
+	listening := make(chan string, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Boot(ctx, Config{
+			Mode:               ModeDesktopService,
+			Addr:               "127.0.0.1:0",
+			AppRoot:            root,
+			AllowEphemeralPort: true,
+			Upstream:           platform.DefaultUpstreamURL,
+			LaunchRuntime:      true, // The CLI default must not require a runtime in desktop mode.
+			Embedded:           true,
+			DesktopSession:     session,
+			NativeHost:         stubNativeHost{path: "/tmp/selected"},
+			OnListening: func(baseURL string) {
+				listening <- baseURL
+			},
+		})
+	}()
+	defer func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("embedded desktop boot: %v", err)
+			}
+		case <-time.After(bootStepBudget):
+			t.Fatal("embedded desktop boot did not stop")
+		}
+	}()
+
+	var baseURL string
+	select {
+	case baseURL = <-listening:
+	case <-time.After(bootStepBudget):
+		t.Fatal("embedded desktop boot reported no listening origin")
 	}
-	if ready.ProtocolVersion != desktopProtocolVersion || ready.BaseURL == "" {
-		t.Fatal("desktop did not emit readiness")
+	if !strings.HasPrefix(baseURL, "http://127.0.0.1:") {
+		t.Fatalf("listening origin = %q", baseURL)
 	}
-	assertListenerClosed(t, strings.TrimPrefix(ready.BaseURL, "http://"))
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection, err := net.DialTimeout("tcp", parsed.Host, time.Second)
+	if err != nil {
+		t.Fatalf("listening origin did not accept connections: %v", err)
+	}
+	_ = connection.Close()
+
+	// The injected host must reach the server: the native route only exists
+	// when the shell's host is wired through the boot options.
+	request, err := http.NewRequest(http.MethodPost, baseURL+"/g0litellama/v1/desktop/native/select-directory", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("native select-directory status = %d", response.StatusCode)
+	}
+	var selection struct {
+		Path *string `json:"path"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&selection); err != nil {
+		t.Fatal(err)
+	}
+	if selection.Path == nil || *selection.Path != "/tmp/selected" {
+		t.Fatalf("native select-directory path = %v", selection.Path)
+	}
+	http.DefaultClient.CloseIdleConnections()
+}
+
+type stubNativeHost struct {
+	path string
+}
+
+func (h stubNativeHost) SelectDirectory(context.Context) (string, bool, error) {
+	return h.path, true, nil
+}
+
+func (h stubNativeHost) Quit(context.Context) error {
+	return nil
 }
 
 func TestSelectLaunchModeRejectsIncompatibleFlags(t *testing.T) {
 	for _, test := range []struct {
-		name           string
-		headless       bool
-		desktop        bool
-		desktopService bool
-		want           Mode
-		wantErr        bool
+		name     string
+		headless bool
+		desktop  bool
+		want     Mode
+		wantErr  bool
 	}{
-		{"default", false, false, false, ModeHeadless, false},
-		{"headless", true, false, false, ModeHeadless, false},
-		{"desktop", false, true, false, ModeDesktopLauncher, false},
-		{"desktop service", false, false, true, ModeDesktopService, false},
-		{"desktop and service", false, true, true, "", true},
-		{"headless and desktop", true, true, false, "", true},
-		{"all", true, true, true, "", true},
+		{"default", false, false, ModeHeadless, false},
+		{"headless", true, false, ModeHeadless, false},
+		{"desktop", false, true, ModeDesktopLauncher, false},
+		{"headless and desktop", true, true, "", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := SelectMode(test.headless, test.desktop, test.desktopService)
+			got, err := SelectMode(test.headless, test.desktop)
 			if got != test.want || (err != nil) != test.wantErr {
 				t.Fatalf("mode/error = %q/%v, want %q/error=%t", got, err, test.want, test.wantErr)
 			}
@@ -291,14 +353,14 @@ func waitForReleasedDesktopTestProcess(t *testing.T, executable string) {
 	}
 }
 
-func TestDesktopReadinessIsOneBoundedRecordAndQuitInputIsBounded(t *testing.T) {
+func TestDesktopReadinessIsOneBoundedRecord(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
 	var output strings.Builder
-	if err := writeReadinessRecord(&output, listener, "secret"); err != nil {
+	if err := writeReadinessRecord(&output, listener); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSuffix(output.String(), "\n"), "\n")
@@ -309,178 +371,130 @@ func TestDesktopReadinessIsOneBoundedRecordAndQuitInputIsBounded(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &readiness); err != nil {
 		t.Fatal(err)
 	}
-	if readiness.ProtocolVersion != desktopProtocolVersion || readiness.PID != os.Getpid() || readiness.BaseURL != desktopBaseURL(listener) || readiness.Capability != "secret" {
+	if readiness.ProtocolVersion != desktopProtocolVersion || readiness.PID != os.Getpid() || readiness.BaseURL != desktopBaseURL(listener) || readiness.Capability != "" {
 		t.Fatalf("readiness = %#v", readiness)
 	}
-	for _, input := range []string{"", "unknown\nquit\nignored\n"} {
-		if err := waitForDesktopQuit(strings.NewReader(input)); err != nil {
-			t.Fatalf("quit input %q: %v", input, err)
+}
+
+func TestDesktopServiceModeRequiresAnInjectedSession(t *testing.T) {
+	root := isolatedBootRoot(t)
+	artifacts := desktopTestArtifacts(t, root)
+	var address string
+	err := runApplication(context.Background(), "127.0.0.1:0", func(ctx context.Context, listener net.Listener) error {
+		address = listener.Addr().String()
+		return runConfiguredApplication(ctx, listener, applicationOptions{
+			mode:      ModeDesktopService,
+			artifacts: artifacts,
+			upstream:  platform.DefaultUpstreamURL,
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "requires a desktop session") {
+		t.Fatalf("desktop service without a session = %v", err)
+	}
+	assertListenerClosed(t, address)
+}
+
+func TestEmbeddedDesktopServiceRestoresStateAndClosesOnParentCancel(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	dbPath := filepath.Join(root, "g0litellama.db")
+	t.Setenv("G0LITELLAMA_DB_PATH", dbPath)
+	t.Setenv("LLAMA_RUNTIME_ROOT", "")
+	t.Setenv("RUNTIME_BACKEND_CONFIG", "")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := filepath.Join(root, "model.gguf")
+	if err := os.WriteFile(model, []byte("model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	persistDesktopFixture(t, root, executable, model)
+	artifacts, err := newApplicationArtifacts(root, executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capturedLogs lockedBuffer
+	previousLogOutput := log.Writer()
+	log.SetOutput(&capturedLogs)
+	defer log.SetOutput(previousLogOutput)
+	session, token, err := server.NewDesktopSessionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listening := make(chan string, 1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		result <- runApplication(ctx, "127.0.0.1:0", func(ctx context.Context, listener net.Listener) error {
+			return runConfiguredApplication(ctx, listener, applicationOptions{
+				mode:           ModeDesktopService,
+				artifacts:      artifacts,
+				upstream:       platform.DefaultUpstreamURL,
+				launchRuntime:  false,
+				runtimeHost:    litert.DefaultRuntimeHost,
+				runtimePort:    litert.DefaultRuntimePort,
+				modelFile:      artifacts.defaultModelFile,
+				modelID:        litert.DefaultModelID,
+				embedded:       true,
+				desktopSession: session,
+				onListening: func(baseURL string) {
+					listening <- baseURL
+				},
+			})
+		})
+	}()
+
+	var baseURL string
+	select {
+	case baseURL = <-listening:
+	case <-time.After(bootStepBudget):
+		cancel()
+		<-result
+		t.Fatalf("embedded desktop service reported no listening origin; logs=%q", capturedLogs.String())
+	}
+	getDesktopHealth(t, baseURL, token)
+	state := getDesktopState(t, baseURL, token)
+	if len(state.Chat.Sessions) != 1 || len(state.Settings.WizardProfiles) != 1 || len(state.RunnerRegistry.Runners) != 2 {
+		t.Fatalf("restored state = chats:%d profiles:%d runners:%d", len(state.Chat.Sessions), len(state.Settings.WizardProfiles), len(state.RunnerRegistry.Runners))
+	}
+	runners := getDesktopRunners(t, baseURL, token)
+	states := map[string]string{}
+	for _, runner := range runners.Runners {
+		states[runner.ID] = runner.State
+	}
+	if states["managed"] != "created" || states["external"] != "external" {
+		t.Fatalf("restored runner states = %#v", states)
+	}
+	http.DefaultClient.CloseIdleConnections()
+
+	cancel()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("desktop service: %v", err)
 		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("desktop service did not stop")
 	}
-	if err := waitForDesktopQuit(strings.NewReader(strings.Repeat("x", 4<<10+1))); err == nil {
-		t.Fatal("oversized desktop control input accepted")
+	if strings.Contains(capturedLogs.String(), token) {
+		t.Fatalf("desktop secret leaked to logs: %q", capturedLogs.String())
 	}
-}
+	assertDesktopSecretsAbsentFromSQLite(t, dbPath, token)
 
-func TestDesktopShutdownClosesAndJoinsControlReader(t *testing.T) {
-	for _, winner := range []string{"parent", "server"} {
-		t.Run(winner, func(t *testing.T) {
-			ctx, parentCancel := context.WithCancel(context.Background())
-			defer parentCancel()
-			serverDone := make(chan error, 1)
-			input := newBlockingDesktopInput()
-			result := make(chan error, 1)
-			go func() {
-				result <- waitForDesktopShutdown(ctx, serverDone, input, func() {})
-			}()
-			select {
-			case <-input.started:
-			case <-time.After(time.Second):
-				t.Fatal("desktop control reader did not start")
-			}
-			var serverErr error
-			if winner == "parent" {
-				parentCancel()
-			} else {
-				serverErr = errors.New("server stopped")
-				serverDone <- serverErr
-			}
-			select {
-			case err := <-result:
-				if !errors.Is(err, serverErr) {
-					t.Fatalf("shutdown error = %v, want %v", err, serverErr)
-				}
-			case <-time.After(time.Second):
-				t.Fatal("desktop shutdown did not join control reader")
-			}
-			select {
-			case <-input.returned:
-			default:
-				t.Fatal("desktop shutdown returned before control reader")
-			}
-		})
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestDesktopServiceRestoresStateAndClosesOnQuitEOFOrParentCancel(t *testing.T) {
-	for _, stop := range []string{"quit", "eof", "parent cancel"} {
-		t.Run(stop, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("HOME", root)
-			t.Setenv("USERPROFILE", root)
-			dbPath := filepath.Join(root, "g0litellama.db")
-			t.Setenv("G0LITELLAMA_DB_PATH", dbPath)
-			t.Setenv("LLAMA_RUNTIME_ROOT", "")
-			t.Setenv("RUNTIME_BACKEND_CONFIG", "")
-			executable, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			model := filepath.Join(root, "model.gguf")
-			if err := os.WriteFile(model, []byte("model"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			persistDesktopFixture(t, root, executable, model)
-			artifacts, err := newApplicationArtifacts(root, executable)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var capturedLogs lockedBuffer
-			previousLogOutput := log.Writer()
-			log.SetOutput(&capturedLogs)
-			defer log.SetOutput(previousLogOutput)
-
-			inputReader, inputWriter := io.Pipe()
-			readyReader, readyWriter := io.Pipe()
-			ctx, cancel := context.WithCancel(context.Background())
-			result := make(chan error, 1)
-			go func() {
-				result <- runApplication(ctx, "127.0.0.1:0", func(ctx context.Context, listener net.Listener) error {
-					return runConfiguredApplication(ctx, listener, applicationOptions{
-						mode:            ModeDesktopService,
-						artifacts:       artifacts,
-						upstream:        platform.DefaultUpstreamURL,
-						launchRuntime:   false,
-						runtimeHost:     litert.DefaultRuntimeHost,
-						runtimePort:     litert.DefaultRuntimePort,
-						modelFile:       artifacts.defaultModelFile,
-						modelID:         litert.DefaultModelID,
-						desktopInput:    inputReader,
-						readinessWriter: readyWriter,
-					})
-				})
-			}()
-
-			decoder := json.NewDecoder(bufio.NewReader(readyReader))
-			var readiness desktopReadiness
-			if err := decoder.Decode(&readiness); err != nil {
-				t.Fatal(err)
-			}
-			if capturedLogs.String() != "" {
-				t.Fatalf("ordinary log preceded readiness: %q", capturedLogs.String())
-			}
-			cookie := exchangeRunningDesktopCapability(t, readiness)
-			getDesktopHealth(t, readiness.BaseURL, cookie)
-			state := getDesktopState(t, readiness.BaseURL, cookie)
-			if len(state.Chat.Sessions) != 1 || len(state.Settings.WizardProfiles) != 1 || len(state.RunnerRegistry.Runners) != 2 {
-				t.Fatalf("restored state = chats:%d profiles:%d runners:%d", len(state.Chat.Sessions), len(state.Settings.WizardProfiles), len(state.RunnerRegistry.Runners))
-			}
-			runners := getDesktopRunners(t, readiness.BaseURL, cookie)
-			states := map[string]string{}
-			for _, runner := range runners.Runners {
-				states[runner.ID] = runner.State
-			}
-			if states["managed"] != "created" || states["external"] != "external" {
-				t.Fatalf("restored runner states = %#v", states)
-			}
-			http.DefaultClient.CloseIdleConnections()
-
-			switch stop {
-			case "quit":
-				_, _ = io.WriteString(inputWriter, "quit\n")
-			case "eof":
-				_ = inputWriter.Close()
-			case "parent cancel":
-				cancel()
-			}
-			select {
-			case err := <-result:
-				if err != nil {
-					t.Fatalf("desktop service: %v", err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("desktop service did not stop")
-			}
-			cancel()
-			if stop != "eof" {
-				if _, err := io.WriteString(inputWriter, "after shutdown\n"); !errors.Is(err, io.ErrClosedPipe) {
-					t.Fatalf("control reader remained open: %v", err)
-				}
-			}
-			_ = inputWriter.Close()
-			_ = readyWriter.Close()
-			if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-				t.Fatalf("readiness emitted more than one record: %v", err)
-			}
-			_ = readyReader.Close()
-			if strings.Contains(capturedLogs.String(), readiness.Capability) || strings.Contains(capturedLogs.String(), cookie.Value) {
-				t.Fatalf("desktop secret leaked to logs: %q", capturedLogs.String())
-			}
-			assertDesktopSecretsAbsentFromSQLite(t, dbPath, readiness.Capability, cookie.Value)
-
-			parsed, err := url.Parse(readiness.BaseURL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			connection, err := net.DialTimeout("tcp", parsed.Host, 100*time.Millisecond)
-			if err == nil {
-				_ = connection.Close()
-				t.Fatal("desktop listener remained open")
-			}
-			if err := os.Remove(dbPath); err != nil {
-				t.Fatalf("SQLite handle remained open: %v", err)
-			}
-		})
+	connection, err := net.DialTimeout("tcp", parsed.Host, 100*time.Millisecond)
+	if err == nil {
+		_ = connection.Close()
+		t.Fatal("desktop listener remained open")
+	}
+	if err := os.Remove(dbPath); err != nil {
+		t.Fatalf("SQLite handle remained open: %v", err)
 	}
 }
 
@@ -520,8 +534,9 @@ func TestDesktopServicePersistenceFailuresAreFatalBeforeReadiness(t *testing.T) 
 					artifacts:       artifacts,
 					upstream:        platform.DefaultUpstreamURL,
 					launchRuntime:   false,
-					desktopInput:    io.NopCloser(strings.NewReader("")),
+					emitReadiness:   true,
 					readinessWriter: &readiness,
+					desktopSession:  newDesktopTestSession(t),
 				})
 			})
 			if err == nil || !strings.Contains(err.Error(), "open desktop persistence") {
@@ -558,8 +573,9 @@ func TestDesktopServiceReadinessFailureClosesResources(t *testing.T) {
 			artifacts:       artifacts,
 			upstream:        platform.DefaultUpstreamURL,
 			launchRuntime:   false,
-			desktopInput:    io.NopCloser(strings.NewReader("")),
+			emitReadiness:   true,
 			readinessWriter: errorWriter{err: wantErr},
+			desktopSession:  newDesktopTestSession(t),
 		})
 	})
 	if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "write desktop readiness") {
@@ -614,32 +630,22 @@ func persistDesktopFixture(t *testing.T, root string, executable string, model s
 	}
 }
 
-func exchangeRunningDesktopCapability(t *testing.T, readiness desktopReadiness) *http.Cookie {
+func newDesktopTestSession(t *testing.T) *server.DesktopSession {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodPost, readiness.BaseURL+server.DesktopSessionPath, strings.NewReader(`{"capability":"`+readiness.Capability+`"}`))
+	session, _, err := server.NewDesktopSessionToken()
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent || len(response.Cookies()) != 1 {
-		body, _ := io.ReadAll(response.Body)
-		t.Fatalf("desktop exchange = %d cookies=%d body=%q", response.StatusCode, len(response.Cookies()), body)
-	}
-	return response.Cookies()[0]
+	return session
 }
 
-func getDesktopState(t *testing.T, baseURL string, cookie *http.Cookie) store.AppState {
+func getDesktopState(t *testing.T, baseURL string, token string) store.AppState {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodGet, baseURL+"/g0litellama/v1/state", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.AddCookie(cookie)
+	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -655,13 +661,13 @@ func getDesktopState(t *testing.T, baseURL string, cookie *http.Cookie) store.Ap
 	return state
 }
 
-func getDesktopRunners(t *testing.T, baseURL string, cookie *http.Cookie) control.RunnerSnapshotResponse {
+func getDesktopRunners(t *testing.T, baseURL string, token string) control.RunnerSnapshotResponse {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodGet, baseURL+"/g0litellama/v1/runners", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.AddCookie(cookie)
+	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -677,13 +683,13 @@ func getDesktopRunners(t *testing.T, baseURL string, cookie *http.Cookie) contro
 	return runners
 }
 
-func getDesktopHealth(t *testing.T, baseURL string, cookie *http.Cookie) {
+func getDesktopHealth(t *testing.T, baseURL string, token string) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodGet, baseURL+"/g0litellama/v1/health", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.AddCookie(cookie)
+	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -749,34 +755,6 @@ func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buffer.String()
-}
-
-type blockingDesktopInput struct {
-	started   chan struct{}
-	closed    chan struct{}
-	returned  chan struct{}
-	startOnce sync.Once
-	closeOnce sync.Once
-}
-
-func newBlockingDesktopInput() *blockingDesktopInput {
-	return &blockingDesktopInput{
-		started:  make(chan struct{}),
-		closed:   make(chan struct{}),
-		returned: make(chan struct{}),
-	}
-}
-
-func (r *blockingDesktopInput) Read([]byte) (int, error) {
-	r.startOnce.Do(func() { close(r.started) })
-	<-r.closed
-	close(r.returned)
-	return 0, os.ErrClosed
-}
-
-func (r *blockingDesktopInput) Close() error {
-	r.closeOnce.Do(func() { close(r.closed) })
-	return nil
 }
 
 type errorWriter struct {

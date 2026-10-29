@@ -20,6 +20,10 @@ import (
 
 const defaultCommandTimeout = 2 * time.Minute
 
+// managedProbeAttempts bounds retries for transient managed-runtime command
+// failures, so one hiccup cannot erase authoritative evidence.
+const managedProbeAttempts = 3
+
 const managedProbeSentinel = "G0LITELLAMA_PROBE_OK"
 
 type RuntimeLister interface {
@@ -189,7 +193,7 @@ func (p *Prober) runManaged(ctx context.Context, probe ManagedProbe, markFailed 
 	}
 	commandCtx, cancel := p.commandContext(ctx)
 	defer cancel()
-	list, listErr := p.runCommand(commandCtx, executable, []string{"list"})
+	list, listErr := p.runManagedCommand(commandCtx, executable, []string{"list"})
 	if listErr != nil {
 		if ctxErr := commandCtx.Err(); ctxErr != nil {
 			return ctxErr
@@ -218,7 +222,7 @@ func (p *Prober) runManaged(ctx context.Context, probe ManagedProbe, markFailed 
 			}
 			return fail(errors.Join(fmt.Errorf("import managed LiteRT model: %w: %s", importErr, strings.TrimSpace(importOutput)), cleanupErr))
 		}
-		list, listErr = p.runCommand(commandCtx, executable, []string{"list"})
+		list, listErr = p.runManagedCommand(commandCtx, executable, []string{"list"})
 		if listErr != nil {
 			return fail(fmt.Errorf("verify imported managed LiteRT model: %w: %s", listErr, strings.TrimSpace(list)))
 		}
@@ -227,10 +231,7 @@ func (p *Prober) runManaged(ctx context.Context, probe ManagedProbe, markFailed 
 			return fail(errors.Join(errors.New("imported managed LiteRT model does not match the requested file"), err))
 		}
 	}
-	output, runErr := p.runCommand(commandCtx, executable, command[1:])
-	if runErr == nil && strings.TrimSpace(output) != managedProbeSentinel {
-		runErr = errors.New("managed LiteRT inference did not return the exact success sentinel")
-	}
+	output, runErr := p.runManagedInference(commandCtx, executable, command[1:])
 	result := runtimeconfig.BackendResult{
 		Working:           runErr == nil,
 		Command:           strings.Join(command, " "),
@@ -268,6 +269,39 @@ func (p *Prober) runManaged(ctx context.Context, probe ManagedProbe, markFailed 
 		return fail(err)
 	}
 	return nil
+}
+
+// runManagedCommand retries a managed-runtime command when it fails, so a
+// single transient error does not clear authoritative evidence.
+func (p *Prober) runManagedCommand(ctx context.Context, executable string, args []string) (string, error) {
+	output, err := p.runCommand(ctx, executable, args)
+	for attempt := 1; err != nil && attempt < managedProbeAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return output, err
+		}
+		output, err = p.runCommand(ctx, executable, args)
+	}
+	return output, err
+}
+
+// runManagedInference retries the inference command until it returns the
+// exact success sentinel. Cancellation stops further attempts.
+func (p *Prober) runManagedInference(ctx context.Context, executable string, args []string) (string, error) {
+	var output string
+	var err error
+	for attempt := 0; attempt < managedProbeAttempts; attempt++ {
+		if attempt > 0 && ctx.Err() != nil {
+			break
+		}
+		output, err = p.runCommand(ctx, executable, args)
+		if err == nil && strings.TrimSpace(output) == managedProbeSentinel {
+			return output, nil
+		}
+		if err == nil {
+			err = errors.New("managed LiteRT inference did not return the exact success sentinel")
+		}
+	}
+	return output, err
 }
 
 func (p *Prober) cleanupProbeModel(executable, modelID string) error {
@@ -323,6 +357,9 @@ func fileSHA256(path string) (string, error) {
 func (p *Prober) Mark(ctx context.Context, result Result) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if result.Working && strings.TrimSpace(result.Command) == "" {
+		return fmt.Errorf("working probe result requires a non-empty command")
 	}
 	stored := runtimeconfig.BackendResult{
 		Working: result.Working,

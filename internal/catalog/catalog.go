@@ -3,11 +3,11 @@ package catalog
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -121,7 +121,10 @@ func ValidateDownloadSource(source DownloadSource) error {
 }
 
 type Catalog struct {
-	mu          sync.Mutex
+	mu sync.Mutex
+	// refreshMu serializes refresh passes so concurrent Entries calls cannot
+	// hash the same large model files in parallel.
+	refreshMu   sync.Mutex
 	entries     map[string]Entry
 	downloading map[string]bool
 	order       []string
@@ -130,6 +133,9 @@ type Catalog struct {
 	client      *http.Client
 	checksums   map[string]string
 	verified    map[string]verifiedFile
+	// versions invalidates refresh results computed outside the lock for an
+	// entry that changed while its files were being hashed.
+	versions map[string]uint64
 }
 
 type verifiedFile struct {
@@ -168,6 +174,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		client:      http.DefaultClient,
 		checksums:   map[string]string{},
 		verified:    map[string]verifiedFile{},
+		versions:    map[string]uint64{},
 	}
 	for _, option := range options {
 		option(catalog)
@@ -276,7 +283,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		Variant:    "740M-native",
 		SHA256:     "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
 	})
-	catalog.refreshLocked()
+	catalog.refresh()
 	return catalog
 }
 
@@ -294,10 +301,10 @@ func FindModelRoot() string {
 }
 
 func (c *Catalog) Entries() []Entry {
+	c.refresh()
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	c.refreshLocked()
 	return c.entriesLocked()
 }
 
@@ -314,6 +321,7 @@ func (c *Catalog) Download(ctx context.Context, id string, options ...DownloadOp
 		return entry, err
 	}
 	c.downloading[id] = true
+	c.versions[id]++
 	entry.State = StateDownloading
 	entry.LastError = ""
 	c.entries[id] = entry
@@ -324,6 +332,7 @@ func (c *Catalog) Download(ctx context.Context, id string, options ...DownloadOp
 		safeErr := redactedDownloadError(err, downloadOptions.Source)
 		c.mu.Lock()
 		delete(c.downloading, id)
+		c.versions[id]++
 		entry = c.entries[id]
 		entry.State = StateError
 		entry.LastError = safeErr.Error()
@@ -334,6 +343,7 @@ func (c *Catalog) Download(ctx context.Context, id string, options ...DownloadOp
 
 	c.mu.Lock()
 	delete(c.downloading, id)
+	c.versions[id]++
 	c.entries[id] = updated
 	c.mu.Unlock()
 	return updated, nil
@@ -400,11 +410,14 @@ func (c *Catalog) Delete(ctx context.Context, id string) (Entry, error) {
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	for _, targetPath := range targetPaths {
 		delete(c.verified, targetPath)
 	}
-	c.refreshLocked()
+	c.versions[id]++
+	c.mu.Unlock()
+	c.refresh()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.entries[id], nil
 }
 
@@ -452,38 +465,96 @@ func (c *Catalog) add(entry Entry) {
 	c.order = append(c.order, entry.ID)
 }
 
-func (c *Catalog) refreshLocked() {
-	for id, entry := range c.entries {
-		stat, err := os.Stat(entry.TargetPath)
-		if err == nil && !stat.IsDir() {
-			entry.SizeBytes = stat.Size()
-			entry.BytesDownloaded = stat.Size()
-			if err := c.verifyExistingLocked(entry); err != nil {
-				delete(c.verified, entry.TargetPath)
-				entry.State = StateError
-				entry.LastError = err.Error()
-			} else {
-				entry.State = StatePresent
-				entry.LastError = ""
-				for _, file := range companionEntries(entry) {
-					if stat, err := os.Stat(file.TargetPath); err != nil || stat.IsDir() {
-						entry.State = StateMissing
-					} else if err := c.verifyExistingLocked(file); err != nil {
-						delete(c.verified, file.TargetPath)
-						entry.State = StateError
-						entry.LastError = err.Error()
-						break
-					}
-				}
-			}
-		} else if entry.State != StateDownloading && entry.State != StateError {
-			entry.State = StateMissing
-			entry.SizeBytes = 0
-			entry.BytesDownloaded = 0
-			delete(c.verified, entry.TargetPath)
-		}
-		c.entries[id] = entry
+// refresh reconciles on-disk state without holding the catalog lock while
+// large model files are hashed. Entries that change during hashing are skipped.
+func (c *Catalog) refresh() {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
+	c.mu.Lock()
+	entries := make([]Entry, 0, len(c.order))
+	versions := make(map[string]uint64, len(c.order))
+	cached := make(map[string]verifiedFile, len(c.verified))
+	for _, id := range c.order {
+		entries = append(entries, c.entries[id])
+		versions[id] = c.versions[id]
 	}
+	for path, file := range c.verified {
+		cached[path] = file
+	}
+	c.mu.Unlock()
+
+	results := make([]refreshResult, 0, len(entries))
+	for _, entry := range entries {
+		results = append(results, resolveEntry(entry, cached))
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, result := range results {
+		if c.versions[result.entry.ID] != versions[result.entry.ID] {
+			continue
+		}
+		c.entries[result.entry.ID] = result.entry
+		for _, update := range result.verified {
+			c.verified[update.path] = update.file
+		}
+		for _, path := range result.dropped {
+			delete(c.verified, path)
+		}
+	}
+}
+
+type verifiedCacheUpdate struct {
+	path string
+	file verifiedFile
+}
+
+type refreshResult struct {
+	entry    Entry
+	verified []verifiedCacheUpdate
+	dropped  []string
+}
+
+func resolveEntry(entry Entry, cached map[string]verifiedFile) refreshResult {
+	result := refreshResult{entry: entry}
+	stat, err := os.Stat(entry.TargetPath)
+	if err == nil && !stat.IsDir() {
+		entry.SizeBytes = stat.Size()
+		entry.BytesDownloaded = stat.Size()
+		key, verifyErr := validateExistingModelFile(entry, stat, cached)
+		if verifyErr != nil {
+			result.dropped = append(result.dropped, entry.TargetPath)
+			entry.State = StateError
+			entry.LastError = verifyErr.Error()
+		} else {
+			result.verified = append(result.verified, verifiedCacheUpdate{path: entry.TargetPath, file: key})
+			entry.State = StatePresent
+			entry.LastError = ""
+			for _, file := range companionEntries(entry) {
+				stat, err := os.Stat(file.TargetPath)
+				if err != nil || stat.IsDir() {
+					entry.State = StateMissing
+					continue
+				}
+				key, verifyErr := validateExistingModelFile(file, stat, cached)
+				if verifyErr != nil {
+					result.dropped = append(result.dropped, file.TargetPath)
+					entry.State = StateError
+					entry.LastError = verifyErr.Error()
+					break
+				}
+				result.verified = append(result.verified, verifiedCacheUpdate{path: file.TargetPath, file: key})
+			}
+		}
+	} else if entry.State != StateDownloading && entry.State != StateError {
+		entry.State = StateMissing
+		entry.SizeBytes = 0
+		entry.BytesDownloaded = 0
+		result.dropped = append(result.dropped, entry.TargetPath)
+	}
+	result.entry = entry
+	return result
 }
 
 func (c *Catalog) entriesLocked() []Entry {
@@ -573,6 +644,9 @@ func (c *Catalog) downloadFile(ctx context.Context, entry Entry, options Downloa
 		}
 		lastPercent = percent
 		c.mu.Lock()
+		// Invalidate any in-flight refresh snapshot so it cannot overwrite
+		// newer progress with the state captured before hashing started.
+		c.versions[entry.ID]++
 		current := c.entries[entry.ID]
 		current.BytesDownloaded = completed
 		current.SizeBytes = total
@@ -660,35 +734,44 @@ func (c *Catalog) verifyExistingLocked(entry Entry) error {
 	if stat.IsDir() {
 		return fmt.Errorf("existing model target %q is a directory", entry.TargetPath)
 	}
-	expected, err := expectedSHA256(entry)
+	key, err := validateExistingModelFile(entry, stat, c.verified)
 	if err != nil {
 		return err
 	}
+	c.verified[entry.TargetPath] = key
+	return nil
+}
+
+// validateExistingModelFile verifies one model file against its pinned digest.
+// The caller must not hold c.mu; cached digests are read-only input.
+func validateExistingModelFile(entry Entry, stat os.FileInfo, cached map[string]verifiedFile) (verifiedFile, error) {
+	expected, err := expectedSHA256(entry)
+	if err != nil {
+		return verifiedFile{}, err
+	}
 	key := verifiedFile{size: stat.Size(), modTime: stat.ModTime().UnixNano(), sum: expected}
-	cached, ok := c.verified[entry.TargetPath]
-	if ok && cached == key {
-		return nil
+	if cached, ok := cached[entry.TargetPath]; ok && cached == key {
+		return key, nil
 	}
 
 	file, err := os.Open(entry.TargetPath)
 	if err != nil {
-		return fmt.Errorf("open existing model file: %w", err)
+		return verifiedFile{}, fmt.Errorf("open existing model file: %w", err)
 	}
 	hash := sha256.New()
 	_, copyErr := io.Copy(hash, file)
 	closeErr := file.Close()
 	if copyErr != nil {
-		return fmt.Errorf("hash existing model file: %w", copyErr)
+		return verifiedFile{}, fmt.Errorf("hash existing model file: %w", copyErr)
 	}
 	if closeErr != nil {
-		return fmt.Errorf("close existing model file: %w", closeErr)
+		return verifiedFile{}, fmt.Errorf("close existing model file: %w", closeErr)
 	}
 	actual := hex.EncodeToString(hash.Sum(nil))
 	if actual != expected {
-		return fmt.Errorf("%w for existing model %q: expected %s, got %s", ErrSHA256Mismatch, entry.ID, expected, actual)
+		return verifiedFile{}, fmt.Errorf("%w for existing model %q: expected %s, got %s", ErrSHA256Mismatch, entry.ID, expected, actual)
 	}
-	c.verified[entry.TargetPath] = key
-	return nil
+	return key, nil
 }
 
 func (c *Catalog) cacheVerified(targetPath string, size int64, checksum string) {
@@ -739,13 +822,21 @@ func (c *Catalog) nextcloudDownloadURL(entry Entry, source DownloadSource) (stri
 	return share.String(), token, "", nil
 }
 
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func parseNextcloudShare(rawURL string) (*url.URL, string, error) {
 	shareURL, err := url.ParseRequestURI(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: malformed nextcloud public share URL", ErrInvalidDownloadSource)
 	}
-	if shareURL.Scheme != "http" && shareURL.Scheme != "https" || shareURL.Host == "" {
-		return nil, "", fmt.Errorf("%w: malformed nextcloud public share URL", ErrInvalidDownloadSource)
+	if shareURL.Scheme != "https" && !(shareURL.Scheme == "http" && isLoopbackHost(shareURL.Hostname())) || shareURL.Host == "" {
+		return nil, "", fmt.Errorf("%w: nextcloud public share must use https", ErrInvalidDownloadSource)
 	}
 	parts := strings.Split(strings.Trim(shareURL.Path, "/"), "/")
 	for index, part := range parts {
@@ -798,7 +889,7 @@ func redactDownloadText(text string, source DownloadSource) string {
 	if source.PublicShareURL != "" {
 		text = redact.Secrets(text, source.PublicShareURL)
 		if _, token, err := parseNextcloudShare(source.PublicShareURL); err == nil {
-			text = redact.Secrets(text, token, base64.StdEncoding.EncodeToString([]byte(token+":")))
+			text = redact.Secrets(text, token)
 		}
 	}
 	return text

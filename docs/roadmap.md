@@ -42,10 +42,12 @@ Historical fixture or cross-compile success does not establish production infere
 | 2 | WU-15 / `desktop-contract-alignment` | archived; accepted September 26 | Supported Chat choices, Full-HD window policy, matching docs and live screenshots |
 | 3 | WU-16 / `release-candidate-acceptance` | archived; accepted September 26 | One candidate with complete evidence for its declared platform and capability scope |
 | 4 | WU-17 / `portable-distribution` | inbox; depends on WU-16; dispatch blocked | Versioned archives/checksums and native first-run evidence for claimed targets |
+| 5 | WU-18 / `review-remediation` | active; direct request October 28 | High/medium review findings fixed with package tests and contract updates |
 | external | WU-13 / `litert-external-capability-acceptance` | inbox; dispatch blocked | Every recorded hardware and upstream prerequisite, then physical capability proof |
 
 Find a spec by its stable ID across `factory/specs/active`, `inbox`, and `archive`.
 Filenames 116 through 119 identify WU-14 through WU-17.
+Filename 120 identifies WU-18.
 Do not bypass WU-14 through WU-16 because WU-13 has an older filename.
 WU-13 is not a prerequisite for releasing the currently supported capabilities.
 
@@ -212,3 +214,34 @@ Core LiteRT 2.3.0 remains deferred until the exact gated legacy embedding artifa
 TypeScript 7 remains deferred until the Svelte checker declares compatibility.
 Synchronous model verification can exceed readiness deadlines under concurrent load; the dependency receipt records the observed limitation.
 WU-13 and WU-17 retain their existing blocks.
+
+### October 28 Wails Desktop Shell Port
+
+The desktop shell moved from Tauri 2 to a Go shell on Wails v3, on branch `wails_to_go`.
+This change has no Loop Factory spec and is not an accepted work unit.
+
+- The shell moved to `desktop/wails`, a separate Go module that links Wails and cgo platform libraries; `go test ./...` does not compile it and `GOWORK=off` builds it.
+- The shell boots the core in-process through `g0liteLLaMa/pkg/desktopboot`; the sidecar, readiness record, stdin shutdown, capability exchange, and HttpOnly session cookie are gone.
+- The core mints one session token and hands it to the page as `#g0token=<token>`; HTTP uses `Authorization: Bearer <token>` and WebSocket uses the `g0session.<token>` subprotocol.
+- Native commands are authenticated core routes: `POST /g0litellama/v1/desktop/native/select-directory` and `POST /g0litellama/v1/desktop/native/quit`.
+- `retry_desktop_service` and the bootstrap splash were removed; the window opens only when the core is already listening.
+- macOS Cmd+Q cancels the core, waits at most twenty seconds, and quits; the close button hides the window.
+- The desktop builders and install wrappers were rewritten for the single process and now stage an unsigned app bundle instead of Tauri installers.
+
+Verified in this change on macOS arm64: the shell builds with `-tags webassets`, `GOWORK=off go vet ./...` passes, `scripts/desktop-lifecycle-e2e.sh` passes, `scripts/build-desktop.sh` produces the app bundle, the bundled shell serves `/` with `200` and rejects an unauthenticated API request with `401`, and `python3 scripts/check-openapi.py` passes.
+Not established: any window, tray, dialog, Cmd+Q, or second-instance observation; any screenshot; any installer run; and any Windows or Linux build.
+WU-13 and WU-17 remain blocked.
+
+### October 29 Wails Migration Completion
+
+The user authorized a checkpoint commit, migration fixes, verification, and further commits on `wails_to_go`.
+The checkpoint is `4e2f305`; implementation candidate `ff45819` includes reload-safe sessions, responsive startup, close-to-hide, and corrected release builders.
+The shell no longer contains first-party Rust or Tauri dependencies.
+The validator now compiles and tests the separate shell module and guards against migration regressions.
+Independent source review found no remaining blocking findings.
+
+Native macOS development and clean-candidate packaged checks passed.
+The current Wails screenshot and exact limits are recorded in `docs/desktop-acceptance.md`.
+Windows cross-compilation passed for both architectures; native Windows/Linux acceptance remains separate.
+This migration does not accept WU-18, unblock WU-17, or authorize publication.
+The branch remains unpushed.

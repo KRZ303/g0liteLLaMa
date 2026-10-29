@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -66,6 +67,28 @@ func (m Model) updateCommandPaletteKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 		m.commandPalette.Selected = 0
 		return m.clampCommandPaletteSelection(), nil
 	}
+}
+
+// updateCommandPaletteMouse routes clicks to the palette rows. A click outside
+// the popover dismisses it, matching the keyboard Esc path.
+func (m Model) updateCommandPaletteMouse(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
+	if msg.Button != tea.MouseLeft {
+		return m, nil
+	}
+	if hit, ok := m.buttonHitAt(msg.X, msg.Y); ok && hit.action == "palette-command" {
+		index, err := strconv.Atoi(hit.payload)
+		commands := m.filteredCommandPaletteCommands()
+		if err != nil || index < 0 || index >= len(commands) {
+			return m, nil
+		}
+		m.commandPalette.Selected = index
+		return m.executeCommandPaletteCommand(commands[index])
+	}
+	popover := m.commandPalettePopover()
+	if popover.Contains(shapes.Point{Row: msg.Y, Col: msg.X}) {
+		return m, nil
+	}
+	return m.closeCommandPalette(), nil
 }
 
 func (m Model) commandPaletteCommands() []commandPaletteCommand {
@@ -199,6 +222,26 @@ func (m Model) commandPalettePopover() Popover {
 	anchor := shapes.Rect{Row: 1, Col: col, Rows: 1, Cols: width + 2}
 	popover.Layout(anchor, viewport)
 	return popover
+}
+
+// commandPaletteHits registers one click target per visible command row.
+func (m Model) commandPaletteHits() []buttonHit {
+	if !m.commandPalette.Open {
+		return nil
+	}
+	popover := m.commandPalettePopover()
+	commands := m.filteredCommandPaletteCommands()
+	hits := make([]buttonHit, 0, len(commands))
+	for index := range commands {
+		hits = append(hits, buttonHit{
+			action:  "palette-command",
+			row:     popover.Rect.Row + 3 + index,
+			start:   popover.Rect.Col + 1,
+			end:     popover.Rect.Right() - 1,
+			payload: strconv.Itoa(index),
+		})
+	}
+	return hits
 }
 
 func (m Model) executeCommandPaletteCommand(command commandPaletteCommand) (Model, tea.Cmd) {

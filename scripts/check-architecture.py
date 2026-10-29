@@ -13,6 +13,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TUI_MODULE = ROOT / "tui"
+# The desktop shell is a separate Go module because it links Wails and cgo
+# platform libraries. It reaches the core only through the public boot facade,
+# so the same module-boundary rule as the TUI applies to it.
+DESKTOP_MODULE = ROOT / "desktop" / "wails"
+DESKTOP_ALLOWED_CORE_IMPORTS = frozenset({"g0litellama/pkg/desktopboot"})
 # The server (root module) MUST NOT import the extracted TUI module.
 FORBIDDEN_SERVER_IMPORT = "g0litellama/tui"
 
@@ -95,6 +100,7 @@ def package_imports(root: Path, package_path: str) -> list[str]:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
+        env=_go_env(root),
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "go list failed")
@@ -126,10 +132,18 @@ def _go_list(module: Path, *args: str) -> list[str]:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
+        env=_go_env(module),
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "go list failed")
     return [line for line in result.stdout.splitlines() if line]
+
+
+def _go_env(module: Path) -> dict[str, str]:
+    """Isolate a module that is deliberately absent from go.work."""
+    if module == DESKTOP_MODULE:
+        return {**os.environ, "GOWORK": "off"}
+    return dict(os.environ)
 
 
 def tui_library_packages(module: Path) -> list[str]:
@@ -223,10 +237,30 @@ def launch_ownership_violations(root: Path) -> list[str]:
     return violations
 
 
+def desktop_import_violations(module: Path) -> list[str]:
+    """The desktop shell module may reach the core only through desktopboot."""
+    if not (module / "go.mod").exists():
+        return []
+    violations: list[str] = []
+    for pkg in _go_list(module, "./..."):
+        for imported in package_imports(module, pkg):
+            if imported == "g0litellama" or imported.startswith("g0litellama/desktop/wails"):
+                continue
+            if imported.startswith("g0litellama/internal"):
+                violations.append(f"{pkg} imports internal package {imported}")
+            elif (
+                imported.startswith("g0litellama/")
+                and imported not in DESKTOP_ALLOWED_CORE_IMPORTS
+            ):
+                violations.append(f"{pkg} imports non-bridge core package {imported}")
+    return violations
+
+
 def main() -> int:
     server_violations = server_tui_import_violations(ROOT)
     tui_transitive_violations = tui_transitive_import_violations(TUI_MODULE)
     tui_cmd_violations = tui_cmd_import_violations(TUI_MODULE)
+    desktop_violations = desktop_import_violations(DESKTOP_MODULE)
     contract_violations = server_shared_contract_violations(ROOT)
     operation_violations = operation_bypass_violations(ROOT)
     launch_violations = launch_ownership_violations(ROOT)
@@ -234,11 +268,12 @@ def main() -> int:
         not server_violations
         and not tui_transitive_violations
         and not tui_cmd_violations
+        and not desktop_violations
         and not contract_violations
         and not operation_violations
         and not launch_violations
     ):
-        print("ok: server and TUI architecture boundaries hold")
+        print("ok: server, TUI, and desktop architecture boundaries hold")
         return 0
     for imported in server_violations:
         print(f"internal/server imports forbidden package {imported}", file=sys.stderr)
@@ -246,6 +281,8 @@ def main() -> int:
         print(f"tui library boundary violation: {violation}", file=sys.stderr)
     for violation in tui_cmd_violations:
         print(f"tui cmd boundary violation: {violation}", file=sys.stderr)
+    for violation in desktop_violations:
+        print(f"desktop shell boundary violation: {violation}", file=sys.stderr)
     for violation in contract_violations:
         print(f"internal/server owns shared contract {violation}", file=sys.stderr)
     for violation in operation_violations:

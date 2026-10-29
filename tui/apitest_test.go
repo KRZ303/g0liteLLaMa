@@ -275,6 +275,14 @@ func (f *fakeCore) handle(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		session := f.newChatSession(body.Label, body.Thinking)
 		writeJSON(w, map[string]any{"session": session})
+	case strings.HasPrefix(path, "/chat/sessions/") && r.Method == http.MethodGet:
+		id := strings.TrimPrefix(path, "/chat/sessions/")
+		session, ok := f.chatSessions[id]
+		if !ok {
+			http.Error(w, `{"error":{"code":"not_found"}}`, http.StatusNotFound)
+			return
+		}
+		writeJSON(w, session)
 	case strings.HasSuffix(path, "/select") && strings.HasPrefix(path, "/chat/sessions/"):
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/chat/sessions/"), "/select")
 		if _, ok := f.chatSessions[id]; !ok {

@@ -1,0 +1,72 @@
+# g0liteLLaMa desktop shell (Wails v3)
+
+This module is the Go desktop shell. It links Wails, cgo, and the platform
+frameworks, so it is a separate Go module. The root module's `go test ./...`
+never compiles this code.
+
+Build production with `-tags production,webassets` after `bun run web:build`
+from the repository root. Development loads Vite and omits `webassets`.
+
+The shell is one process. It boots the core in-process through
+`g0litellama/pkg/desktopboot` and points the webview at the core's loopback
+origin. There is no sidecar or readiness parsing. The core mints a session
+token, and the shell passes it in the initial URL fragment. The page strips
+the fragment and exchanges the token for an HttpOnly SameSite=Strict session
+cookie. A nonsecret marker keeps native controls available after reload.
+
+## Build
+
+Run from this directory:
+
+```bash
+GOWORK=off go build -tags production,webassets -o bin/g0litellama-desktop .
+```
+
+The linker prints macOS minimum-version warnings from Wails' cgo objects. They
+do not fail the build. `bin/` is a build output. Keep it out of Git or place
+the binary outside the repository.
+
+## Run
+
+```bash
+./bin/g0litellama-desktop
+```
+
+The tray and platform event loop start before the core. The shell creates the
+window once the core reports readiness, without an arbitrary startup deadline. The close button hides the
+window. Quit from the tray menu, the in-app native route, or Cmd+Q. Shutdown waits
+at most twenty seconds for the core.
+
+## Development
+
+```bash
+GOWORK=off go build -o bin/g0litellama-desktop .
+G0LITELLAMA_DESKTOP_DEV=1 ./bin/g0litellama-desktop
+```
+
+Or run the whole dev loop from the repository root with `bun run desktop:dev`.
+It includes Vite and does not require an existing `web/dist`.
+
+The shell passes `http://127.0.0.1:5173` as the core's development origin and
+loads that origin. Start Vite with
+`VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379` when running the pieces by hand.
+The Vite server at that address owns hot reload.
+
+## Environment
+
+| Variable | Effect |
+| --- | --- |
+| `G0LITELLAMA_HOME` | Application root for the core. |
+| `G0LITELLAMA_DESKTOP_DEV=1` | Load the Vite dev origin instead of the core origin. |
+| `G0LITELLAMA_BACKGROUND_TEST=1` | Never show or focus the window. For automated runs. |
+
+## Not included
+
+No `wails3` CLI, no Taskfile, and no generated bindings. The webview loads the
+core origin directly because the app's realtime channel is a WebSocket to that
+origin, and the Wails asset server cannot carry WebSocket upgrades. The SPA
+itself is embedded in the core through `-tags webassets`.
+
+Native UI inspection and screenshot capture use Codex Computer Use. Follow
+[the debugging guide](../../docs/desktop-debugging.md). Release builds disable
+the webview inspector.

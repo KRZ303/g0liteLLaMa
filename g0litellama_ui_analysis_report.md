@@ -1,8 +1,30 @@
 # g0liteLLaMa UI & Component Analysis Report
 
 This report preserves historical captures and the last recorded UI evidence.
-Canonical live Tauri screenshots are under `docs/screenshots/current/`. Stable
+Canonical desktop screenshots are under `docs/screenshots/current/`. Stable
 LiteRT-LM 0.15 evidence remains under `docs/screenshots/litert-015/`.
+
+The desktop shell moved from Tauri to Wails v3 on October 28, 2026.
+The linked desktop PNG files below remain historical Tauri evidence.
+The October 29 Wails Dashboard was captured inline through Codex Computer Use
+and exported from the native WebKit inspector as `wails-dashboard.png`.
+That explicitly named artifact does not replace the historical unprefixed PNG files.
+The current native workflow is documented in `docs/desktop-debugging.md`.
+
+The page now exchanges its initial fragment token for an HttpOnly session
+cookie before starting API consumers. A nonsecret marker retains native
+controls after reload. HTTP, SSE, and WebSocket requests can use the cookie;
+no secret enters browser storage. Native directory selection uses
+`POST /g0litellama/v1/desktop/native/select-directory`.
+
+October 29 native development observations confirmed the connected Dashboard,
+Resources, directory-dialog cancellation, and authenticated reload with Browse
+controls retained. Cmd+W hides the fixed shell while its core listener remains.
+A second launch restores the existing window. Cmd+Q removes the listener.
+These observations establish shell behavior, not inference or Windows/Linux acceptance.
+The acceptance receipt records final verification and its limits.
+
+![Native Wails Dashboard](docs/screenshots/current/wails-dashboard.png)
 
 ## October 26 runtime upgrade evidence
 
@@ -20,8 +42,8 @@ Neither model replaces existing embedding indexes or the default model selection
 
 The screenshot manifest records the actual display, window, viewport, scale, and scripted actions.
 The Resources captures were refreshed after the dependency batch with both managed runtimes selected.
-The updated Svelte and Tauri dependencies passed the same browser suites and live desktop inspection.
-Native captures used the live Tauri application and an isolated managed runtime installation.
+The updated Svelte and Tauri dependencies passed the same browser suites and live desktop inspection at that time.
+Those native captures used the Tauri application, which has since been removed, and an isolated managed runtime installation.
 The TUI image uses the actual model renderer with an HTTP fixture.
 Physical CPU/GPU inference is recorded separately in the [upgrade receipt](docs/litert-0181-unpatched-experiment.md).
 Older GPU decode descriptions below document historical behavior and no longer describe the current controls.
@@ -52,6 +74,7 @@ The repository ANSI renderer produced both images; they are UI fixtures, not inf
 ![TUI main runner picker](docs/screenshots/tui-chat-runner-picker.png)
 
 The September 26 live Tauri captures show the final WU-15 UI on an FHD-equivalent Retina MacBook.
+They predate the Wails shell and were not re-captured.
 The display measures 1512x982 logical pixels and 3024x1964 physical pixels at 2x scale.
 The maximized window fits its 1440x949 work area and provides 1440x917 content pixels.
 The 1280x800 minimum window provides 1280x768 content pixels, including native title chrome.
@@ -105,6 +128,7 @@ WU-16 owns candidate acceptance, native OS interaction, and performance after WU
   - **Layout**: The drawer uses three desktop columns and reserves the right rail for global drawer actions.
   - **Density**: Connection pills and repeated transport descriptions no longer consume drawer rows.
   - **Interaction**: The filter toggle exposes `aria-expanded` and `aria-controls` state.
+  - **Follow mode**: Raw logs follow new entries only while the list is scrolled to the bottom. Scrolling up keeps the current reading position until the user returns to the bottom or resumes paused logs.
 
 ---
 
@@ -210,7 +234,7 @@ WU-16 owns candidate acceptance, native OS interaction, and performance after WU
 Stable Web artifact: `docs/screenshots/litert-015/web-chat-litert-controls-1920x1080.png`.
 Stable TUI artifact: `docs/screenshots/litert-015/tui-litert-chat-controls.png`.
 Stable chat artifact: `docs/screenshots/current/chat-thinking.png`.
-The current Chat artifact uses live Tauri at a 1440x917 logical viewport and 2x scale.
+The Chat artifact was captured from the Tauri shell at a 1440x917 logical viewport and 2x scale; it has not been re-captured for the Wails shell.
 The historical LiteRT Web and TUI captures show Top K `24`, Seed `0`, and Reasoning Effort `high`.
 
 * **Visible Elements**:
@@ -414,7 +438,7 @@ The 1920x1080 capture shows the selected `gpu` backend, the optional GPU decode 
 
 ![Resources Page](docs/screenshots/current/resources.png)
 
-Fresh macOS Tauri evidence from 2026-08-23 shows the native folder picker saving `/Users/example/Models` for the next start. The current path remains active until restart, and the page shows the restart-required state without an error alert.
+Historical Tauri-era evidence from 2026-08-23 shows the native folder picker saving `/Users/example/Models` for the next start. The Wails shell opens the same picker through its authenticated native route. The current path remains active until restart, and the page shows the restart-required state without an error alert.
 
 * **Visible Elements**:
   - Resources management workspace overview.

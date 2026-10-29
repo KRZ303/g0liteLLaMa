@@ -150,20 +150,20 @@ func validateChatRevision(state AppState, action ActionEnvelope) error {
 	switch action.Type {
 	case ActionTypeRenameChatSession:
 		var payload RenameChatSessionPayload
-		if json.Unmarshal(action.Payload, &payload) != nil {
-			return nil
+		if err := json.Unmarshal(action.Payload, &payload); err != nil {
+			return fmt.Errorf("decode rename chat session payload: %w", err)
 		}
 		id, expected = payload.ID, payload.ExpectedRevision
 	case ActionTypeCloseChatSession:
 		var payload CloseChatSessionPayload
-		if json.Unmarshal(action.Payload, &payload) != nil {
-			return nil
+		if err := json.Unmarshal(action.Payload, &payload); err != nil {
+			return fmt.Errorf("decode close chat session payload: %w", err)
 		}
 		id, expected = payload.ID, payload.ExpectedRevision
 	case ActionTypeUpdateChatSession:
 		var payload UpdateChatSessionPayload
-		if json.Unmarshal(action.Payload, &payload) != nil {
-			return nil
+		if err := json.Unmarshal(action.Payload, &payload); err != nil {
+			return fmt.Errorf("decode update chat session payload: %w", err)
 		}
 		id, expected = payload.ID, payload.ExpectedRevision
 	default:

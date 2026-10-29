@@ -39,7 +39,7 @@ func (s *Supervisor) handleStartupFailure(
 	if !ok {
 		return
 	}
-	if err := stopStartedProcess(cmd, processDone); err != nil {
+	if err := stopStartedProcess(context.Background(), cmd, processDone); err != nil {
 		startupErr = fmt.Errorf("%w; stop runner: %v", startupErr, err)
 	}
 	s.markStartUnavailable(record, startSeq, startupErr)
@@ -55,17 +55,26 @@ func (s *Supervisor) startedProcess(record *runnerRecord, startSeq uint64) (*exe
 	return record.cmd, record.done, true
 }
 
-func (s *Supervisor) stopRecord(_ context.Context, record *runnerRecord) error {
+func (s *Supervisor) stopRecord(ctx context.Context, record *runnerRecord) error {
 	s.stopHealthMonitor(record)
 	s.mu.Lock()
 	cmd := record.cmd
 	done := record.done
 	cancelStart := record.startCancel
 	if cmd == nil || cmd.Process == nil {
-		if record.snapshot.State == StateRunning || record.snapshot.State == StateStarting {
-			if record.snapshot.State == StateStarting {
-				record.stopped = true
+		// An explicit stop must suppress a pending auto-restart even when the
+		// child already exited during the backoff window.
+		record.stopped = true
+		if record.launch {
+			switch record.snapshot.State {
+			case StateRunning, StateStarting, StateUnavailable, StateExited:
+				record.snapshot.State = StateStopped
+				record.snapshot.Detail = "Runner process was stopped."
+				record.snapshot.LastError = ""
+				record.healthUnavailable = false
+				s.applyRouteForRecordLocked(record)
 			}
+		} else if record.snapshot.State == StateRunning || record.snapshot.State == StateStarting {
 			record.snapshot.State = StateStopped
 			record.snapshot.Detail = "Runner process was stopped."
 			s.applyRouteForRecordLocked(record)
@@ -83,12 +92,15 @@ func (s *Supervisor) stopRecord(_ context.Context, record *runnerRecord) error {
 		cancelStart()
 	}
 
-	return stopStartedProcess(cmd, done)
+	return stopStartedProcess(ctx, cmd, done)
 }
 
-func stopStartedProcess(cmd *exec.Cmd, done chan error) error {
+func stopStartedProcess(ctx context.Context, cmd *exec.Cmd, done chan error) error {
 	if cmd == nil || cmd.Process == nil || done == nil {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	interruptStartedProcess(cmd)
@@ -100,6 +112,8 @@ func stopStartedProcess(cmd *exec.Cmd, done chan error) error {
 			timer.Stop()
 			done <- err
 			return nil
+		case <-ctx.Done():
+			timer.Stop()
 		case <-timer.C:
 		}
 		killStartedProcess(cmd)
@@ -113,6 +127,8 @@ func stopStartedProcess(cmd *exec.Cmd, done chan error) error {
 		done <- err
 		return nil
 	case <-timer.C:
+	case <-ctx.Done():
+		return errors.New("runner process did not exit after kill")
 	}
 
 	// The child outlived the kill. Keep escalating and reaping in the background
@@ -122,10 +138,12 @@ func stopStartedProcess(cmd *exec.Cmd, done chan error) error {
 	return errors.New("runner process did not exit after kill")
 }
 
+const maxReapAttempts = 30
+
 func reapStubbornProcess(cmd *exec.Cmd, done chan error, kill func(*exec.Cmd), retry time.Duration) {
 	ticker := time.NewTicker(retry)
 	defer ticker.Stop()
-	for {
+	for attempt := 0; attempt < maxReapAttempts; attempt++ {
 		select {
 		case err := <-done:
 			done <- err

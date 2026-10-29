@@ -54,6 +54,12 @@
   let dialogTrigger: HTMLElement | undefined;
   const sendGuard = createSendGuard();
   let activeRequestSessionID = '';
+  let messageSequence = 0;
+  // Local turns get an id so removing a failed pending turn cannot re-key the
+  // rest of the transcript. Server messages fall back to a composite key.
+  const nextMessageID = () => `local-${(messageSequence += 1)}`;
+  const messageKey = (message: ChatMessage, index: number): string =>
+    message.id ?? `${message.role}-${message.status ?? 'final'}-${message.content.slice(0, 24)}-${index}`;
   // Reactive mirror of sendGuard.current() for composer, Clear, and Abort rendering.
   let requestController: AbortController | undefined;
   let transcript: HTMLDivElement | undefined;
@@ -61,6 +67,7 @@
   let runnerSelect: HTMLSelectElement | undefined;
   let pendingPatches: Record<string, Record<string, unknown>> = {};
   let patchTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+  let patchRetries: Record<string, boolean> = {};
   let dirtyDrafts: Record<string, boolean> = {};
   let localDrafts: Record<string, string> = {};
 	let numericDrafts: Record<string, string> = {};
@@ -234,6 +241,12 @@
         });
       });
       delete dirtyDrafts[id];
+      const { [id]: _localDraft, ...remainingLocalDrafts } = localDrafts;
+      localDrafts = remainingLocalDrafts;
+      const { [`${id}:topK`]: _topK, [`${id}:seed`]: _seed, ...remainingNumericDrafts } = numericDrafts;
+      numericDrafts = remainingNumericDrafts;
+      const { [`${id}:topK`]: _topKError, [`${id}:seed`]: _seedError, ...remainingNumericErrors } = numericErrors;
+      numericErrors = remainingNumericErrors;
       await refreshFromServer();
       onActivity(`Closed chat ${id}.`, 'warning');
       onAnnounce('Chat session closed.');
@@ -300,6 +313,10 @@
     patchTimers = remainingTimers;
     try {
       await patchSession(id, patch);
+      if (patchRetries[id]) {
+        const { [id]: _retry, ...remainingRetries } = patchRetries;
+        patchRetries = remainingRetries;
+      }
       if ('draft' in patch && state.sessions[id]?.draft === patch.draft) {
         const { [id]: _dirty, ...remainingDirty } = dirtyDrafts;
         dirtyDrafts = remainingDirty;
@@ -308,6 +325,16 @@
       }
     } catch (error) {
       requestError = errorMessage(error, 'Session settings could not be saved.');
+      // A failed patch must not silently diverge from the server. Re-queue it
+      // once with a short delay unless a newer patch already replaced it.
+      if (pendingPatches[id] === undefined && patchRetries[id] !== true) {
+        patchRetries = { ...patchRetries, [id]: true };
+        pendingPatches = { ...pendingPatches, [id]: patch };
+        patchTimers = {
+          ...patchTimers,
+          [id]: setTimeout(() => void flushPendingPatch(id), 1000),
+        };
+      }
     }
   }
 
@@ -383,8 +410,8 @@
       originalThinking = before.thinkingText;
       const messages: ChatMessage[] = [
         ...before.messages,
-        { role: 'user', content: prompt, status: 'final' },
-        { role: 'assistant', content: '', status: 'partial' },
+        { id: nextMessageID(), role: 'user', content: prompt, status: 'final' },
+        { id: nextMessageID(), role: 'assistant', content: '', status: 'partial' },
       ];
       updateSession(id, {
         messages,
@@ -618,7 +645,7 @@
   }
 
   function isRunnerRecoveryError(error: unknown): boolean {
-    return error instanceof ApiError && (error.code === 'runner_not_found' || error.status === 404 || error.status === 409 || error.status === 503);
+    return error instanceof ApiError && (error.code === 'runner_not_found' || error.status === 404 || error.status === 503);
   }
 
   function errorMessage(error: unknown, fallback: string): string {
@@ -746,7 +773,7 @@
         {/if}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (focusable scroll region) -->
         <div class="chat-transcript" bind:this={transcript} onscroll={onTranscriptScroll} role="log" tabindex="0" aria-label="Transcript" aria-live="polite">
-          {#each visibleMessages as message, index (`${index}-${message.role}-${message.content.slice(0, 24)}`)}
+          {#each visibleMessages as message, index (messageKey(message, index))}
             {#if index === reasoningMessageIndex && (selected.thinking || selected.thinkingText !== '')}
               <details class="reasoning-row">
                 <summary><strong>Thinking</strong><span>{selected.thinkingText === '' ? 'No reasoning tokens received' : 'Reasoning details'}</span></summary>

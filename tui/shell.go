@@ -144,10 +144,6 @@ func (m Model) chatTabLabel() string {
 	return runnerStateGlyph(runner.State) + " Chat " + runner.ID
 }
 
-func (m Model) logsTabLabel() string {
-	return fmt.Sprintf("%s Logs %d", logSignalGlyph(len(m.logEntries)), len(m.logEntries))
-}
-
 func (m *Model) selectRuneTab(value string) bool {
 	apps := map[string]string{
 		"1": appInstall,
@@ -486,8 +482,6 @@ func (m Model) activeMissionLine() string {
 			return "● Chat / " + runner.ID + " -> /v1/chat/completions"
 		}
 		return "○ Chat / no main runner"
-	case "logs":
-		return "● Logs / LogBroadcaster.Subscribe"
 	default:
 		runner, ok := m.activeRunner()
 		if !ok {
@@ -808,12 +802,6 @@ func (m Model) commandRailLinesWithScrollLine(scrollLine string) []string {
 			lines,
 			"Chat: type prompt | Enter send | Backspace edit",
 			"API: POST /v1/chat/completions through supervisor route authority",
-		)
-	case "logs":
-		lines = append(
-			lines,
-			"Logs: live broadcaster cache | WebSocket logs.subscribe parity",
-			"API: LogBroadcaster + logs.subscribe",
 		)
 	default:
 		runner, ok := m.activeRunner()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -306,6 +307,7 @@ func launchAPIError(err error) error {
 	case isLaunchValidationError(err):
 		return &ActionAPIError{Status: http.StatusBadRequest, Message: err.Error(), Code: "launch_invalid"}
 	default:
+		log.Printf("launch request failed: %v", err)
 		return &ActionAPIError{Status: http.StatusInternalServerError, Message: "launch request failed", Code: ErrCodeInternal}
 	}
 }

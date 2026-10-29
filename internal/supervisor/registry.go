@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"g0litellama/internal/litert"
@@ -148,6 +149,7 @@ func (s *Supervisor) restoreRegistry(registry RunnerRegistry, keepDefault bool) 
 		}
 		s.runners[record.snapshot.ID] = record
 	}
+	s.restoreNextIDLocked()
 
 	roles := make([]Role, 0, len(registry.Routes))
 	for role := range registry.Routes {
@@ -176,6 +178,10 @@ func (s *Supervisor) restoreRegistry(registry RunnerRegistry, keepDefault bool) 
 	for _, cancel := range retiredMonitors {
 		cancel()
 	}
+	// Release the lifecycle lock before stopping retired children. Each stop
+	// can block for the full grace window, and the retired records are no
+	// longer reachable from s.runners.
+	s.opMu.Unlock()
 	// stopRecord takes s.mu itself, so retired children are stopped only after
 	// the restore has released it.
 	for _, record := range retiredProcesses {
@@ -183,10 +189,27 @@ func (s *Supervisor) restoreRegistry(registry RunnerRegistry, keepDefault bool) 
 			issues = append(issues, RestoreIssue{RunnerID: record.snapshot.ID, Err: err})
 		}
 	}
-	s.opMu.Unlock()
 	s.publishStatusChange()
 	s.startRouteableHealthMonitors()
 	return issues
+}
+
+// restoreNextIDLocked aligns the auto-ID counter with the highest numeric
+// suffix already present, so a restored registry cannot collide with the next
+// generated ID.
+func (s *Supervisor) restoreNextIDLocked() {
+	maxSuffix := 0
+	for id := range s.runners {
+		index := strings.LastIndexByte(id, '-')
+		if index < 0 || index+1 >= len(id) {
+			continue
+		}
+		value, err := strconv.Atoi(id[index+1:])
+		if err == nil && value > maxSuffix {
+			maxSuffix = value
+		}
+	}
+	s.nextID = maxSuffix
 }
 
 func (s *Supervisor) restoreRunnerDefinitionLocked(definition RunnerDefinition, index int) (*runnerRecord, *RestoreIssue) {

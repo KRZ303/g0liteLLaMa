@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -16,7 +17,10 @@ import (
 	"g0litellama/internal/control"
 )
 
-const webSocketIdleReadTimeout = 60 * time.Second
+const (
+	webSocketIdleReadTimeout          = 60 * time.Second
+	desktopWebSocketSubprotocolPrefix = "g0session."
+)
 
 func defaultWebSocketKeepaliveConfig() WebSocketKeepaliveConfig {
 	return WebSocketKeepaliveConfig{
@@ -56,6 +60,12 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	subprotocol, subprotocolRejected := s.webSocketDesktopSubprotocol(r)
+	if subprotocolRejected {
+		writeDesktopUnauthorized(w)
+		return
+	}
+
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "websocket hijacking is not supported", http.StatusInternalServerError)
@@ -71,14 +81,15 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.unregisterWebSocket(conn)
 
-	if _, err := fmt.Fprintf(
-		rw,
-		"HTTP/1.1 101 Switching Protocols\r\n"+
-			"Upgrade: websocket\r\n"+
-			"Connection: Upgrade\r\n"+
-			"Sec-WebSocket-Accept: %s\r\n\r\n",
-		webSocketAccept(key),
-	); err != nil {
+	response := "HTTP/1.1 101 Switching Protocols\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Accept: " + webSocketAccept(key) + "\r\n"
+	if subprotocol != "" {
+		response += "Sec-WebSocket-Protocol: " + subprotocol + "\r\n"
+	}
+	response += "\r\n"
+	if _, err := io.WriteString(rw, response); err != nil {
 		return
 	}
 	if err := rw.Flush(); err != nil {
@@ -87,6 +98,38 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	writer := &wsWriter{conn: conn, writeTimeout: s.wsKeepalive.PongTimeout}
 	s.serveWebSocket(r.Context(), rw.Reader, writer)
+}
+
+// webSocketDesktopSubprotocol returns the desktop subprotocol to echo in the
+// handshake response. The second result reports that a desktop subprotocol was
+// offered but its token is not authorized, which must be rejected.
+func (s *Server) webSocketDesktopSubprotocol(r *http.Request) (string, bool) {
+	if s.desktopSession == nil {
+		return "", false
+	}
+	for _, protocol := range offeredWebSocketSubprotocols(r.Header.Values("Sec-WebSocket-Protocol")) {
+		token, ok := strings.CutPrefix(protocol, desktopWebSocketSubprotocolPrefix)
+		if !ok {
+			continue
+		}
+		if token != "" && s.desktopSession.authorized(token) {
+			return protocol, false
+		}
+		return "", true
+	}
+	return "", false
+}
+
+func offeredWebSocketSubprotocols(values []string) []string {
+	var protocols []string
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				protocols = append(protocols, trimmed)
+			}
+		}
+	}
+	return protocols
 }
 
 func (s *Server) registerWebSocket(conn net.Conn) bool {

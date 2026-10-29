@@ -1,85 +1,84 @@
 import { describe, expect, test } from 'bun:test';
 
-import {
-  createNativeBridge,
-  describeNativeRetryError,
-  isNativeBootstrapOrigin,
-  NativeBridgeUnavailableError,
-} from './native';
+import { createApiClient } from './api/client';
+import { createNativeBridge } from './native';
+
+const BASE_ORIGIN = 'http://127.0.0.1:49152';
+const SELECT_DIRECTORY_URL = `${BASE_ORIGIN}/g0litellama/v1/desktop/native/select-directory`;
+const QUIT_URL = `${BASE_ORIGIN}/g0litellama/v1/desktop/native/quit`;
 
 describe('native bridge', () => {
-  test('returns selected and cancelled directory paths', async () => {
-    const selected = createNativeBridge({ invoke: async () => '/Users/example/models' });
-    const cancelled = createNativeBridge({ invoke: async () => null });
-
-    expect(await selected.selectDirectory()).toBe('/Users/example/models');
-    expect(await cancelled.selectDirectory()).toBeNull();
-  });
-
-  test('uses only approved commands with no renderer arguments', async () => {
-    const calls = [];
+  test('selects a directory through the desktop native route', async () => {
+    const requests = [];
     const bridge = createNativeBridge({
-      invoke: async (command, args) => {
-        calls.push([command, args]);
+      baseOrigin: BASE_ORIGIN,
+      fetch: async (input, init) => {
+        requests.push({ url: String(input), init });
+        return Response.json({ path: '/Users/example/models' });
       },
     });
 
-    await bridge.selectDirectory();
-    await bridge.retryDesktopService();
+    expect(await bridge.selectDirectory()).toBe('/Users/example/models');
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toBe(SELECT_DIRECTORY_URL);
+    expect(requests[0].init.method).toBe('POST');
+  });
+
+  test('returns null when the picker is cancelled', async () => {
+    const bridge = createNativeBridge({
+      baseOrigin: BASE_ORIGIN,
+      fetch: async () => Response.json({ path: null }),
+    });
+
+    expect(await bridge.selectDirectory()).toBeNull();
+  });
+
+  test('returns null for a payload without a path string', async () => {
+    const bridge = createNativeBridge({
+      baseOrigin: BASE_ORIGIN,
+      fetch: async () => Response.json({ path: 42 }),
+    });
+
+    expect(await bridge.selectDirectory()).toBeNull();
+  });
+
+  test('quits the desktop application through the accepted response', async () => {
+    const requests = [];
+    const bridge = createNativeBridge({
+      baseOrigin: BASE_ORIGIN,
+      fetch: async (input, init) => {
+        requests.push({ url: String(input), init });
+        return new Response(null, { status: 202 });
+      },
+    });
+
     await bridge.quitApplication();
-
-    expect(calls).toEqual([
-      ['select_directory', undefined],
-      ['retry_desktop_service', undefined],
-      ['quit_application', undefined],
-    ]);
-    expect(Object.keys(bridge).sort()).toEqual([
-      'onBootstrapStatus',
-      'quitApplication',
-      'retryDesktopService',
-      'selectDirectory',
-    ]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toBe(QUIT_URL);
+    expect(requests[0].init.method).toBe('POST');
   });
 
-  test('relays only typed desktop bootstrap statuses', async () => {
-    let event;
-    const unlisten = () => undefined;
-    const bridge = createNativeBridge({
-      invoke: async () => undefined,
-      listen: async (name, listener) => {
-        expect(name).toBe('desktop-bootstrap-status');
-        event = listener;
-        return unlisten;
+  test('reuses an injected API client instead of building a second transport', async () => {
+    let calls = 0;
+    const client = createApiClient({
+      baseOrigin: BASE_ORIGIN,
+      fetch: async () => {
+        calls += 1;
+        return Response.json({ path: null });
       },
     });
-    const received = [];
+    const bridge = createNativeBridge({ client });
 
-    expect(await bridge.onBootstrapStatus((status) => received.push(status))).toBe(unlisten);
-    event({ state: 'starting', detail: 'Launching local service.' });
-
-    expect(received).toEqual([{ state: 'starting', detail: 'Launching local service.' }]);
+    expect(await bridge.selectDirectory()).toBeNull();
+    expect(calls).toBe(1);
   });
 
-  test('distinguishes the bootstrap page from the navigated Go service', () => {
-    expect(isNativeBootstrapOrigin({ protocol: 'tauri:', hostname: 'localhost', port: '' })).toBeTrue();
-    expect(isNativeBootstrapOrigin({ protocol: 'http:', hostname: 'tauri.localhost', port: '' })).toBeTrue();
-    expect(isNativeBootstrapOrigin({ protocol: 'http:', hostname: '127.0.0.1', port: '5173' })).toBeTrue();
-    expect(isNativeBootstrapOrigin({ protocol: 'http:', hostname: '127.0.0.1', port: '49152' })).toBeFalse();
-  });
-
-  test('keeps a concurrent bootstrap pending and surfaces real startup errors', () => {
-    expect(describeNativeRetryError('desktop service is already starting')).toEqual({
-      waiting: true,
-      detail: 'Waiting for the secure local desktop service.',
+  test('exposes only the host actions', () => {
+    const bridge = createNativeBridge({
+      baseOrigin: BASE_ORIGIN,
+      fetch: async () => Response.json({ path: null }),
     });
-    expect(describeNativeRetryError('desktop service readiness timed out')).toEqual({
-      waiting: false,
-      detail: 'desktop service readiness timed out',
-    });
-  });
 
-  test('fails safely outside Tauri', async () => {
-    const bridge = createNativeBridge();
-    await expect(bridge.selectDirectory()).rejects.toBeInstanceOf(NativeBridgeUnavailableError);
+    expect(Object.keys(bridge).sort()).toEqual(['quitApplication', 'selectDirectory']);
   });
 });

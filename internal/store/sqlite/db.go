@@ -48,8 +48,7 @@ CREATE TABLE IF NOT EXISTS events (
     type        TEXT NOT NULL,
     source      TEXT,
     payload_json TEXT,
-    created_at  TEXT NOT NULL,
-    FOREIGN KEY (action_id) REFERENCES actions(id)
+    created_at  TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS tasks (

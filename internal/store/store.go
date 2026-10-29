@@ -337,6 +337,13 @@ type AppState struct {
 	UI             UIState        `json:"ui,omitempty"`
 }
 
+// CloneAppState returns a deep copy that shares no mutable state with the
+// input. Persistence boundaries use it so a caller cannot mutate a buffered
+// snapshot after handing it over.
+func CloneAppState(state AppState) AppState {
+	return cloneAppState(state)
+}
+
 func cloneAppState(state AppState) AppState {
 	state.Runners.Runners = append([]RunnerSnapshot(nil), state.Runners.Runners...)
 	for i := range state.Runners.Runners {

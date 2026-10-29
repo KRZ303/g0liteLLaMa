@@ -3,9 +3,11 @@ $ErrorActionPreference = "Stop"
 & (Join-Path $PSScriptRoot "desktop-build.ps1")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$Stage = Join-Path $PSScriptRoot "dist\desktop-x86_64-pc-windows-msvc"
-$Installer = Get-ChildItem -File $Stage -Filter *.exe | Select-Object -First 1
-if ($null -eq $Installer) { throw "Desktop installer is missing: $Stage" }
+$Stage = Join-Path $PSScriptRoot "dist\desktop-x86_64-pc-windows-msvc\g0liteLLaMa"
+if (-not (Test-Path $Stage)) { throw "Desktop bundle is missing: $Stage" }
 
-$Process = Start-Process -FilePath $Installer.FullName -Wait -PassThru
-if ($Process.ExitCode -ne 0) { throw "Desktop installer failed with exit code $($Process.ExitCode)" }
+$Destination = Join-Path $env:LOCALAPPDATA "g0liteLLaMa"
+if (Test-Path $Destination) { Remove-Item -Recurse -Force $Destination }
+New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+Copy-Item -Recurse -Force (Join-Path $Stage "*") $Destination
+Write-Host "Installed: $Destination"

@@ -240,8 +240,7 @@ func (m Model) activeContentView() string {
 	case "benchmark":
 		return m.benchmarkView()
 	default:
-		if runner, ok := m.activeRunner(); ok {
-			m.selectOverviewRunner(runner.ID)
+		if _, ok := m.activeRunner(); ok {
 			return m.runnersOverviewView()
 		}
 		return renderPanel("Runner", []string{"No runner selected."}, "196")

@@ -14,7 +14,7 @@ them in Git.
 
 ## Desktop UI Boundary
 
-- Treat the Svelte and Tauri UI as a desktop-only application.
+- Treat the Svelte UI as a desktop-only application hosted by the Wails v3 shell in `desktop/wails`.
 - Design and verify landscape layouts only.
 - Use an FHD-equivalent landscape laptop display as the minimum supported screen.
 - The Retina MacBook at 1512x982 logical pixels and 2x scale qualifies.
@@ -22,15 +22,14 @@ them in Git.
 - Allow OS chrome, the Dock, and the taskbar to reduce the usable content area.
 - Record the logical display size, usable area, content viewport, and device scale during native verification.
 - Do not design, implement, or test mobile, portrait, tablet, or narrower layouts.
-- Agents that change visible Web or Tauri UI MUST regenerate every corresponding
-  screenshot under `docs/screenshots/current/` through the live Tauri MCP.
-- Agents MUST add stable screenshot coverage for each new page or significant
-  component state.
-- Agents MUST use the Tauri MCP for live desktop debugging and follow
-  `docs/tauri-mcp-debugging.md`.
-- Playwright and component tests do not replace live Tauri MCP verification.
-- After any Web UI change, documentation and visual evidence in `g0litellama_ui_analysis_report.md` and relevant UI docs MUST BE UPDATED WHERE CHANGED WITH FRESH SCREENSHOT AND DESCRIPTION.
-- On bigger layout or page changes, documentation sections in `g0litellama_ui_analysis_report.md` and relevant UI docs MUST BE ADDED OR REMOVED AS NEEDED to accurately reflect added, modified, or removed UI views and widgets.
+- Live desktop verification runs the shell with `G0LITELLAMA_DESKTOP_DEV=1` against Vite on `http://127.0.0.1:5173`, with `VITE_G0LITELLAMA_ORIGIN` pointing at a fixed-port core, and inspects the platform webview inspector. Follow `docs/desktop-debugging.md`.
+- The Tauri MCP bridge and its port `9223` driver were removed. Use Codex Computer Use for native Wails accessibility inspection and inline window captures. Follow `docs/desktop-debugging.md` for the platform inspector.
+- Agents that change visible UI MUST verify the changed state in Wails dev mode and MUST NOT claim screenshot evidence that was not captured.
+- Treat the images under `docs/screenshots/current/` as Tauri-era evidence. Describe them as historical until they are re-captured through a current path.
+- Agents MUST maintain reproducible native capture steps for each new page or significant component state. Distinguish inline captures from exported PNG artifacts.
+- Playwright and component tests do not replace live shell inspection.
+- After any Web UI change, update `g0litellama_ui_analysis_report.md` and the relevant UI docs where the description changed. Record actual capture provenance. Never label a browser screenshot as native Wails evidence.
+- On bigger layout or page changes, add or remove documentation sections in `g0litellama_ui_analysis_report.md` and the relevant UI docs so they match the added, modified, or removed views and widgets.
 
 
 
@@ -53,7 +52,9 @@ API error behavior. API surface changes MUST also update
 - `bin/loop-factory` - repo-local spec queue CLI.
 - `factory/specs/` - Loop Factory inbox, active, and archive specs.
 - `cmd/` - Go entry points.
+- `desktop/wails/` - Wails v3 desktop shell: window, tray, in-process core, and native commands. Separate Go module.
 - `internal/` - runtime, proxy, server, supervisor, TUI, and store code.
+- `pkg/desktopboot/` - public boot facade the shell module imports.
 - `e2e/` - TUI and runtime/backend E2E tests.
 - `scripts/` - release and real-runtime smoke helpers.
 - `dist/` - ignored release artifacts; keep only `README.md`.
@@ -82,6 +83,11 @@ scripts/runtime-backend-e2e.sh
 
 # Rendered TUI E2E
 bun run e2e:tui
+
+# Desktop shell; the shell is its own module, so go test ./... skips it
+(cd desktop/wails && GOWORK=off go vet ./...)
+(cd desktop/wails && GOWORK=off go build -tags webassets -o /tmp/g0litellama-desktop .)
+scripts/desktop-lifecycle-e2e.sh
 
 # Release artifacts
 scripts/build-release.sh dist

@@ -6,8 +6,9 @@ request bodies, response bodies, or API error behavior changes.
 
 Default TUI/headless base URL: `http://127.0.0.1:9379`
 
-Desktop-service base URL: the exact ephemeral loopback URL from its readiness
-record.
+Desktop shell base URL: the ephemeral loopback origin the core prints when it
+starts listening. The shell receives it in-process and loads it directly, so no
+readiness record is parsed and no base URL is configured by the user.
 
 g0liteLLaMa is a localhost-only API. Do not expose it to your LAN, a reverse
 proxy, a VPN, or the public internet.
@@ -36,7 +37,7 @@ When the API surface changes, update both documents and run:
 python3 scripts/check-openapi.py
 ```
 
-## Launch Modes And Desktop Bootstrap
+## Launch Modes And Desktop Shell Session
 
 Executable defaults differ:
 
@@ -47,57 +48,68 @@ The launch wrappers select the TUI for interactive use. Explicit modes include:
 
 - `--headless`: the existing automation behavior and legacy default runner;
 - `--desktop`: launch the installed `g0litellama-desktop` companion, found
-  relative to the executable/application bundle before `PATH`, then exit;
-- `--desktop-service`: internal companion-owned service with no Bubble Tea,
-  interactive reset, or automatic managed-runner start.
+  relative to the executable/application bundle before `PATH`, then exit.
 
 The root launcher and executable defaults are documented in `README.md`.
 
-Desktop-service defaults to `127.0.0.1:0`. It writes exactly one bounded JSON
-line to stdout after binding and before ordinary service logs:
+`g0litellama-desktop` is one process. It links Wails and boots this core
+in-process through `pkg/desktopboot`, on an ephemeral loopback port. It starts
+no child service, reads no readiness record, and stops the core by cancelling
+the process context instead of writing to stdin.
 
-```json
-{"protocolVersion":1,"pid":12345,"baseURL":"http://127.0.0.1:49152","capability":"one-time-base64url-value"}
+The core mints one session token before it serves the first request. The shell
+receives the loopback origin and the token in-process and loads
+`<origin>/#g0token=<token>`. The page strips the fragment before its first request. It posts the bearer
+token to `/g0litellama/v1/desktop/session` before starting API consumers.
+The response sets a host-only HttpOnly `g0litellama_session` cookie with
+`Path=/` and `SameSite=Strict`. A nonsecret `g0litellama_desktop=1` cookie
+keeps native controls visible after reload; it grants no API access.
+Reloaded documents authenticate HTTP, SSE, and WebSocket requests through the
+HttpOnly cookie. The initial document can also use the bearer header.
+
+Authenticated requests carry:
+
+```text
+Authorization: Bearer <token>
 ```
 
-Protocol version `1` is the contract in this document. The capability has at
-least 256 bits of randomness, expires after 60 seconds, is valid for one
-successful exchange, and is invalid after restart. It is accepted by `POST
-/g0litellama/v1/desktop/session` in a bounded JSON body:
+Browsers cannot set headers on a WebSocket handshake, so the same token is
+offered as the `g0session.<token>` subprotocol. The server echoes that
+subprotocol on a successful upgrade and rejects an offered desktop subprotocol
+whose token is not authorized.
 
-```json
-{"capability":"one-time-base64url-value"}
-```
-
-The alternative request form is `Authorization: Bearer <capability>`. Success
-returns `204` and a host-only `g0litellama_session` cookie with `Path=/`,
-`HttpOnly`, and `SameSite=Strict`. Missing, wrong, expired, and replayed
-capabilities all return the same stable response:
+The session requires native REST, SSE, streaming `/v1/*`, and WebSocket routes.
+It is process-local and dies with the process. Missing, wrong, and stale tokens
+return the same stable response:
 
 ```json
 {"error":"unauthorized","code":"unauthorized"}
 ```
 
-In desktop-service mode the session cookie is required for native REST, SSE,
-streaming `/v1/*`, and WebSocket routes. It is process-local and invalidated on
-shutdown. Static UI `GET`/`HEAD` routes and the one-time exchange are public;
-normal TUI/headless API behavior remains unauthenticated for localhost
-compatibility. Capability/session values never belong in query strings, URLs,
-logs, persisted state, browser storage, crash reports, or compiled assets.
+Static UI `GET`/`HEAD` routes are public. Legacy TUI and headless API behavior
+remains unauthenticated for localhost compatibility. A token value never
+belongs in a query string, a log line, persisted state, browser storage, a
+crash report, or a compiled asset. Only the initial URL fragment, authenticated
+HTTP transport, and HttpOnly session cookie carry the token.
 
-The companion requests graceful shutdown by writing `quit` plus a newline to
-service stdin. Stdin EOF has the same effect. Both use the existing task,
-runner, HTTP, command-bus, and SQLite close path.
+`POST /g0litellama/v1/desktop/session` is registered in desktop mode.
+The current shell requires `Authorization: Bearer <session token>` and returns
+`204` with the two session cookies and `Cache-Control: no-store`.
+Missing, invalid, and closed tokens return `401` without cookies.
+The legacy one-time capability exchange remains available only for sessions
+created through the compatibility constructor. The current shell never creates
+that capability. This route is unavailable through WebSocket `api.request`.
 
-Desktop-service persistence is fail-closed: an application-home/DB path error,
-SQLite open failure, or snapshot/event replay error terminates startup before
-readiness rather than serving an empty replacement state. The legacy TUI and
-headless persistence fallback remains unchanged.
+Desktop persistence is fail-closed: an application-home/DB path error, SQLite
+open failure, or snapshot/event replay error terminates startup before the
+listener is announced rather than serving an empty replacement state. The
+legacy TUI and headless persistence fallback remains unchanged.
 
-Development Vite access requires one explicit `-desktop-dev-origin`. It must be
-an exact HTTP loopback origin with an explicit port, and its host literal must
-match the bound desktop-service/readiness host so the strict host-only cookie
-remains same-site. HTTPS, remote hosts, and wildcard origins are rejected.
+Development Vite access is enabled by `G0LITELLAMA_DESKTOP_DEV=1` on the shell.
+That sets one exact HTTP loopback origin, `http://127.0.0.1:5173`, and boots the
+core with that origin allowed. The origin must use the same host literal as the
+core listener, and it must carry an explicit port. HTTPS, remote hosts, paths,
+and wildcard origins are rejected.
 
 When UI assets are registered, Go serves the SPA entry and assets from this
 same origin. `/assets/*` receives one-year immutable caching, the entry uses
@@ -105,7 +117,43 @@ same origin. `/assets/*` receives one-year immutable caching, the entry uses
 are negotiated, and the entry carries the documented restrictive CSP. Safe UI
 `GET`/`HEAD` history routes fall back to `index.html`; missing assets, native
 API/`/v1` paths, and non-GET routes never receive SPA HTML. A Go-only build
-without compiled UI assets returns `503` on UI routes without affecting APIs.
+without compiled UI assets returns `503` on UI routes without affecting APIs,
+so the desktop shell is built with `-tags webassets`.
+
+### Desktop native commands
+
+These routes exist only when the desktop shell registers a native host. In every
+TUI and headless boot they are not registered and return the ordinary not-found
+response. They require the desktop session like any other native route.
+
+| Command | Route | Body |
+| --- | --- | --- |
+| Select one directory | `POST /g0litellama/v1/desktop/native/select-directory` | Empty. |
+| Quit the application | `POST /g0litellama/v1/desktop/native/quit` | Empty. |
+
+`select-directory` opens one native folder picker attached to the main window
+and returns `200` with:
+
+```json
+{"path": "/absolute/path/to/folder"}
+```
+
+A cancelled picker is not an error; it returns `200` with `{"path": null}`. A
+host failure returns `500` with `{"error":"select directory failed","code":"internal_error"}`.
+The host error text is withheld because it can contain a filesystem path.
+
+`quit` answers `202` with an empty body and then starts the shutdown path
+asynchronously; the response is flushed before the process begins to stop.
+
+Both routes reject every method except `POST` with `405` and
+`{"error":"method not allowed","code":"unsupported"}`.
+
+These two routes are absent from the checked Route Map table and from the
+OpenAPI `paths` object. The OpenAPI checker derives the registered route set
+from `internal/server/server.go`, and these routes are registered conditionally
+in `internal/server/routes.go`, so listing them as ordinary paths would be
+reported as drift. They are described here instead, and the OpenAPI document
+carries them under the `x-g0litellama-desktop-native-routes` extension.
 
 ## OpenAI `/v1/*` Compatibility
 
@@ -116,6 +164,9 @@ main-model rerank adapter described below is the only request/response rewrite.
 Proxy observation records `proxy:*` actions only; it does not mutate traffic.
 If a selected runner upstream includes a base path, proxied `/v1/*` paths are
 appended under that base path without duplicate boundary slashes.
+The proxy removes `Authorization`, `Proxy-Authorization`, and `Cookie` before
+forwarding, so client credentials never reach a runner or external upstream.
+A resolved target that is this server returns `508` instead of proxying.
 
 | Path | Role route | Behavior |
 | --- | --- | --- |
@@ -130,6 +181,7 @@ appended under that base path without duplicate boundary slashes.
 Upstream error responses preserve the upstream status, headers, and body.
 Connection failures, invalid selected runner targets, and missing proxy
 configuration return `502`; paths without a routed runner return `501`.
+A target that resolves back to this server returns `508`.
 Each request resolves its runner once. A route change affects later requests,
 not a request already being forwarded.
 
@@ -199,7 +251,9 @@ eligible dedicated llama.cpp reranker keeps the normal proxy path.
 
 The adapter buffers the request body in the process rather than streaming it,
 so it is capped at 1 MiB like native control requests; an oversized body
-returns an OpenAI-shaped `413` without buffering the request. The upstream
+returns an OpenAI-shaped `413` without buffering the request. When a
+dedicated reranking route is selected, an oversized body is passed back to
+the normal proxy path instead of returning `413`. The upstream
 chat completion uses the same bounded client as targeted runner rerank: a
 two-minute response-header and whole-generation deadline, no redirect
 following, and a 1 MiB response cap.
@@ -258,7 +312,7 @@ Response:
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/g0litellama/v1/desktop/session` | Exchange the desktop-service one-time capability for its session cookie. Unavailable through WebSocket `api.request`. |
+| `POST` | `/g0litellama/v1/desktop/session` | Exchange the current bearer token for an HttpOnly session cookie and a nonsecret desktop marker. Returns `204`; invalid credentials return `401`. Registered in desktop mode only. Unavailable through WebSocket `api.request`. |
 | `GET` | `/g0litellama/v1/health` | Cheap local liveness check; does not probe runners, hardware, files, or model catalogs. |
 | `GET` | `/g0litellama/v1/host-configuration` | Read effective, saved next-start, override, derived-path, and restart evidence. |
 | `PATCH` | `/g0litellama/v1/host-configuration` | Validate and save typed next-start application/model paths without moving data. |
@@ -322,11 +376,14 @@ Response:
 ## Native HTTP API
 
 Bounded native control/admin request bodies are capped at 1 MiB. Oversized
-native control/admin requests return `413`. This cap does not apply to `/v1/*`
+native control/admin requests return `413`. Runner collection and action routes
+require `application/json` when a non-GET method is used; other media types
+return `415`. This cap does not apply to `/v1/*`
 proxy traffic, native multimodal requests, SSE, raw WebSocket frames, or
 streaming upstream responses. The one `/v1/*` exception is the in-process
 main-model rerank adapter, which buffers its request body and uses the same
-1 MiB cap. Supported native routes tunneled through
+1 MiB cap. A rerank request larger than 1 MiB is proxied, not rejected, when a
+dedicated reranking route is selected. Supported native routes tunneled through
 WebSocket `api.request` use the same per-route body caps as direct native HTTP
 requests.
 
@@ -884,7 +941,8 @@ Optional source selection:
 ```
 
 `source.type` defaults to `huggingface`. Supported values are `huggingface` and
-`nextcloud`. Nextcloud public share URLs must use the `/s/{share-token}` shape;
+`nextcloud`. Nextcloud public share URLs must use `https` unless the host is
+loopback, and must use the `/s/{share-token}` shape;
 the share token is used only for in-memory Basic auth and is redacted from
 errors and persisted model state. Download failures remove the `.part` file and
 leave the catalog entry retryable. Both HTTP and TUI requests use the same
@@ -1216,8 +1274,8 @@ For external runners (`"launch": false`), `upstream` must be an absolute
 > `commandLine` fields on `POST /g0litellama/v1/runners` (and the subsequent
 > `.../start` and `.../restart` actions) are passed through to the operating
 > system and executed as-is. There is no allow-list. TUI/headless compatibility
-> mode has no authentication; desktop-service requires its process-local
-> session. Any authorized desktop client, or any client that can reach a legacy
+> mode has no authentication; the desktop shell requires its process-local
+> bearer session. Any authorized desktop client, or any client that can reach a legacy
 > mode port, can launch arbitrary local commands with the privileges of the
 > server process.
 > g0liteLLaMa is a localhost-only operator API. Do not expose it to your LAN,
@@ -1399,7 +1457,7 @@ Returns:
 ```
 
 Limits: request body is capped at 10 MiB; each decoded attachment is capped at
-7 MiB. The attachment cap is chosen so one maximum-size attachment fits inside
+7 MiB, and at most 16 attachments are accepted per request. The attachment cap is chosen so one maximum-size attachment fits inside
 the JSON body cap after base64 expansion and normal request overhead. Direct
 HTTP and WebSocket `api.request` use the same multimodal caps, statuses, and
 structured JSON error body: malformed JSON, malformed base64, missing prompt,
@@ -2020,6 +2078,13 @@ responses do not emit chunk actions.
 
 Endpoint: `GET /g0litellama/v1/ws`
 
+In desktop mode the handshake must authenticate. A browser cannot set request
+headers on a WebSocket, so the client offers the desktop session as the
+subprotocol `g0session.<token>` in `Sec-WebSocket-Protocol`. The server echoes
+that protocol on `101 Switching Protocols`. An offered desktop subprotocol with
+a missing or unauthorized token returns `401` before the upgrade. TUI and
+headless mode ignore the subprotocol for authentication.
+
 The WebSocket accepts JSON text messages plus RFC 6455 close, ping, and pong
 control frames. Binary, continuation, extension, and fragmented frames are not
 supported. Client frames must be masked.
@@ -2239,6 +2304,7 @@ Proxy route errors:
 - `502` when the upstream proxy is not configured, unavailable, or has an
   invalid selected runner target.
 - `501` when no routed runner exists for the requested `/v1/*` path.
+- `508` when the resolved target is this server itself.
 - Otherwise proxied upstream status, headers, and body are preserved.
 
 ## CORS
@@ -2267,18 +2333,21 @@ Access-Control-Allow-Methods: GET,POST,PATCH,DELETE,OPTIONS
 Allowed origins are normalized without trailing slashes. Requests without an
 `Origin` header do not receive CORS allow headers.
 
-Desktop-service allows its exact same-origin base URL plus, only when explicitly
-configured, one exact `-desktop-dev-origin`. It does not inherit the default
-Vite origins. Credentialed desktop responses additionally return:
+The desktop shell allows its exact same-origin base URL plus, only when
+configured, one exact development origin (`http://127.0.0.1:5173` by default in
+dev mode). It does not inherit the default Vite origins. Desktop responses
+additionally return:
 
 ```text
 Access-Control-Allow-Credentials: true
 Access-Control-Allow-Headers: authorization,content-type
 ```
 
-Use the same host literal for Vite and service (`127.0.0.1` or `localhost`) so
-the strict cookie remains same-site. Wildcards and arbitrary localhost ports
-are not accepted implicitly.
+The `authorization` allowance exists for the bearer session header. The
+`Access-Control-Allow-Credentials` header is still emitted whenever a desktop
+session exists, although this shell does not use cookies. Use the same host
+literal for Vite and the core (`127.0.0.1` or `localhost`). Wildcards and
+arbitrary localhost ports are not accepted implicitly.
 
 ## Persistence
 

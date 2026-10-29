@@ -141,7 +141,10 @@ type Installer struct {
 	diagnostics         map[string]string
 	validationMu        sync.Mutex
 	validationCache     map[string]string
-	operationMu         sync.RWMutex
+	// mutationMu serializes installs, selections, and deletions. operationMu
+	// guards short state transitions so read paths can run during installs.
+	mutationMu  sync.Mutex
+	operationMu sync.RWMutex
 }
 
 const (
@@ -154,14 +157,17 @@ const (
 	managedLiteRTAPIPackage   = "litert-lm-api==" + managedLiteRTVersion
 	managedLiteRTBuilder      = "litert-lm-builder==" + managedLiteRTVersion
 	// Core LiteRT and SentencePiece run the single-graph EmbeddingGemma server.
-	managedLiteRTCoreVersion       = "2.2.0"
-	managedSentencePieceVersion    = "0.2.2"
-	liteRTInstallValidationTimeout = 30 * time.Second
-	liteRTStartupValidationTimeout = 3 * time.Second
-	liteRTGenerationSchema         = 1
-	liteRTGenerationRoot           = ".generations"
-	liteRTCompleteMarker           = ".complete.json"
-	liteRTCleanupDiagnostic        = ".cleanup-diagnostic"
+	managedLiteRTCoreVersion             = "2.2.0"
+	managedSentencePieceVersion          = "0.2.2"
+	liteRTInstallValidationTimeout       = 30 * time.Second
+	liteRTStartupValidationTimeout       = 3 * time.Second
+	liteRTGenerationSchema               = 1
+	liteRTGenerationRoot                 = ".generations"
+	liteRTCompleteMarker                 = ".complete.json"
+	liteRTCleanupDiagnostic              = ".cleanup-diagnostic"
+	maxManagedArchiveBytes         int64 = 8 << 30
+	maxManagedExtractedBytes       int64 = 16 << 30
+	maxManagedArchiveEntries             = 100_000
 )
 
 type liteRTSelection struct {
@@ -353,8 +359,8 @@ func (i *Installer) List(ctx context.Context) ([]Candidate, error) {
 }
 
 func (i *Installer) Install(ctx context.Context, key string) (Candidate, error) {
-	i.operationMu.Lock()
-	defer i.operationMu.Unlock()
+	i.mutationMu.Lock()
+	defer i.mutationMu.Unlock()
 	def, err := i.definition(key)
 	if err != nil {
 		return Candidate{}, err
@@ -376,12 +382,18 @@ func (i *Installer) Install(ctx context.Context, key string) (Candidate, error) 
 		return Candidate{}, fmt.Errorf("unsupported runtime kind %q", def.Kind)
 	}
 	committed = true
+	i.operationMu.Lock()
+	var commitErr error
 	if def.Kind == KindLlamaCPP {
-		if err := i.writeSelected(def, i.targetFolder(def)); err != nil {
-			return Candidate{}, err
-		}
+		commitErr = i.writeSelected(def, i.targetFolder(def))
 	}
-	i.setDiagnostic(def.Key, diagnostic)
+	if commitErr == nil {
+		i.setDiagnostic(def.Key, diagnostic)
+	}
+	i.operationMu.Unlock()
+	if commitErr != nil {
+		return Candidate{}, commitErr
+	}
 	candidateContext := ctx
 	if committed {
 		candidateContext = context.WithoutCancel(ctx)
@@ -397,6 +409,8 @@ func (i *Installer) Install(ctx context.Context, key string) (Candidate, error) 
 }
 
 func (i *Installer) Select(ctx context.Context, key string) (Candidate, error) {
+	i.mutationMu.Lock()
+	defer i.mutationMu.Unlock()
 	i.operationMu.Lock()
 	defer i.operationMu.Unlock()
 	def, err := i.definition(key)
@@ -429,6 +443,8 @@ func (i *Installer) Select(ctx context.Context, key string) (Candidate, error) {
 }
 
 func (i *Installer) Delete(ctx context.Context, key string) error {
+	i.mutationMu.Lock()
+	defer i.mutationMu.Unlock()
 	i.operationMu.Lock()
 	defer i.operationMu.Unlock()
 	def, err := i.definition(key)
@@ -901,6 +917,9 @@ func (i *Installer) download(ctx context.Context, dir string, archive Archive) (
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("download %s: HTTP %d", archive.URL, resp.StatusCode)
 	}
+	if resp.ContentLength > maxManagedArchiveBytes {
+		return "", fmt.Errorf("download %s exceeds the %d-byte archive limit", archive.URL, maxManagedArchiveBytes)
+	}
 
 	out, err := os.CreateTemp(dir, "archive-*")
 	if err != nil {
@@ -908,8 +927,12 @@ func (i *Installer) download(ctx context.Context, dir string, archive Archive) (
 	}
 	defer out.Close()
 	hash := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(out, hash), resp.Body); err != nil {
+	written, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(resp.Body, maxManagedArchiveBytes+1))
+	if err != nil {
 		return "", err
+	}
+	if written > maxManagedArchiveBytes {
+		return "", fmt.Errorf("download %s exceeds the %d-byte archive limit", archive.URL, maxManagedArchiveBytes)
 	}
 	got := hex.EncodeToString(hash.Sum(nil))
 	want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(archive.SHA256)), "sha256:")
@@ -1345,17 +1368,18 @@ func defaultSyncDirectory(path string) error {
 }
 
 func extractArchive(path string, kind string, target string) error {
+	budget := maxManagedExtractedBytes
 	switch kind {
 	case "tar.gz":
-		return extractTarGz(path, target)
+		return extractTarGz(path, target, &budget)
 	case "zip":
-		return extractZip(path, target)
+		return extractZip(path, target, &budget)
 	default:
 		return fmt.Errorf("unsupported archive %q", kind)
 	}
 }
 
-func extractTarGz(path string, target string) error {
+func extractTarGz(path string, target string, budget *int64) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -1367,6 +1391,7 @@ func extractTarGz(path string, target string) error {
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
+	entries := 0
 	for {
 		header, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -1375,13 +1400,22 @@ func extractTarGz(path string, target string) error {
 		if err != nil {
 			return err
 		}
-		if err := extractTarEntry(target, header, tr); err != nil {
+		entries++
+		if entries > maxManagedArchiveEntries {
+			return errArchiveEntryLimit
+		}
+		if err := extractTarEntryBudget(target, header, tr, budget); err != nil {
 			return err
 		}
 	}
 }
 
 func extractTarEntry(target string, header *tar.Header, r io.Reader) error {
+	budget := maxManagedExtractedBytes
+	return extractTarEntryBudget(target, header, r, &budget)
+}
+
+func extractTarEntryBudget(target string, header *tar.Header, r io.Reader, budget *int64) error {
 	path, err := safeArchivePath(target, header.Name)
 	if err != nil {
 		return err
@@ -1389,13 +1423,16 @@ func extractTarEntry(target string, header *tar.Header, r io.Reader) error {
 	if err := rejectSymlinkParent(target, path); err != nil {
 		return err
 	}
-	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("unsafe archive path through symlink %q", header.Name)
+	if err := rejectSymlinkEntry(path, header.Name); err != nil {
+		return err
 	}
 	switch header.Typeflag {
 	case tar.TypeDir:
 		return os.MkdirAll(path, os.FileMode(header.Mode)&0o777)
 	case tar.TypeReg:
+		if header.Size > *budget {
+			return errArchiveExtractionLimit
+		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
@@ -1403,7 +1440,7 @@ func extractTarEntry(target string, header *tar.Header, r io.Reader) error {
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(file, r)
+		copyErr := copyArchiveEntry(file, r, budget, header.Size)
 		closeErr := file.Close()
 		return errors.Join(copyErr, closeErr)
 	case tar.TypeSymlink:
@@ -1421,6 +1458,29 @@ func extractTarEntry(target string, header *tar.Header, r io.Reader) error {
 	default:
 		return nil
 	}
+}
+
+var (
+	errArchiveExtractionLimit = fmt.Errorf("archive expands beyond the %d-byte extraction limit", maxManagedExtractedBytes)
+	errArchiveEntryLimit      = fmt.Errorf("archive contains more than %d entries", maxManagedArchiveEntries)
+)
+
+// copyArchiveEntry copies one archive entry and charges the shared
+// decompressed-size budget. The declared size is checked before any bytes are
+// written, and the copy is bounded in case the entry underreports it.
+func copyArchiveEntry(dst io.Writer, src io.Reader, budget *int64, size int64) error {
+	if size > *budget {
+		return errArchiveExtractionLimit
+	}
+	written, err := io.Copy(dst, io.LimitReader(src, *budget+1))
+	if err != nil {
+		return err
+	}
+	if written > *budget {
+		return errArchiveExtractionLimit
+	}
+	*budget -= written
+	return nil
 }
 
 func rejectSymlinkParent(root string, target string) error {
@@ -1448,15 +1508,35 @@ func rejectSymlinkParent(root string, target string) error {
 	return nil
 }
 
-func extractZip(path string, target string) error {
+func rejectSymlinkEntry(path string, name string) error {
+	info, err := os.Lstat(path)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("unsafe archive path through symlink %q", name)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func extractZip(path string, target string, budget *int64) error {
 	reader, err := zip.OpenReader(path)
 	if err != nil {
 		return err
 	}
 	defer reader.Close()
+	if len(reader.File) > maxManagedArchiveEntries {
+		return errArchiveEntryLimit
+	}
 	for _, entry := range reader.File {
 		path, err := safeArchivePath(target, entry.Name)
 		if err != nil {
+			return err
+		}
+		if err := rejectSymlinkParent(target, path); err != nil {
+			return err
+		}
+		if err := rejectSymlinkEntry(path, entry.Name); err != nil {
 			return err
 		}
 		if entry.FileInfo().IsDir() {
@@ -1464,6 +1544,9 @@ func extractZip(path string, target string) error {
 				return err
 			}
 			continue
+		}
+		if entry.UncompressedSize64 > uint64(*budget) {
+			return errArchiveExtractionLimit
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
@@ -1477,7 +1560,7 @@ func extractZip(path string, target string) error {
 			in.Close()
 			return err
 		}
-		_, copyErr := io.Copy(out, in)
+		copyErr := copyArchiveEntry(out, in, budget, int64(entry.UncompressedSize64))
 		closeErr := errors.Join(in.Close(), out.Close())
 		if copyErr != nil || closeErr != nil {
 			return errors.Join(copyErr, closeErr)
@@ -1487,7 +1570,7 @@ func extractZip(path string, target string) error {
 }
 
 func safeArchivePath(root string, name string) (string, error) {
-	if filepath.IsAbs(name) || strings.Contains(name, "..") {
+	if filepath.IsAbs(name) || strings.Contains(name, "..") || strings.ContainsAny(name, ":\\") || strings.ContainsRune(name, 0) {
 		return "", fmt.Errorf("unsafe archive path %q", name)
 	}
 	path := filepath.Join(root, filepath.FromSlash(name))

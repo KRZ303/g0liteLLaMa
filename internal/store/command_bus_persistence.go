@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 )
@@ -37,7 +38,9 @@ func (b *CommandBus) persistDispatchLocked(action ActionEnvelope, newState AppSt
 		return plan, err
 	}
 	if err := b.appendDispatchEvents(action, plan); err != nil {
-		b.rollbackSnapshotForPlan(plan)
+		if rollbackErr := b.rollbackSnapshotForPlan(plan); rollbackErr != nil {
+			return plan, errors.Join(err, fmt.Errorf("rollback snapshot: %w", rollbackErr))
+		}
 		return plan, err
 	}
 	if err := b.saveSnapshotAfterEventAppend(plan, newState); err != nil {
@@ -52,7 +55,11 @@ func (b *CommandBus) saveSnapshotBeforeEventAppend(plan *dispatchPersistencePlan
 	}
 	previous, _, err := b.snapshotStore.LoadLatest()
 	if err != nil {
-		return fmt.Errorf("load snapshot for rollback: %w", err)
+		// Without a readable rollback point, a pre-saved snapshot could
+		// outlive a failed event append and run ahead of the log. Skip the
+		// pre-save and let the event log remain the source of truth.
+		plan.saveNow = false
+		return nil
 	}
 	plan.previousSnapshot = &previous
 	if err := b.snapshotStore.Save(cloneAppState(newState)); err != nil {
@@ -90,10 +97,11 @@ func (b *CommandBus) saveSnapshotAfterEventAppend(plan dispatchPersistencePlan, 
 	return nil
 }
 
-func (b *CommandBus) rollbackSnapshotForPlan(plan dispatchPersistencePlan) {
+func (b *CommandBus) rollbackSnapshotForPlan(plan dispatchPersistencePlan) error {
 	if plan.saveNow && b.snapshotStore != nil && !plan.sameBackend {
-		_ = b.rollbackSnapshot(plan.previousSnapshot)
+		return b.rollbackSnapshot(plan.previousSnapshot)
 	}
+	return nil
 }
 
 func (b *CommandBus) commitDispatchLocked(newState AppState, stored StoredAction, action ActionEnvelope, plan dispatchPersistencePlan) {

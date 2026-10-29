@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -79,6 +80,7 @@ type Options struct {
 	Maintenance        control.MaintenanceService
 	WebSocketKeepalive *WebSocketKeepaliveConfig
 	DesktopSession     *DesktopSession
+	NativeHost         NativeHost
 	ServeUI            bool
 	UIAssets           fs.FS
 	AllowDevScripts    bool
@@ -120,6 +122,7 @@ type Server struct {
 	webSocketWG        sync.WaitGroup
 	webSocketsClosed   bool
 	desktopSession     *DesktopSession
+	nativeHost         NativeHost
 	serveUI            bool
 	uiAssets           fs.FS
 	allowDevScripts    bool
@@ -198,6 +201,7 @@ func New(options Options) *Server {
 		lifecycleCancel:   lifecycleCancel,
 		webSocketConns:    make(map[net.Conn]struct{}),
 		desktopSession:    options.DesktopSession,
+		nativeHost:        options.NativeHost,
 		serveUI:           options.ServeUI || options.UIAssets != nil,
 		uiAssets:          options.UIAssets,
 		allowDevScripts:   options.AllowDevScripts,
@@ -324,6 +328,9 @@ func (s *Server) handleRunners(w http.ResponseWriter, r *http.Request) {
 		s.handleGetStateRunners(w, r)
 		return
 	}
+	if !requireJSONContentType(w, r, http.MethodGet, http.MethodPost) {
+		return
+	}
 	body, err := readNativeRequestBody(w, r)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -341,6 +348,11 @@ func (s *Server) handleRunners(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRunnerAction(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r,
+		http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete,
+	) {
+		return
+	}
 	body, err := readNativeRequestBody(w, r)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -355,6 +367,36 @@ func (s *Server) handleRunnerAction(w http.ResponseWriter, r *http.Request) {
 		w,
 		s.runnerAPIResponse(r.Context(), r.Method, r.URL.Path, body),
 	)
+}
+
+// requireJSONContentType applies the same lenient media-type rule as the
+// REST shim: an absent header is accepted, a present non-JSON header is not.
+// Unsupported methods are passed through so the route handler can return 405
+// instead of 415.
+func requireJSONContentType(w http.ResponseWriter, r *http.Request, allowed ...string) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	methodAllowed := len(allowed) == 0
+	for _, method := range allowed {
+		if r.Method == method {
+			methodAllowed = true
+			break
+		}
+	}
+	if !methodAllowed {
+		return true
+	}
+	contentType := r.Header.Get("Content-Type")
+	if contentType == "" {
+		return true
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		WriteActionAPIError(w, ErrActionUnsupportedMedia)
+		return false
+	}
+	return true
 }
 
 type rawAPIResponse struct {
@@ -426,6 +468,9 @@ func (s *Server) runnerCollectionAPIResponse(
 			return s.operations.CreateRunner(ctx, request, spec.toControl())
 		})
 		if err != nil {
+			if errors.Is(err, errRunnerOperationPanicked) {
+				return actionAPIErrorResponse(http.StatusInternalServerError, err.Error())
+			}
 			return actionAPIErrorResponse(http.StatusBadRequest, err.Error())
 		}
 		return jsonAPIResponse(
@@ -462,6 +507,9 @@ func (s *Server) runnerResourceAPIResponse(
 		if err != nil {
 			if errors.Is(err, control.ErrRunnerNotFound) {
 				return actionAPIErrorResponse(http.StatusNotFound, err.Error())
+			}
+			if errors.Is(err, errRunnerOperationPanicked) {
+				return actionAPIErrorResponse(http.StatusInternalServerError, err.Error())
 			}
 			return actionAPIErrorResponse(http.StatusBadRequest, err.Error())
 		}
@@ -509,6 +557,9 @@ func (s *Server) runnerResourceAPIResponse(
 	if err != nil {
 		if errors.Is(err, control.ErrRunnerNotFound) {
 			return actionAPIErrorResponse(http.StatusNotFound, err.Error())
+		}
+		if errors.Is(err, errRunnerOperationPanicked) {
+			return actionAPIErrorResponse(http.StatusInternalServerError, err.Error())
 		}
 		if action == "route" {
 			return actionAPIErrorResponse(http.StatusBadRequest, err.Error())
@@ -590,6 +641,8 @@ func openAIErrorType(status int) string {
 	return "invalid_request_error"
 }
 
+var errRunnerOperationPanicked = errors.New("runner operation panicked")
+
 func (s *Server) runRunnerOperation(ctx context.Context, start func(control.OperationRequest) (control.Operation, error)) (control.RunnerSnapshot, error) {
 	if s.operations == nil {
 		return control.RunnerSnapshot{}, errors.New("operations are not configured")
@@ -616,7 +669,10 @@ func (s *Server) runRunnerOperation(ctx context.Context, start func(control.Oper
 	op.Finish()
 	var panicErr *control.OperationPanicError
 	if errors.As(result.Err, &panicErr) {
-		panic(panicErr.Value)
+		// Operation panics are captured so they can be reported as results;
+		// re-panicking here would drop the HTTP connection (and the WebSocket
+		// tunnel carrying it) instead of returning a structured error.
+		return control.RunnerSnapshot{}, errRunnerOperationPanicked
 	}
 	return result.Runner, result.Err
 }

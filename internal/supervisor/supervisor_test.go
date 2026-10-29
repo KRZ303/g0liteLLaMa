@@ -1090,7 +1090,7 @@ func TestStopStartedProcessReturnsWhenDoneNeverReportsAfterKill(t *testing.T) {
 	stopGracePeriod = time.Millisecond
 	stopPostKillWait = 10 * time.Millisecond
 
-	err := stopStartedProcess(&exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}, make(chan error))
+	err := stopStartedProcess(context.Background(), &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}, make(chan error))
 	if err == nil {
 		t.Fatal("stopStartedProcess error = nil, want bounded post-kill wait error")
 	}
@@ -3374,4 +3374,94 @@ func helperArgs() []string {
 		}
 	}
 	return nil
+}
+
+func TestSupervisorStopRecordMarksStoppedWithoutChild(t *testing.T) {
+	t.Parallel()
+	supervisor := New(Config{DisableDefaultLiteRT: true})
+	record := &runnerRecord{
+		snapshot: RunnerSnapshot{
+			ID:        "stale-runner",
+			State:     StateUnavailable,
+			LastError: "health probe failed",
+			Detail:    "Runner health probe failed",
+		},
+		launch:            true,
+		healthUnavailable: true,
+	}
+	supervisor.mu.Lock()
+	supervisor.runners[record.snapshot.ID] = record
+	supervisor.mu.Unlock()
+
+	if err := supervisor.StopRunner(context.Background(), record.snapshot.ID); err != nil {
+		t.Fatalf("stop runner: %v", err)
+	}
+
+	supervisor.mu.RLock()
+	stopped := record.stopped
+	state := record.snapshot.State
+	lastError := record.snapshot.LastError
+	healthUnavailable := record.healthUnavailable
+	generation := record.stopGeneration
+	supervisor.mu.RUnlock()
+	if !stopped {
+		t.Fatal("runner was not marked stopped; a pending restart could revive it")
+	}
+	if state != StateStopped || lastError != "" || healthUnavailable {
+		t.Fatalf("state=%q lastError=%q healthUnavailable=%v, want stopped with cleared error", state, lastError, healthUnavailable)
+	}
+	if generation == 0 {
+		t.Fatal("explicit stop did not advance the stop generation")
+	}
+}
+
+func TestSupervisorScheduledRestartRejectsStaleStopGeneration(t *testing.T) {
+	t.Parallel()
+	supervisor := New(Config{DisableDefaultLiteRT: true})
+	record := &runnerRecord{
+		snapshot:       RunnerSnapshot{ID: "scheduled-runner", State: StateUnavailable},
+		launch:         true,
+		stopGeneration: 2,
+	}
+	supervisor.mu.Lock()
+	supervisor.runners[record.snapshot.ID] = record
+	supervisor.mu.Unlock()
+
+	if supervisor.scheduledRestartAllowed(record, 1) {
+		t.Fatal("scheduled restart allowed after the stop generation advanced")
+	}
+	if !supervisor.scheduledRestartAllowed(record, 2) {
+		t.Fatal("scheduled restart rejected at its captured generation")
+	}
+}
+
+func TestSupervisorNextRunnerIDSkipsExistingID(t *testing.T) {
+	t.Parallel()
+	supervisor := New(Config{DisableDefaultLiteRT: true})
+	supervisor.mu.Lock()
+	supervisor.runners["main-litert-1"] = &runnerRecord{snapshot: RunnerSnapshot{ID: "main-litert-1"}}
+	supervisor.nextID = 0
+	id := supervisor.nextRunnerIDLocked(RunnerSpec{})
+	supervisor.mu.Unlock()
+
+	if id != "main-litert-2" {
+		t.Fatalf("next runner id = %q, want main-litert-2", id)
+	}
+}
+
+func TestSetEnvReplacesExistingValue(t *testing.T) {
+	t.Parallel()
+	env := setEnv([]string{"PATH=/bin", "GGML_OPENVINO_DEVICE=stale", "HOME=/home/test"}, "GGML_OPENVINO_DEVICE", "GPU.1")
+	count := 0
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "GGML_OPENVINO_DEVICE=") {
+			count++
+			if entry != "GGML_OPENVINO_DEVICE=GPU.1" {
+				t.Fatalf("entry = %q, want configured device", entry)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("device entries = %d, want exactly 1", count)
+	}
 }

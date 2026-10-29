@@ -248,7 +248,7 @@ func applyProbe(record *Record, probes runtimeconfig.Status) {
 	record.ProbeDetail = strings.TrimSpace(result.Output)
 	record.LastEvidenceAt = result.Tested
 	record.Sources = append(record.Sources, "runtime-config:"+record.Runtime+"/"+backend)
-	if proven || (record.Runtime != "litert" && result.Working) {
+	if proven || (record.Runtime != "litert" && result.Working && strings.TrimSpace(result.Command) != "") {
 		record.ProbeState = StateAvailable
 		record.State = StateAvailable
 		record.Reason = "Runtime probe marked backend available."

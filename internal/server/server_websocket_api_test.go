@@ -643,15 +643,10 @@ func TestWebSocketAPIRequestRecoversPanic(t *testing.T) {
 		"bodyBase64": base64.StdEncoding.EncodeToString([]byte(`{"id":"panic-runner"}`)),
 	})
 
-	var envelope struct {
-		Type    string `json:"type"`
-		ID      string `json:"id"`
-		Message string `json:"message"`
-	}
-	client.ReadJSON(t, &envelope)
-	if envelope.Type != "api.error" || envelope.ID != "panic-api" ||
-		!strings.Contains(envelope.Message, "api request panic") {
-		t.Fatalf("envelope = %#v, want recovered api panic error", envelope)
+	response := readAPIResponse(t, client, "panic-api")
+	if response.status != http.StatusInternalServerError ||
+		!strings.Contains(string(response.body), "runner operation panicked") {
+		t.Fatalf("response = %d %s, want structured runner panic error", response.status, response.body)
 	}
 
 	client.WriteJSON(t, map[string]string{"type": "status.get"})
@@ -1506,5 +1501,87 @@ func (c *blockingRuntimeController) waitCancelled(t *testing.T) {
 	case <-c.cancelCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("runtime control context was not cancelled")
+	}
+}
+
+func TestWebSocketAPIRequestDropsSpoofedForwardingHeaders(t *testing.T) {
+	t.Parallel()
+
+	var seen http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+		w.Header().Set("content-type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	t.Cleanup(upstream.Close)
+	upstreamProxy, err := proxy.New(upstream.URL)
+	if err != nil {
+		t.Fatalf("new proxy: %v", err)
+	}
+	httpServer := httptest.NewServer(New(Options{Proxy: upstreamProxy}).Handler())
+	t.Cleanup(httpServer.Close)
+	client := dialTestWebSocket(t, httpServer.URL, "/g0litellama/v1/ws")
+	defer client.Close()
+
+	client.WriteJSON(t, map[string]any{
+		"type": "api.request", "id": "request-1", "method": "POST", "path": "/v1/chat/completions",
+		"headers": map[string]string{
+			"content-type":    "application/json",
+			"x-forwarded-for": "203.0.113.9",
+			"x-real-ip":       "203.0.113.9",
+			"forwarded":       "for=203.0.113.9",
+			"cookie":          desktopSessionCookieName + "=stolen",
+		},
+		"bodyBase64": base64.StdEncoding.EncodeToString([]byte(`{"model":"m"}`)),
+	})
+	if response := readAPIResponse(t, client, "request-1"); response.status != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.status, http.StatusOK)
+	}
+	for _, name := range []string{"X-Forwarded-For", "X-Real-Ip", "Forwarded", "Cookie"} {
+		if got := seen.Get(name); got != "" {
+			t.Fatalf("upstream saw spoofed %s = %q", name, got)
+		}
+	}
+	if got := seen.Get("Content-Type"); got != "application/json" {
+		t.Fatalf("upstream content-type = %q, want application/json", got)
+	}
+}
+
+func TestWebSocketAPITunnelKeepsDesktopSessionAuthentication(t *testing.T) {
+	session, token, err := NewDesktopSessionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(New(Options{
+		DesktopSession: session,
+		AllowedOrigins: []string{"http://127.0.0.1:5173"},
+	}).Handler())
+	t.Cleanup(httpServer.Close)
+	client := dialTestWebSocketWithOriginAndCookie(
+		t,
+		httpServer.URL,
+		"/g0litellama/v1/ws",
+		"http://127.0.0.1:5173",
+		desktopSessionCookieName+"="+token,
+	)
+	defer client.Close()
+
+	client.WriteJSON(t, map[string]any{
+		"type": "api.request", "id": "request-1", "method": "GET", "path": "/g0litellama/v1/health",
+		"headers": map[string]string{"authorization": "Bearer " + token},
+	})
+	if response := readAPIResponse(t, client, "request-1"); response.status != http.StatusOK {
+		t.Fatalf("authorized tunnel health = %d, want %d", response.status, http.StatusOK)
+	}
+
+	// The tunnel inherits the authenticated WebSocket context, so a request
+	// without its own Authorization header stays authorized. Spoofed
+	// forwarding headers are still dropped.
+	client.WriteJSON(t, map[string]any{
+		"type": "api.request", "id": "request-2", "method": "GET", "path": "/g0litellama/v1/health",
+		"headers": map[string]string{"x-forwarded-for": "203.0.113.9"},
+	})
+	if response := readAPIResponse(t, client, "request-2"); response.status != http.StatusOK {
+		t.Fatalf("session tunnel health = %d, want %d", response.status, http.StatusOK)
 	}
 }

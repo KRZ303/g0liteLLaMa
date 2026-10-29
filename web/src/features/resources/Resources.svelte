@@ -96,7 +96,7 @@
     }
   });
   $effect(() => {
-    const signature = tasks().map((task) => `${task.id}:${task.status}:${task.progress?.percent ?? ''}`).join('|');
+    const signature = tasks().map((task) => `${task.id}:${task.status}`).join('|');
     if (resources !== undefined && signature !== lastTaskSignature) {
       lastTaskSignature = signature;
       void load(false);
@@ -152,7 +152,7 @@
     clearError(field);
     try {
       const chosen = await onBrowse?.();
-      if (chosen === null || chosen === undefined) return;
+      if (typeof chosen !== 'string' || chosen.trim() === '') return;
       if (field === 'applicationHome') applicationPath = chosen;
       else modelPath = chosen;
       await savePath(field, chosen);

@@ -11,9 +11,12 @@ public/vendor/
 /web/dist/
 /web/test-results/
 /playwright-report/
-/desktop/src-tauri/binaries/*
-/desktop/src-tauri/gen/
-/desktop/src-tauri/target/
+/desktop/wails/bin/
+/desktop/wails/g0litellama-desktop
+/desktop/wails/g0litellama-desktop.exe
+/desktop/wails/g0liteLLaMa-desktop
+/desktop/wails/g0liteLLaMa-desktop.exe
+/desktop/wails/*.dSYM/
 package-lock.json
 pnpm-lock.yaml
 yarn.lock
@@ -43,6 +46,7 @@ runtime-config/backends.json
 
 # Local agent/editor config
 .claude/
+.superpowers/
 .worktrees/
 
 # Local runtime scratch

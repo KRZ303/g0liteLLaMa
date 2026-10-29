@@ -2,6 +2,7 @@ import {
   ApiError,
   apiErrorFromResponse,
   DEFAULT_MAX_JSON_BYTES,
+  mergeSessionHeaders,
   parseBaseOrigin,
   resolveApiURL,
   type FetchLike,
@@ -38,8 +39,9 @@ export interface EventStreamOptions {
   baseOrigin: string;
   after?: number;
   fetch?: FetchLike;
+  headers?: HeadersInit;
   signal?: AbortSignal;
-  onInvalidate(targets: readonly string[], cause: InvalidationCause): void | Promise<void>;
+  onInvalidate(targets: readonly string[], cause?: InvalidationCause): void | Promise<void>;
   onEvent?(event: CommittedEvent): void | Promise<void>;
   onGap?(gap: EventGap): void | Promise<void>;
   onError?(error: unknown): void;
@@ -82,7 +84,7 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
         url.searchParams.set('after', String(committedRevision));
         const response = await fetcher(url, {
           credentials: 'include',
-          headers: { Accept: 'text/event-stream' },
+          headers: mergeSessionHeaders({ Accept: 'text/event-stream' }, options.headers),
           signal: controller.signal,
         });
         if (!response.ok) throw await apiErrorFromResponse(response, DEFAULT_MAX_JSON_BYTES);
@@ -97,19 +99,47 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
         options.onState?.('connected');
         for await (const raw of parseEventStream(response.body, controller.signal, maxLineBytes, maxEventBytes)) {
           if (raw.event === 'gap') {
-            const gap = parseGap(raw.data);
-            await options.onGap?.(gap);
-            await options.onInvalidate([`${API_PREFIX}/state`], gap);
+            let gap: EventGap;
+            try {
+              gap = parseGap(raw.data);
+            } catch (error) {
+              options.onError?.(error);
+              await invalidateSafely(options, [`${API_PREFIX}/state`]);
+              continue;
+            }
+            try {
+              await options.onGap?.(gap);
+            } catch (error) {
+              options.onError?.(error);
+            }
+            await invalidateSafely(options, [`${API_PREFIX}/state`], gap);
             committedRevision = gap.revision;
             reconnectAttempt = 0;
             continue;
           }
 
-          const event = parseCommittedEvent(raw.data);
+          let event: CommittedEvent;
+          try {
+            event = parseCommittedEvent(raw.data);
+          } catch (error) {
+            // A malformed event must not poison the reconnect cursor:
+            // reconnecting would replay the same record forever. Ask for a
+            // full refresh and keep consuming the stream.
+            options.onError?.(error);
+            await invalidateSafely(options, [`${API_PREFIX}/state`]);
+            continue;
+          }
           if (event.revision <= committedRevision) continue;
-          await options.onEvent?.(event);
+          try {
+            await options.onEvent?.(event);
+          } catch (error) {
+            // A subscriber failure is not a transport failure.
+            options.onError?.(error);
+          }
           const targets = invalidationTargetsForAction(event.action);
-          if (targets.length > 0) await options.onInvalidate(targets, event);
+          if (targets.length > 0) {
+            await invalidateSafely(options, targets, event);
+          }
           committedRevision = event.revision;
           reconnectAttempt = 0;
         }
@@ -137,6 +167,20 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
     revision: () => committedRevision,
     stop: () => controller.abort(),
   };
+}
+
+async function invalidateSafely(
+  options: EventStreamOptions,
+  targets: readonly string[],
+  cause?: InvalidationCause,
+): Promise<void> {
+  try {
+    await options.onInvalidate(targets, cause);
+  } catch (error) {
+    // Invalidation failures are reported but never tear down the stream;
+    // otherwise one flaky projection endpoint would cause a reconnect loop.
+    options.onError?.(error);
+  }
 }
 
 /** Read keys affected by documented action payloads in API.md/OpenAPI. */

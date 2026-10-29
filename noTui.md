@@ -7,9 +7,10 @@
 >
 > Priority: macOS and Windows; Linux is secondary.
 >
-> Status: accepted Svelte/Tauri direction. The secure Go desktop-service and
-> Svelte command-shell foundation now exist; workspace parity, Tauri lifecycle,
-> packaging, and TUI retirement remain unfinished.
+> Status: historical research, superseded by the October 2026 Wails v3 port.
+> The current desktop contract is [docs/desktop.md](docs/desktop.md).
+> The Tauri recommendation below describes the July decision, not current authority.
+> The Svelte frontend and HTTP API remain; the TUI is still supported.
 
 ## Decision
 
