@@ -6,9 +6,10 @@ local runs.
 Expected model paths:
 
 ```text
-litert/browser/gemma-4-E2B-it-web.litertlm
 litert/main/gemma-4-E2B-it.litertlm
-litert/embedding/embeddinggemma-300M_seq2048_mixed-precision.tflite
+litert/embedding/embeddinggemma-2-text-270m.litertlm
+litert/embedding/embeddinggemma-2-text-vision-440m.litertlm
+litert/embedding/embeddinggemma-2-740m.litertlm
 llamacpp/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf
 llamacpp/main/Qwen3.5-2B-IQ4_NL.gguf
 llamacpp/main/Qwen3.5-0.8B-UD-Q8_K_XL.gguf
@@ -20,7 +21,27 @@ llamacpp/reranking/Qwen3-Reranker-0.6B-Q4_K_M.gguf
 Actual model binaries, partial downloads, and split model chunks are ignored by
 Git and must not be committed.
 
-## Catalog checksum provenance
+## Current embedding artifacts
+
+The [catalog](../internal/catalog/catalog.go) defines the current paths and SHA-256 values.
+The optional EmbeddingGemma 2 LiteRT models have separate catalog identities.
+The 270M model accepts text, the 440M model adds images, and the 740M model adds audio.
+The catalog no longer offers the legacy 300M model.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `embeddinggemma-2-text-270m.litertlm` | `2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb` |
+| `embeddinggemma-2-text-vision-440m.litertlm` | `92dcbea108899e5d6e30d919b0744f90d9967e80c67a4ab5503ac16d54f62eb0` |
+| `embeddinggemma-2-740m.litertlm` | `e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c` |
+
+The 270M artifact pins upstream revision `9be6e8b90982095dc05c2bd162e4b954ee4dbac7`.
+The 440M artifact pins upstream revision `538e6574db281b4fe17993a3212f10c73bd678c6`.
+The 740M provenance is upstream revision `24d962e906c7d332c6428e71c9676855024569e2`.
+
+## Historical catalog checksum provenance
+
+The following July receipt preserves the previous embedding artifact and its identity.
+Use the current catalog values above for installation.
 
 `internal/catalog` verifies every catalog download against the pinned SHA-256
 before replacing its final path. Values below came from the Hugging Face model

@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"g0litellama/internal/control"
+	"g0litellama/internal/filelock"
 	"g0litellama/internal/server"
 	"g0litellama/internal/store"
 	"g0litellama/internal/store/sqlite"
@@ -17,42 +20,52 @@ import (
 	"g0litellama/internal/supervisoradapter"
 )
 
-// newSharedCommandBus constructs the shared CommandBus with SQLite persistence.
-// Returns a nil closer if persistence cannot be opened; the boot continues
-// without persistence.
-func newSharedCommandBus(root string) (*store.CommandBus, io.Closer) {
+func newSharedCommandBus(root string) (*store.CommandBus, io.Closer, error) {
 	dbPath, err := sqlite.DBPathForRoot(root)
 	if err != nil {
-		log.Printf("persistence: resolve db path: %v — continuing without persistence", err)
-		return store.NewCommandBus(store.AppState{}), nil
+		return nil, nil, err
 	}
-	bus, s := sqlite.NewCommandBus(dbPath, log.Printf)
-	if s == nil {
-		return bus, nil
+	dbPath, err = resolveDatabasePath(dbPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve database path: %w", err)
 	}
-	return bus, sharedCommandBusCloser{bus: bus, store: s}
+	if strings.ContainsRune(dbPath, '?') {
+		return nil, nil, fmt.Errorf("database path %q contains the SQLite query separator '?'", dbPath)
+	}
+	lock, err := filelock.Acquire(dbPath+".lock", false)
+	if err != nil {
+		return nil, nil, err
+	}
+	bus, persistence, err := sqlite.OpenCommandBus(dbPath)
+	if err != nil {
+		return nil, nil, errors.Join(err, lock.Close())
+	}
+	return bus, sharedCommandBusCloser{bus: bus, store: persistence, lock: lock}, nil
 }
 
-// newDesktopCommandBus opens persistence strictly: the desktop service must not
-// start on top of unreadable state.
-func newDesktopCommandBus(root string) (*store.CommandBus, io.Closer, error) {
-	dbPath, err := sqlite.DBPathForRoot(root)
-	if err != nil {
-		return nil, nil, err
+func resolveDatabasePath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return filepath.Abs(resolved)
 	}
-	persistence, err := sqlite.New(dbPath)
-	if err != nil {
-		return nil, nil, err
+	if !os.IsNotExist(err) {
+		return "", err
 	}
-	state, err := sqlite.ReplayFromStoreStrict(persistence)
-	if err != nil {
-		return nil, nil, errors.Join(err, persistence.Close())
+	// A new database has no final path to resolve. Refuse a dangling symlink.
+	if _, statErr := os.Lstat(path); statErr == nil {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Abs(resolved)
+	} else if !os.IsNotExist(statErr) {
+		return "", statErr
 	}
-	bus := store.NewCommandBus(state,
-		store.WithEventLog(persistence),
-		store.WithSnapshotStore(persistence),
-	)
-	return bus, sharedCommandBusCloser{bus: bus, store: persistence}, nil
+	directory, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(filepath.Join(directory, filepath.Base(path)))
 }
 
 func persistRunnerRegistry(commandBus *store.CommandBus) supervisoradapter.RegistryPersistence {
@@ -69,6 +82,7 @@ func persistRunnerRegistry(commandBus *store.CommandBus) supervisoradapter.Regis
 type sharedCommandBusCloser struct {
 	bus   *store.CommandBus
 	store io.Closer
+	lock  io.Closer
 }
 
 func (c sharedCommandBusCloser) Close() error {
@@ -80,7 +94,11 @@ func (c sharedCommandBusCloser) Close() error {
 	if c.store != nil {
 		storeErr = c.store.Close()
 	}
-	return errors.Join(busErr, storeErr)
+	var lockErr error
+	if c.lock != nil {
+		lockErr = c.lock.Close()
+	}
+	return errors.Join(busErr, storeErr, lockErr)
 }
 
 type applicationLifecycle struct {
@@ -91,7 +109,6 @@ type applicationLifecycle struct {
 	operations        control.Operations
 	commandBusCloser  io.Closer
 	serverDone        <-chan error
-	tuiDone           <-chan error
 	runnerStartDone   <-chan struct{}
 	shutdownTimeout   time.Duration
 }
@@ -141,7 +158,6 @@ func (a applicationLifecycle) Close() error {
 		}
 	}
 	serverErr := joinApplicationGoroutine("HTTP server", a.serverDone)
-	tuiErr := joinApplicationGoroutine("TUI", a.tuiDone)
 
 	var runnerErr error
 	if a.runtimeSupervisor != nil {
@@ -153,7 +169,7 @@ func (a applicationLifecycle) Close() error {
 	if a.commandBusCloser != nil {
 		persistenceErr = a.commandBusCloser.Close()
 	}
-	return errors.Join(shutdownErr, serverErr, tuiErr, runnerErr, persistenceErr)
+	return errors.Join(shutdownErr, serverErr, runnerErr, persistenceErr)
 }
 
 func joinApplicationGoroutine(name string, done <-chan error) error {

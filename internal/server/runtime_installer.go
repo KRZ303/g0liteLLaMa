@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"g0litellama/internal/control"
+	"g0litellama/internal/runtimeinstaller"
 	"g0litellama/internal/store"
 )
 
@@ -21,9 +22,15 @@ func (s *Server) handleRuntimeInstalls(w http.ResponseWriter, r *http.Request) {
 		WriteActionAPIError(w, err)
 		return
 	}
+	// Keep the candidate list available if hardware detection fails.
+	inventory, _ := s.hardwareCollector.Inventory(r.Context())
 	WriteActionJSON(w, struct {
-		Candidates any `json:"candidates"`
-	}{Candidates: candidates})
+		Candidates []runtimeinstaller.Candidate `json:"candidates"`
+		UVState    string                       `json:"uvState"`
+	}{
+		Candidates: runtimeinstaller.RecommendCandidates(candidates, inventory),
+		UVState:    s.runtimeInstaller.UVState(),
+	})
 }
 
 func (s *Server) handleRuntimeInstall(w http.ResponseWriter, r *http.Request) {

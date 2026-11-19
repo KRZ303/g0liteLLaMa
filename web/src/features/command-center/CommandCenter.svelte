@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { X } from 'lucide-svelte';
+  import { X } from '@lucide/svelte';
 
   import type { ApiClient, LogEntry } from '../../lib/api';
   import type { BackendReadinessRecord, Runner, WorkspaceSnapshot } from '../../lib/workspace';

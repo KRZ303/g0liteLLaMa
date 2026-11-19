@@ -240,8 +240,8 @@ func configuredRuntimeExecutable(runtimeName string, result runtimeconfig.Backen
 		wantName += ".exe"
 	}
 	identity := result.ManagedRuntime
-	if identity == nil || identity.RuntimeVersion != "0.18.1" || identity.APIVersion != "0.18.1" || identity.BuilderVersion != "0.18.1" {
-		return "", "configured LiteRT executable does not have validated 0.18.1 runtime, API, and builder versions", true
+	if identity == nil || identity.RuntimeVersion != "0.19.2" || identity.APIVersion != "0.19.2" || identity.BuilderVersion != "0.19.2" {
+		return "", "configured LiteRT executable does not have validated 0.19.2 runtime, API, and builder versions", true
 	}
 	nameMatches := filepath.Base(resolved) == wantName
 	if runtime.GOOS == "windows" {

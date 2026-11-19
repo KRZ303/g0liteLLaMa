@@ -1,3 +1,5 @@
+//go:build darwin || windows
+
 // Command g0litellama-desktop is the Go desktop shell for g0liteLLaMa.
 //
 // The shell boots the core in-process through pkg/desktopboot and points the

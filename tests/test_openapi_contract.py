@@ -15,18 +15,22 @@ FIXTURE_FILES = (
     "docs/openapi/g0litellama.openapi.json",
     "internal/server/routes.go",
     "internal/server/server.go",
+    "internal/server/account.go",
     "internal/server/desktop_session.go",
 )
 
 
 class OpenAPIContractTest(unittest.TestCase):
-    def test_desktop_authentication_declares_reload_cookie(self):
+    def test_credentials_apply_to_each_route_group(self):
         contract = json.loads((ROOT / "docs/openapi/g0litellama.openapi.json").read_text())
-        self.assertEqual(contract["components"]["securitySchemes"]["DesktopSessionCookie"]["in"], "cookie")
-        self.assertEqual(contract["components"]["securitySchemes"]["DesktopSessionCookie"]["name"], "g0litellama_session")
-        alternatives = contract["x-g0litellama-mode-security"]["desktop"]["security"]
-        self.assertIn({"DesktopSessionBearer": []}, alternatives)
-        self.assertIn({"DesktopSessionCookie": []}, alternatives)
+        cookie = contract["components"]["securitySchemes"]["SessionCookie"]
+        self.assertEqual(cookie["in"], "cookie")
+        self.assertEqual(cookie["name"], "g0litellama_session")
+        self.assertCountEqual(contract["security"], [{"DesktopSessionBearer": []}, {"SessionCookie": []}])
+        paths = contract["paths"]
+        self.assertEqual(paths["/g0litellama/v1/health"]["get"]["security"], [])
+        self.assertEqual(paths["/g0litellama/v1/account/login"]["post"]["security"], [])
+        self.assertIn({"OpenAIAPIKeyBearer": []}, paths["/v1/{path}"]["x-security"])
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

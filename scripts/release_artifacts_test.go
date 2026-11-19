@@ -14,68 +14,63 @@ import (
 )
 
 type releaseArtifact struct {
-	dir       string
-	binary    string
-	tuiBinary string
-	magicSet  [][]byte
+	dir      string
+	binary   string
+	magicSet [][]byte
 }
 
 var releaseArtifacts = []releaseArtifact{
 	{
-		dir:       "g0litellama-darwin-arm64",
-		binary:    "g0litellama",
-		tuiBinary: "g0litellama-tui",
+		dir:    "g0litellama-darwin-arm64",
+		binary: "g0litellama",
 		magicSet: [][]byte{
 			{0xfe, 0xed, 0xfa, 0xcf},
 			{0xcf, 0xfa, 0xed, 0xfe},
 		},
 	},
 	{
-		dir:       "g0litellama-darwin-amd64",
-		binary:    "g0litellama",
-		tuiBinary: "g0litellama-tui",
+		dir:    "g0litellama-darwin-amd64",
+		binary: "g0litellama",
 		magicSet: [][]byte{
 			{0xfe, 0xed, 0xfa, 0xcf},
 			{0xcf, 0xfa, 0xed, 0xfe},
 		},
 	},
 	{
-		dir:       "g0litellama-linux-amd64",
-		binary:    "g0litellama",
-		tuiBinary: "g0litellama-tui",
-		magicSet:  [][]byte{{0x7f, 'E', 'L', 'F'}},
+		dir:      "g0litellama-linux-amd64",
+		binary:   "g0litellama",
+		magicSet: [][]byte{{0x7f, 'E', 'L', 'F'}},
 	},
 	{
-		dir:       "g0litellama-linux-arm64",
-		binary:    "g0litellama",
-		tuiBinary: "g0litellama-tui",
-		magicSet:  [][]byte{{0x7f, 'E', 'L', 'F'}},
+		dir:      "g0litellama-linux-arm64",
+		binary:   "g0litellama",
+		magicSet: [][]byte{{0x7f, 'E', 'L', 'F'}},
 	},
 	{
-		dir:       "g0litellama-windows-amd64",
-		binary:    "g0litellama.exe",
-		tuiBinary: "g0litellama-tui.exe",
-		magicSet:  [][]byte{{'M', 'Z'}},
+		dir:      "g0litellama-windows-amd64",
+		binary:   "g0litellama.exe",
+		magicSet: [][]byte{{'M', 'Z'}},
 	},
 	{
-		dir:       "g0litellama-windows-arm64",
-		binary:    "g0litellama.exe",
-		tuiBinary: "g0litellama-tui.exe",
-		magicSet:  [][]byte{{'M', 'Z'}},
+		dir:      "g0litellama-windows-arm64",
+		binary:   "g0litellama.exe",
+		magicSet: [][]byte{{'M', 'Z'}},
 	},
 }
 
 func TestBuildReleaseArtifactsHaveExpectedShape(t *testing.T) {
 	t.Parallel()
 
+	if _, err := exec.LookPath("bun"); err != nil {
+		t.Skip("Bun is required to build the embedded web UI")
+	}
+
 	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatalf("resolve g0liteLLaMa root: %v", err)
 	}
 	out := t.TempDir()
-	// Deliberately hand the script a relative output path: it builds from two
-	// module directories, and a path it fails to pin would scatter half the
-	// binaries under tui/.
+	// A relative output path must resolve from the caller's directory.
 	arg := out
 	if rel, relErr := filepath.Rel(root, out); relErr == nil {
 		arg = rel
@@ -103,10 +98,15 @@ func TestBuildReleaseArtifactsHaveExpectedShape(t *testing.T) {
 		t.Run(artifact.dir, func(t *testing.T) {
 			dir := filepath.Join(out, artifact.dir)
 			assertRegularFile(t, filepath.Join(dir, artifact.binary))
-			assertRegularFile(t, filepath.Join(dir, artifact.tuiBinary))
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 2 || entries[0].Name() != "README.md" || entries[1].Name() != artifact.binary {
+				t.Fatalf("unexpected files in %s: %v", dir, entries)
+			}
 			assertRegularFile(t, filepath.Join(dir, "README.md"))
 			assertMagic(t, filepath.Join(dir, artifact.binary), artifact.magicSet)
-			assertMagic(t, filepath.Join(dir, artifact.tuiBinary), artifact.magicSet)
 		})
 	}
 
@@ -119,18 +119,10 @@ func TestBuildReleaseArtifactsHaveExpectedShape(t *testing.T) {
 			t.Skipf("no release artifact for host %s/%s", runtime.GOOS, runtime.GOARCH)
 		}
 		binary := "g0litellama"
-		tuiBinary := "g0litellama-tui"
 		if runtime.GOOS == "windows" {
 			binary += ".exe"
-			tuiBinary += ".exe"
 		}
-		for _, name := range []string{binary, tuiBinary} {
-			assertReportsVersion(
-				t,
-				filepath.Join(hostDir, name),
-				stampedVersionProbe,
-			)
-		}
+		assertReportsVersion(t, filepath.Join(hostDir, binary), stampedVersionProbe)
 	})
 }
 
@@ -175,54 +167,24 @@ func assertReportsVersion(t *testing.T, binary string, want string) {
 	}
 }
 
-// TestReleaseBinariesReportStampedVersion pins the -X target paths. It builds
-// for the host only, so it stays fast and runnable even where the full release
-// matrix is skipped.
-func TestReleaseBinariesReportStampedVersion(t *testing.T) {
+// TestReleaseBinaryReportsStampedVersion also runs on hosts without Bun.
+func TestReleaseBinaryReportsStampedVersion(t *testing.T) {
 	t.Parallel()
 
 	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatalf("resolve g0liteLLaMa root: %v", err)
 	}
-	tmp := t.TempDir()
-
-	cases := []struct {
-		name    string
-		dir     string
-		pkg     string
-		binName string
-	}{
-		{name: "core", dir: root, pkg: "./cmd/g0litellama", binName: "core"},
-		{
-			name:    "tui",
-			dir:     filepath.Join(root, "tui"),
-			pkg:     "./cmd/g0litellama-tui",
-			binName: "tui",
-		},
+	binary := filepath.Join(t.TempDir(), "core")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			binary := filepath.Join(tmp, tc.binName)
-			if runtime.GOOS == "windows" {
-				binary += ".exe"
-			}
-			build := exec.Command(
-				"go",
-				"build",
-				"-ldflags",
-				"-X main.version="+stampedVersionProbe,
-				"-o",
-				binary,
-				tc.pkg,
-			)
-			build.Dir = tc.dir
-			if output, err := build.CombinedOutput(); err != nil {
-				t.Fatalf("build %s: %v\n%s", tc.pkg, err, output)
-			}
-			assertReportsVersion(t, binary, stampedVersionProbe)
-		})
+	build := exec.Command("go", "build", "-ldflags", "-X main.version="+stampedVersionProbe, "-o", binary, "./cmd/g0litellama")
+	build.Dir = root
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build core: %v\n%s", err, output)
 	}
+	assertReportsVersion(t, binary, stampedVersionProbe)
 }
 
 // TestInstallScriptFailsOnUnsupportedPlatform proves install.sh refuses up
@@ -296,29 +258,16 @@ func TestInstallScriptFailsOnUnsupportedPlatform(t *testing.T) {
 	}
 }
 
-func TestShellReleaseScriptDefaultsTog0liteLLaMaArtifacts(t *testing.T) {
+func TestReleaseScriptsBuildAssetsBeforeCore(t *testing.T) {
 	t.Parallel()
 
-	content, err := os.ReadFile("build-release.sh")
-	if err != nil {
-		t.Fatalf("read build-release.sh: %v", err)
-	}
-	if !strings.Contains(string(content), `repo_root/dist`) {
-		t.Fatalf("build-release.sh does not default to dist")
-	}
-	if strings.Contains(string(content), "webassets") || strings.Contains(string(content), "web:build") {
-		t.Fatal("thin CLI release unexpectedly embeds desktop web assets")
-	}
-}
-
-func TestPowerShellReleaseScriptRemainsThin(t *testing.T) {
-	t.Parallel()
-	content, err := os.ReadFile("build-release.ps1")
-	if err != nil {
-		t.Fatalf("read build-release.ps1: %v", err)
-	}
-	if strings.Contains(string(content), "webassets") || strings.Contains(string(content), "web:build") {
-		t.Fatal("thin PowerShell CLI release unexpectedly embeds desktop web assets")
+	for _, name := range []string{"build-release.sh", "build-release.ps1"} {
+		content := readScript(t, name)
+		assets := strings.Index(content, "bun run web:build")
+		core := strings.Index(content, "go build -tags webassets")
+		if assets < 0 || core <= assets {
+			t.Errorf("%s must build the web UI before embedding it in the core", name)
+		}
 	}
 }
 
@@ -422,18 +371,15 @@ func TestPowerShellReleaseScriptRestoresGoEnvironmentWhenRun(t *testing.T) {
 		t.Fatalf("create fake go dir: %v", err)
 	}
 
-	fakeGoName := "go"
-	fakeGoContent := "#!/usr/bin/env sh\nexit 0\n"
-	if runtime.GOOS == "windows" {
-		fakeGoName = "go.cmd"
-		fakeGoContent = "@echo off\r\nexit /b 0\r\n"
-	}
-	if err := os.WriteFile(
-		filepath.Join(fakeGoDir, fakeGoName),
-		[]byte(fakeGoContent),
-		0o755,
-	); err != nil {
-		t.Fatalf("write fake go: %v", err)
+	for _, name := range []string{"go", "bun"} {
+		content := "#!/usr/bin/env sh\nexit 0\n"
+		if runtime.GOOS == "windows" {
+			name += ".cmd"
+			content = "@echo off\r\nexit /b 0\r\n"
+		}
+		if err := os.WriteFile(filepath.Join(fakeGoDir, name), []byte(content), 0o755); err != nil {
+			t.Fatalf("write fake %s: %v", name, err)
+		}
 	}
 
 	out := filepath.Join(tmp, "dist")

@@ -106,15 +106,20 @@ if ! command -v go >/dev/null 2>&1; then
   esac
 fi
 
-"$repo_root/scripts/build-release.sh" "$repo_root/dist"
+case "$(host_goos)" in
+  darwin)
+    "$repo_root/scripts/build-release.sh" "$repo_root/dist"
+    "$repo_root/desktop-build.sh"
+    ;;
+  linux) "$repo_root/scripts/build-release.sh" "$repo_root/dist" ;;
+  windows) "$repo_root/desktop-build.sh" ;;
+esac
 
-goos="$(host_goos)"
-goarch="$(host_goarch)"
-extension=""
-if [[ "$goos" == "windows" ]]; then
-  extension=".exe"
-fi
-binary="$repo_root/dist/g0litellama-$goos-$goarch/g0litellama-tui$extension"
-
-printf 'Run: %s\n' "$binary"
-printf 'Then use Install to add a compatible runtime and main model.\n'
+case "$(host_goos)" in
+  linux)
+    printf '%s\n' './launch-g0litellama.sh setup' './launch-g0litellama.sh -launch-runtime=false'
+    printf 'Open http://127.0.0.1:9379/ in your browser.\n'
+    ;;
+  darwin) printf '%s\n' './launch-g0litellama.sh' ;;
+  windows) printf '%s\n' '.\launch-g0litellama.ps1' ;;
+esac

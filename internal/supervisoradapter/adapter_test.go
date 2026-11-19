@@ -27,7 +27,7 @@ func TestRunnerControllerCreateInheritsRetainedLiteRTDefaults(t *testing.T) {
 	})
 	controller := NewRunnerController(runtimeSupervisor)
 	runner, err := controller.CreateRunner(context.Background(), control.RunnerSpec{
-		ID:      "tui-created-litert",
+		ID:      "managed-litert",
 		Runtime: "litert",
 		Role:    "main",
 		Port:    9495,
@@ -366,6 +366,7 @@ func TestAdapterFieldParity(t *testing.T) {
 				"Host":            "Host",
 				"Port":            "Port",
 				"Launch":          "Launch",
+				"Implicit":        "Implicit",
 				"Verbose":         "Verbose",
 				"State":           "State",
 				"PID":             "PID",

@@ -21,6 +21,7 @@ import (
 
 	"g0litellama/internal/backendprobe"
 	"g0litellama/internal/control"
+	"g0litellama/internal/litert"
 	"g0litellama/internal/platform"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/runtimeinstaller"
@@ -63,30 +64,10 @@ func TestLaunchModeDefaultsToHeadless(t *testing.T) {
 	t.Parallel()
 
 	if got, err := SelectMode(false, false); err != nil || got != ModeHeadless {
-		t.Fatalf("default mode = %q, want headless (TUI is a separate binary)", got)
+		t.Fatalf("default mode = %q, want headless", got)
 	}
 	if got, err := SelectMode(true, false); err != nil || got != ModeHeadless {
 		t.Fatalf("headless mode = %q, want headless", got)
-	}
-}
-
-func TestRunApplicationBindsBeforeStarting(t *testing.T) {
-	occupied, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("occupy listen address: %v", err)
-	}
-	defer occupied.Close()
-
-	started := false
-	err = runApplication(context.Background(), occupied.Addr().String(), func(context.Context, net.Listener) error {
-		started = true
-		return nil
-	})
-	if err == nil {
-		t.Fatal("runApplication error = nil, want bind failure")
-	}
-	if started {
-		t.Fatal("application started before its listen address was bound")
 	}
 }
 
@@ -96,7 +77,7 @@ func TestBootRejectsMissingManagedLiteRTSelection(t *testing.T) {
 	err := Boot(ctx, Config{
 		Addr:               "127.0.0.1:0",
 		AllowEphemeralPort: true,
-		AppRoot:            t.TempDir(),
+		AppRoot:            isolatedBootRoot(t),
 		LaunchRuntime:      true,
 	})
 	if err == nil || !strings.Contains(err.Error(), runtimeinstaller.ErrNoSelectedLiteRT.Error()) {
@@ -110,7 +91,7 @@ func TestBootAllowsMissingManagedLiteRTSelectionWhenLaunchDisabled(t *testing.T)
 	err := Boot(ctx, Config{
 		Addr:               "127.0.0.1:0",
 		AllowEphemeralPort: true,
-		AppRoot:            t.TempDir(),
+		AppRoot:            isolatedBootRoot(t),
 		LaunchRuntime:      false,
 	})
 	if err != nil && strings.Contains(err.Error(), runtimeinstaller.ErrNoSelectedLiteRT.Error()) {
@@ -124,7 +105,7 @@ func TestBootPreservesExplicitExternalLiteRTExecutable(t *testing.T) {
 	err := Boot(ctx, Config{
 		Addr:               "127.0.0.1:0",
 		AllowEphemeralPort: true,
-		AppRoot:            t.TempDir(),
+		AppRoot:            isolatedBootRoot(t),
 		RuntimeExe:         filepath.Join(t.TempDir(), "external-litert-lm"),
 	})
 	if err != nil && strings.Contains(err.Error(), runtimeinstaller.ErrNoSelectedLiteRT.Error()) {
@@ -174,9 +155,9 @@ func TestApplicationArtifactsStayUnderReleaseRootFromUnrelatedCWD(t *testing.T) 
 		LiteRTCompatibility: compatibility,
 		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.18.1\n", nil
+				return "litert-lm, version 0.19.2\n", nil
 			}
-			return "litert-lm-api=0.18.1\nlitert-lm-builder=0.18.1\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
+			return "litert-lm-api=0.19.2\nlitert-lm-builder=0.19.2\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 	if err != nil {
@@ -222,6 +203,13 @@ func TestApplicationArtifactsStayUnderReleaseRootFromUnrelatedCWD(t *testing.T) 
 			continue
 		}
 		if err := os.MkdirAll(candidate.TargetFolder, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		llamaServer := "llama-server"
+		if runtime.GOOS == "windows" {
+			llamaServer += ".exe"
+		}
+		if err := os.WriteFile(filepath.Join(candidate.TargetFolder, llamaServer), []byte("fixture"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(filepath.Dir(candidate.TargetFolder), ".selected"), []byte(filepath.Base(candidate.TargetFolder)+"\n"), 0o644); err != nil {
@@ -275,6 +263,73 @@ func TestApplicationArtifactsUseConfiguredModelFolder(t *testing.T) {
 		if entry.ID == "gemma4-litert" && entry.TargetPath != want {
 			t.Fatalf("catalog target = %q, want %q", entry.TargetPath, want)
 		}
+	}
+}
+
+func TestLlamaOverrideDoesNotRedirectManagedRuntimeOperations(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv(platform.ApplicationHomeEnv, "")
+	t.Setenv("LLAMA_RUNTIME_ROOT", "")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewHostConfigurationService("", executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeRoot := filepath.Join(home, "runtime folder")
+	if _, err := service.Update(platform.HostConfigurationUpdate{RuntimeFolder: &runtimeRoot}); err != nil {
+		t.Fatal(err)
+	}
+	llamaRoot := filepath.Join(home, "llama override")
+	t.Setenv("LLAMA_RUNTIME_ROOT", llamaRoot)
+	service, err = NewHostConfigurationService("", executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := service.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	liteRTRoot := filepath.Join(runtimeRoot, "litert-runtimes")
+	if paths.LiteRTRuntimes.Path != liteRTRoot || paths.LlamaRuntimes.Path != llamaRoot || !paths.LlamaRuntimes.OverrideActive {
+		t.Fatalf("derived runtime directories = %#v and %#v", paths.LiteRTRuntimes, paths.LlamaRuntimes)
+	}
+	candidates, _, _, err := SetupRuntimeCandidates(t.Context(), "", executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range candidates {
+		root := filepath.Join(runtimeRoot, "llama-runtimes")
+		if candidate.Kind == runtimeinstaller.KindLiteRT {
+			root = liteRTRoot
+		}
+		if filepath.Dir(candidate.TargetFolder) != root {
+			t.Errorf("candidate %s target = %q, want child of %q", candidate.Key, candidate.TargetFolder, root)
+		}
+	}
+	artifacts, err := newApplicationArtifacts("", executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range candidates {
+		if candidate.Kind != runtimeinstaller.KindLlamaCPP {
+			continue
+		}
+		external := filepath.Join(llamaRoot, filepath.Base(candidate.TargetFolder))
+		if err := os.MkdirAll(external, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := artifacts.runtimeInstaller.Delete(t.Context(), candidate.Key); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(external); err != nil {
+			t.Fatalf("external runtime changed during managed delete: %v", err)
+		}
+		break
 	}
 }
 
@@ -478,9 +533,9 @@ func TestRootedDefaultsReachCreatedLiteRTRunnerFromUnrelatedCWD(t *testing.T) {
 
 func validLiteRTInspectCommand(_ context.Context, _ string, args []string, _ []string) (string, error) {
 	if len(args) == 1 && args[0] == "--version" {
-		return "litert-lm, version 0.18.1\n", nil
+		return "litert-lm, version 0.19.2\n", nil
 	}
-	return "litert-lm-api=0.18.1\nlitert-lm-builder=0.18.1\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
+	return "litert-lm-api=0.19.2\nlitert-lm-builder=0.19.2\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 }
 
 func writeLiteRTGenerationFixture(t *testing.T, root, candidate, generation string) string {
@@ -492,7 +547,7 @@ func writeLiteRTGenerationFixture(t *testing.T, root, candidate, generation stri
 	receipt, err := json.Marshal(map[string]any{
 		"schemaVersion": 1,
 		"candidate":     candidate,
-		"version":       "0.18.1",
+		"version":       "0.19.2",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -527,7 +582,7 @@ func testLiteRTCompatibility(t *testing.T) []byte {
 	for index, path := range paths {
 		modules[index] = map[string]any{"sourcePath": "python/" + path, "installedModulePath": path, "sha256": hex.EncodeToString(digest[:])}
 	}
-	data, err := json.Marshal(map[string]any{"schemaVersion": 3, "packageVersion": "0.18.1", "upstreamCommit": "bda624851d74be34d4e1f7fac1fc4155939539c7", "modules": modules})
+	data, err := json.Marshal(map[string]any{"schemaVersion": 3, "packageVersion": "0.19.2", "upstreamCommit": "7a03724cece417f1724c923b3d527b4319730841", "modules": modules})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,18 +681,6 @@ func TestApplicationArtifactsResolveRelativeComponentEnvironmentUnderReleaseRoot
 	}
 }
 
-func TestTerminalLogTeesAreDisabledInHeadlessMode(t *testing.T) {
-	t.Parallel()
-
-	// The TUI binary (tui/cmd/g0litellama-tui) owns terminal rendering;
-	// the core binary log tees are never disabled — TUI is a separate
-	// process now.
-	stdout, stderr := terminalLogTees(ModeHeadless, false)
-	if stdout != os.Stdout || stderr != os.Stderr {
-		t.Fatalf("headless log tees = %v/%v, want os.Stdout/os.Stderr", stdout, stderr)
-	}
-}
-
 func TestTerminalLogTeesRemainEnabledInHeadlessMode(t *testing.T) {
 	t.Parallel()
 
@@ -647,7 +690,7 @@ func TestTerminalLogTeesRemainEnabledInHeadlessMode(t *testing.T) {
 	}
 }
 
-// A TUI-spawned child writes its readiness record to stdout, so managed-runtime
+// A supervised core writes its readiness record to stdout, so managed-runtime
 // output has to go to stderr or the parent parses runtime noise as readiness.
 func TestTerminalLogTeesReserveStdoutForReadiness(t *testing.T) {
 	t.Parallel()
@@ -661,10 +704,29 @@ func TestTerminalLogTeesReserveStdoutForReadiness(t *testing.T) {
 func TestDefaultRunnerAlwaysStartsInHeadlessMode(t *testing.T) {
 	t.Parallel()
 
-	// The TUI binary starts runners through the Launch workspace; the
-	// core binary always starts a default runner in headless mode.
 	if !shouldStartDefaultRunner(ModeHeadless) {
 		t.Fatalf("headless mode should start a default runner for automation")
+	}
+}
+
+func TestImplicitDefaultRunnerRequiresOmittedExternalAddress(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		options applicationOptions
+		want    bool
+	}{
+		{name: "default address", options: applicationOptions{runtimeHost: litert.DefaultRuntimeHost, runtimePort: litert.DefaultRuntimePort}, want: true},
+		{name: "explicit default upstream", options: applicationOptions{upstream: platform.DefaultUpstreamURL}},
+		{name: "explicit upstream", options: applicationOptions{upstream: "http://localhost:12345"}},
+		{name: "custom host", options: applicationOptions{runtimeHost: "localhost"}},
+		{name: "custom port", options: applicationOptions{runtimePort: 12345}},
+		{name: "managed launch", options: applicationOptions{launchRuntime: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := implicitDefaultRunner(test.options); got != test.want {
+				t.Fatalf("implicit = %v, want %v", got, test.want)
+			}
+		})
 	}
 }
 
@@ -792,9 +854,9 @@ func TestSharedCommandBusCloserSnapshotsFinalState(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "g0litellama.db")
 	t.Setenv("G0LITELLAMA_DB_PATH", dbPath)
 
-	bus, closer := newSharedCommandBus(t.TempDir())
-	if closer == nil {
-		t.Fatal("newSharedCommandBus returned nil closer")
+	bus, closer, err := newSharedCommandBus(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	if _, err := bus.Dispatch(context.Background(), store.ActionEnvelope{
@@ -917,21 +979,19 @@ func TestCloseManagedRunnersClosesLaunchRunnersInEveryMode(t *testing.T) {
 	}
 
 	if _, ok := runtimeSupervisor.Runner(launchID); ok {
-		t.Fatalf("launch-managed runner still present after TUI cleanup")
+		t.Fatalf("launch-managed runner still present after cleanup")
 	}
 	if _, ok := runtimeSupervisor.Runner(externalID); !ok {
-		t.Fatalf("external runner was closed by TUI cleanup")
+		t.Fatalf("external runner was closed by cleanup")
 	}
 }
 
 func TestApplicationLifecycleReturnsCleanupErrorAfterJoiningAndClosingRunners(t *testing.T) {
 	runCtx, cancel := context.WithCancel(context.Background())
-	tuiDone := make(chan error)
-	joined := make(chan struct{})
+	serverDone := make(chan error)
 	go func() {
 		<-runCtx.Done()
-		close(joined)
-		close(tuiDone)
+		close(serverDone)
 	}()
 
 	runtimeSupervisor := supervisor.New(supervisor.Config{DisableDefaultLiteRT: true})
@@ -950,25 +1010,21 @@ func TestApplicationLifecycleReturnsCleanupErrorAfterJoiningAndClosingRunners(t 
 	wantErr := errors.New("close persistence")
 	closer := closeFunc(func() error {
 		select {
-		case <-joined:
+		case <-serverDone:
 		default:
-			t.Fatal("persistence closed before TUI goroutine joined")
+			t.Fatal("persistence closed before HTTP server goroutine joined")
 		}
 		if _, ok := runtimeSupervisor.Runner(managedID); ok {
 			t.Fatal("persistence closed before managed runners")
 		}
 		return wantErr
 	})
-	serverDone := make(chan error)
-	close(serverDone)
-
 	lifecycle := applicationLifecycle{
 		cancel:            cancel,
 		apiServer:         server.New(server.Options{}),
 		runtimeSupervisor: runtimeSupervisor,
 		commandBusCloser:  closer,
 		serverDone:        serverDone,
-		tuiDone:           tuiDone,
 		shutdownTimeout:   time.Second,
 	}
 	err = lifecycle.Close()
@@ -1352,15 +1408,20 @@ func TestProxyTargetResolverUsesSupervisorRoutes(t *testing.T) {
 	}
 	runtimeSupervisor := supervisor.New(supervisor.Config{
 		DefaultLiteRT: supervisor.LiteRTConfig{
-			Launch: false,
-			Host:   "127.0.0.1",
-			Port:   9481,
+			Launch:  false,
+			ModelID: "embeddinggemma2-litert",
+			Host:    "127.0.0.1",
+			Port:    9481,
 		},
 	})
-	upstreamProxy.SetTargetResolver(proxyTargetResolver(runtimeSupervisor))
+	upstreamProxy.SetRunnerTargetResolver(proxyTargetResolver(runtimeSupervisor))
 
 	if got := upstreamProxy.TargetForPath("/v1/chat/completions"); got != "http://127.0.0.1:9481" {
 		t.Fatalf("proxy target = %q, want initial runtime port", got)
+	}
+	target, identity, available, err := upstreamProxy.ResolveRunnerTarget(httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
+	if err != nil || !available || target.String() != "http://127.0.0.1:9481" || identity.Runtime != "litert" || identity.ModelID != "embeddinggemma2-litert" || identity.Managed {
+		t.Fatalf("resolved identity = %#v, available=%v, error=%v", identity, available, err)
 	}
 }
 

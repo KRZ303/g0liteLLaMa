@@ -9,15 +9,26 @@ export default defineConfig({
   reporter: 'line',
   outputDir: '/tmp/g0litellama-spec-072/playwright-results',
   use: {
-    baseURL: 'http://127.0.0.1:4173',
     browserName: 'chromium',
     colorScheme: 'dark',
     viewport: { width: 1920, height: 1080 },
     trace: 'retain-on-failure',
   },
+  projects: [
+    {
+      name: 'vite-fixtures',
+      testIgnore: '**/headless-core.spec.ts',
+      use: { baseURL: 'http://127.0.0.1:4173' },
+    },
+    {
+      name: 'headless-core',
+      testMatch: '**/headless-core.spec.ts',
+      use: { trace: 'off', screenshot: 'off', video: 'off' },
+    },
+  ],
   webServer: {
-    command:
-      'VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:4174 bun run web:dev -- --port 4173',
+    command: 'bun run web:dev -- --port 4173',
+    env: { VITE_G0LITELLAMA_ORIGIN: 'http://127.0.0.1:4174' },
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: false,
     timeout: 120_000,

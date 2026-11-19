@@ -163,6 +163,7 @@ type Config struct {
 	LiteRTExecutable  func() string
 	HardwareInventory func(context.Context) (hardware.Inventory, error)
 	LlamaRuntimeRoot  string
+	LlamaCacheDir     string
 	BackendConfigPath string
 	PortBusy          func(string, int) bool
 	Now               func() time.Time

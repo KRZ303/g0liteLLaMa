@@ -17,10 +17,12 @@ if ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Ru
   $Binary = Join-Path $PSScriptRoot "dist\g0litellama-windows-$Arch\g0litellama.exe"
 } elseif ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)) {
   $Binary = Join-Path $PSScriptRoot "dist/g0litellama-darwin-$Arch/g0litellama"
+} elseif ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Linux)) {
+  $Binary = Join-Path $PSScriptRoot "dist/g0litellama-linux-$Arch/g0litellama"
 } else {
   Write-Host "Release built, but no release target matches this platform."
   exit 0
 }
 
 Write-Host "Binary folder: $(Split-Path -Parent $Binary)"
-Write-Host "Run: $PSScriptRoot\launch-g0litellama.ps1"
+Write-Host "Run: $PSScriptRoot/launch-g0litellama.ps1 -Headless"

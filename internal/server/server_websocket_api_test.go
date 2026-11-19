@@ -1296,8 +1296,8 @@ func TestWebSocketAPIRequestListsModelCatalog(t *testing.T) {
 	if err := json.Unmarshal(body, &response); err != nil {
 		t.Fatalf("decode models response: %v", err)
 	}
-	if len(response.Models) != 9 {
-		t.Fatalf("models = %d, want 9", len(response.Models))
+	if len(response.Models) != 11 {
+		t.Fatalf("models = %d, want 11", len(response.Models))
 	}
 }
 
@@ -1507,43 +1507,60 @@ func (c *blockingRuntimeController) waitCancelled(t *testing.T) {
 func TestWebSocketAPIRequestDropsSpoofedForwardingHeaders(t *testing.T) {
 	t.Parallel()
 
-	var seen http.Header
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen = r.Header.Clone()
-		w.Header().Set("content-type", "application/json")
-		_, _ = io.WriteString(w, `{"ok":true}`)
-	}))
-	t.Cleanup(upstream.Close)
-	upstreamProxy, err := proxy.New(upstream.URL)
-	if err != nil {
-		t.Fatalf("new proxy: %v", err)
-	}
-	httpServer := httptest.NewServer(New(Options{Proxy: upstreamProxy}).Handler())
-	t.Cleanup(httpServer.Close)
-	client := dialTestWebSocket(t, httpServer.URL, "/g0litellama/v1/ws")
-	defer client.Close()
+	for _, tc := range []struct {
+		name          string
+		userinfo      string
+		authorization string
+	}{
+		{"headers", "", "Bearer stolen"},
+		{"target-userinfo", "user:password@", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			seen := make(chan http.Header, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen <- r.Header.Clone()
+				w.Header().Set("content-type", "application/json")
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			}))
+			t.Cleanup(upstream.Close)
+			upstreamProxy, err := proxy.New(strings.Replace(upstream.URL, "http://", "http://"+tc.userinfo, 1))
+			if err != nil {
+				t.Fatalf("new proxy: %v", err)
+			}
+			srv := New(Options{Proxy: upstreamProxy})
+			t.Cleanup(srv.Close)
+			httpServer := httptest.NewServer(srv.Handler())
+			t.Cleanup(httpServer.Close)
+			client := dialTestWebSocket(t, httpServer.URL, "/g0litellama/v1/ws")
+			defer client.Close()
 
-	client.WriteJSON(t, map[string]any{
-		"type": "api.request", "id": "request-1", "method": "POST", "path": "/v1/chat/completions",
-		"headers": map[string]string{
-			"content-type":    "application/json",
-			"x-forwarded-for": "203.0.113.9",
-			"x-real-ip":       "203.0.113.9",
-			"forwarded":       "for=203.0.113.9",
-			"cookie":          desktopSessionCookieName + "=stolen",
-		},
-		"bodyBase64": base64.StdEncoding.EncodeToString([]byte(`{"model":"m"}`)),
-	})
-	if response := readAPIResponse(t, client, "request-1"); response.status != http.StatusOK {
-		t.Fatalf("status = %d, want %d", response.status, http.StatusOK)
-	}
-	for _, name := range []string{"X-Forwarded-For", "X-Real-Ip", "Forwarded", "Cookie"} {
-		if got := seen.Get(name); got != "" {
-			t.Fatalf("upstream saw spoofed %s = %q", name, got)
-		}
-	}
-	if got := seen.Get("Content-Type"); got != "application/json" {
-		t.Fatalf("upstream content-type = %q, want application/json", got)
+			client.WriteJSON(t, map[string]any{
+				"type": "api.request", "id": "request-1", "method": "POST", "path": "/v1/chat/completions",
+				"headers": map[string]string{
+					"content-type":        "application/json",
+					"x-forwarded-for":     "203.0.113.9",
+					"x-real-ip":           "203.0.113.9",
+					"forwarded":           "for=203.0.113.9",
+					"cookie":              sessionCookieName + "=stolen",
+					"authorization":       tc.authorization,
+					"proxy-authorization": "Basic stolen",
+				},
+				"bodyBase64": base64.StdEncoding.EncodeToString([]byte(`{"model":"m"}`)),
+			})
+			if response := readAPIResponse(t, client, "request-1"); response.status != http.StatusOK {
+				t.Fatalf("status = %d, want %d", response.status, http.StatusOK)
+			}
+			headers := <-seen
+			for _, name := range []string{"X-Forwarded-For", "X-Real-Ip", "Forwarded", "Cookie", "Authorization", "Proxy-Authorization"} {
+				if got := headers.Get(name); got != "" {
+					t.Fatalf("upstream saw spoofed %s = %q", name, got)
+				}
+			}
+			if got := headers.Get("Content-Type"); got != "application/json" {
+				t.Fatalf("upstream content-type = %q, want application/json", got)
+			}
+		})
 	}
 }
 
@@ -1562,23 +1579,23 @@ func TestWebSocketAPITunnelKeepsDesktopSessionAuthentication(t *testing.T) {
 		httpServer.URL,
 		"/g0litellama/v1/ws",
 		"http://127.0.0.1:5173",
-		desktopSessionCookieName+"="+token,
+		sessionCookieName+"="+token,
 	)
 	defer client.Close()
 
 	client.WriteJSON(t, map[string]any{
-		"type": "api.request", "id": "request-1", "method": "GET", "path": "/g0litellama/v1/health",
+		"type": "api.request", "id": "request-1", "method": "GET", "path": "/g0litellama/v1/status",
 		"headers": map[string]string{"authorization": "Bearer " + token},
 	})
 	if response := readAPIResponse(t, client, "request-1"); response.status != http.StatusOK {
-		t.Fatalf("authorized tunnel health = %d, want %d", response.status, http.StatusOK)
+		t.Fatalf("authorized tunnel status = %d, want %d", response.status, http.StatusOK)
 	}
 
 	// The tunnel inherits the authenticated WebSocket context, so a request
 	// without its own Authorization header stays authorized. Spoofed
 	// forwarding headers are still dropped.
 	client.WriteJSON(t, map[string]any{
-		"type": "api.request", "id": "request-2", "method": "GET", "path": "/g0litellama/v1/health",
+		"type": "api.request", "id": "request-2", "method": "GET", "path": "/g0litellama/v1/status",
 		"headers": map[string]string{"x-forwarded-for": "203.0.113.9"},
 	})
 	if response := readAPIResponse(t, client, "request-2"); response.status != http.StatusOK {

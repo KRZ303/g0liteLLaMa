@@ -1,6 +1,4 @@
-// Command g0litellama is the core binary. It parses the CLI surface and hands
-// every boot to internal/appboot, the single composition root shared with the
-// public pkg/coreboot facade the TUI binary embeds.
+// Command g0litellama starts the headless core or opens the desktop app.
 package main
 
 import (
@@ -17,10 +15,6 @@ import (
 	"g0litellama/internal/platform"
 )
 
-// tuiSidecarEnv marks a headless child spawned by a parent that waits on a
-// readiness record.
-const tuiSidecarEnv = "G0LITELLAMA_TUI_SIDECAR"
-
 // version is stamped at build time by scripts/build-release.sh via
 // -ldflags "-X main.version=..." so a shipped binary can say what it is. A
 // plain `go build` leaves the development default.
@@ -29,8 +23,8 @@ var version = "dev"
 func main() {
 	addr := flag.String("addr", platform.DefaultListenAddr, "g0liteLLaMa listen address")
 	appRoot := flag.String("app-root", "", "application home; overrides G0LITELLAMA_HOME and defaults to ~/.g0liteLLaMa")
-	allowUnsafeBind := flag.Bool("allow-unsafe-bind", false, "allow non-loopback listen address; unsafe, do not expose this localhost-only command API to a LAN")
-	upstream := flag.String("upstream", platform.DefaultUpstreamURL, "litert-lm server URL")
+	allowUnsafeBind := flag.Bool("allow-unsafe-bind", false, "allow a non-loopback listen address (traffic is unencrypted without a TLS proxy or a tunnel)")
+	upstream := flag.String("upstream", "", "explicit LiteRT-LM server URL; defaults to the runtime host and port")
 	launchRuntime := flag.Bool("launch-runtime", true, "start and manage a litert-lm serve child process")
 	runtimeExe := flag.String("runtime-exe", "", "path to litert-lm executable; empty follows the validated managed selection")
 	runtimeHost := flag.String("runtime-host", litert.DefaultRuntimeHost, "litert-lm serve host")
@@ -39,21 +33,26 @@ func main() {
 	modelID := flag.String("model-id", litert.DefaultModelID, "LiteRT-LM registry model ID")
 	importModel := flag.Bool("import-model", true, "import -model-file into the LiteRT-LM registry when missing")
 	runtimeVerbose := flag.Bool("runtime-verbose", false, "pass --verbose to litert-lm serve")
-	headless := flag.Bool("headless", false, "run without the interactive terminal UI")
+	headless := flag.Bool("headless", false, "run the headless core (default)")
 	desktop := flag.Bool("desktop", false, "start the installed desktop companion and exit")
 	showVersion := flag.Bool("version", false, "print the build version and exit")
+	flag.Usage = func() {
+		fmt.Fprintln(flag.CommandLine.Output(), commandUsage)
+		flag.PrintDefaults()
+	}
 	flag.Parse()
 	if *showVersion {
 		fmt.Printf("g0litellama %s\n", version)
 		return
 	}
+	if flag.NArg() != 0 {
+		if err := runCommand(*appRoot, *addr, *allowUnsafeBind, flag.Args()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	mode, err := appboot.SelectMode(*headless, *desktop)
 	if err != nil {
-		log.Fatal(err)
-	}
-	sidecar := os.Getenv(tuiSidecarEnv) != ""
-	allowEphemeralPort := sidecar
-	if err := appboot.ValidateListenAddr(*addr, *allowUnsafeBind, allowEphemeralPort); err != nil {
 		log.Fatal(err)
 	}
 	if mode == appboot.ModeDesktopLauncher {
@@ -66,12 +65,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	emitReadiness := os.Getenv("G0LITELLAMA_EMIT_READINESS") != ""
 	err = appboot.Boot(ctx, appboot.Config{
 		Mode:               mode,
 		Addr:               *addr,
 		AppRoot:            *appRoot,
 		AllowUnsafeBind:    *allowUnsafeBind,
-		AllowEphemeralPort: allowEphemeralPort,
+		AllowEphemeralPort: emitReadiness,
 		Upstream:           *upstream,
 		LaunchRuntime:      *launchRuntime,
 		RuntimeExe:         *runtimeExe,
@@ -81,7 +81,7 @@ func main() {
 		ModelID:            *modelID,
 		ImportModel:        *importModel,
 		RuntimeVerbose:     *runtimeVerbose,
-		EmitReadiness:      sidecar,
+		EmitReadiness:      emitReadiness,
 		ReadinessWriter:    os.Stdout,
 	})
 	if err != nil {

@@ -16,7 +16,9 @@
     "skipLibCheck": true,
     "strict": true,
     "target": "ES2022",
+    "types": ["vite/client"],
     "useDefineForClassFields": true
   },
-  "include": ["src/**/*.d.ts", "src/**/*.ts", "src/**/*.svelte"]
+  "include": ["src/**/*.d.ts", "src/**/*.ts", "src/**/*.svelte"],
+  "exclude": ["src/**/*.test.ts"]
 }

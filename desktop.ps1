@@ -1,5 +1,7 @@
 $ErrorActionPreference = "Stop"
 
+if ($env:OS -ne "Windows_NT") { throw "Use desktop.ps1 on Windows or desktop.sh on macOS." }
+
 # Run the Go desktop shell from source against the Vite dev server. Vite stops
 # when the shell exits.
 $Root = $PSScriptRoot

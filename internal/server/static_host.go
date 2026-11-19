@@ -33,7 +33,7 @@ func (h spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.assets == nil {
-		http.Error(w, "desktop UI assets are not installed", http.StatusServiceUnavailable)
+		http.Error(w, "web UI is not embedded; build with -tags webassets", http.StatusServiceUnavailable)
 		return
 	}
 	if strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.Path, `\`) {
@@ -143,6 +143,6 @@ func acceptsEncoding(header string, encoding string) bool {
 }
 
 func isAPIPath(requestPath string) bool {
-	return requestPath == "/v1" || strings.HasPrefix(requestPath, "/v1/") ||
+	return isOpenAIPath(requestPath) ||
 		requestPath == "/g0litellama/v1" || strings.HasPrefix(requestPath, "/g0litellama/v1/")
 }

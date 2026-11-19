@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,23 +32,19 @@ func TestDefaultCatalogContainsRequiredArtifacts(t *testing.T) {
 	assertEntry(t, entries, "qwen3-embedding-iq4-mungert", filepath.Join(root, "llamacpp", "embedding", "Qwen3-Embedding-0.6B-iq4_nl.gguf"))
 	assertEntry(t, entries, "qwen3-reranker-q4km", filepath.Join(root, "llamacpp", "reranking", "Qwen3-Reranker-0.6B-Q4_K_M.gguf"))
 	assertEntry(t, entries, "gemma4-litert", filepath.Join(root, "litert", "main", "gemma-4-E2B-it.litertlm"))
-	assertEntry(t, entries, "embeddinggemma-litert", filepath.Join(root, "litert", "embedding", "embeddinggemma-300M_seq512_mixed-precision.tflite"))
+	assertEntry(t, entries, "embeddinggemma2-270m-litert", filepath.Join(root, "litert", "embedding", "embeddinggemma-2-text-270m.litertlm"))
+	assertEntry(t, entries, "embeddinggemma2-440m-litert", filepath.Join(root, "litert", "embedding", "embeddinggemma-2-text-vision-440m.litertlm"))
 	assertEntry(t, entries, "embeddinggemma2-litert", filepath.Join(root, "litert", "embedding", "embeddinggemma-2-740m.litertlm"))
 	native := findEntry(t, entries, "embeddinggemma2-litert")
 	if native.SHA256 != "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c" || len(native.Companions) != 0 {
 		t.Fatalf("native embedding model = %#v", native)
 	}
-	embedding := findEntry(t, entries, "embeddinggemma-litert")
-	if len(embedding.Companions) != 1 || embedding.Companions[0].Filename != "sentencepiece.model" || embedding.Companions[0].SHA256 == "" {
-		t.Fatalf("embedding companions = %#v", embedding.Companions)
-	}
-
-	if len(entries) != 9 {
-		t.Fatalf("entry count = %d, want 9", len(entries))
+	if len(entries) != 11 {
+		t.Fatalf("entry count = %d, want 11", len(entries))
 	}
 
 	for _, entry := range entries {
-		if entry.Required != (entry.ID != "embeddinggemma-litert" && entry.ID != "embeddinggemma2-litert") {
+		if entry.Required != !strings.HasPrefix(entry.ID, "embeddinggemma2-") {
 			t.Fatalf("entry %q required = %v", entry.ID, entry.Required)
 		}
 		if entry.State != StateMissing {
@@ -658,22 +655,25 @@ func TestDownloadFetchesVerifiesAndDeletesCompanionFiles(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
 		switch r.URL.Path {
-		case "/litert-community/embeddinggemma-300m/resolve/main/sentencepiece.model":
+		case "/test/companion-model/resolve/main/companion.bin":
 			_, _ = w.Write([]byte("tokenizer"))
-		case "/litert-community/embeddinggemma-300m/resolve/main/embeddinggemma-300M_seq512_mixed-precision.tflite":
+		case "/test/companion-model/resolve/main/model.bin":
 			_, _ = w.Write([]byte("model-data"))
 		default:
 			t.Errorf("unexpected path %q", r.URL.Path)
 		}
 	}))
 	defer server.Close()
-	catalog := NewDefault(root, WithBaseURL(server.URL), WithEntrySHA256("embeddinggemma-litert", testSHA256("model-data")))
-	entry := catalog.entries["embeddinggemma-litert"]
-	entry.Companions[0].SHA256 = testSHA256("tokenizer")
-	catalog.entries["embeddinggemma-litert"] = entry
+	catalog := NewDefault(root, WithBaseURL(server.URL))
+	entry := Entry{
+		ID: "companion-model", Repo: "test/companion-model", Filename: "model.bin",
+		TargetPath: filepath.Join(root, "model.bin"), SHA256: testSHA256("model-data"),
+		Companions: []Companion{{Filename: "companion.bin", TargetPath: filepath.Join(root, "companion.bin"), SHA256: testSHA256("tokenizer")}},
+	}
+	catalog.add(entry)
 	tokenizer := entry.Companions[0].TargetPath
 
-	downloaded, err := catalog.Download(context.Background(), "embeddinggemma-litert")
+	downloaded, err := catalog.Download(context.Background(), "companion-model")
 	if err != nil || downloaded.State != StatePresent {
 		t.Fatalf("download = %#v, %v", downloaded, err)
 	}
@@ -683,19 +683,19 @@ func TestDownloadFetchesVerifiesAndDeletesCompanionFiles(t *testing.T) {
 	if err := os.Remove(tokenizer); err != nil {
 		t.Fatal(err)
 	}
-	if got := findEntry(t, catalog.Entries(), "embeddinggemma-litert"); got.State != StateMissing {
+	if got := findEntry(t, catalog.Entries(), "companion-model"); got.State != StateMissing {
 		t.Fatalf("state without tokenizer = %q, want missing", got.State)
 	}
-	if _, err := catalog.Download(context.Background(), "embeddinggemma-litert"); err != nil {
+	if _, err := catalog.Download(context.Background(), "companion-model"); err != nil {
 		t.Fatalf("redownload: %v", err)
 	}
 	if err := os.WriteFile(tokenizer, []byte("tampered"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := findEntry(t, catalog.Entries(), "embeddinggemma-litert"); got.State != StateError {
+	if got := findEntry(t, catalog.Entries(), "companion-model"); got.State != StateError {
 		t.Fatalf("state with tampered tokenizer = %q, want error", got.State)
 	}
-	if _, err := catalog.Delete(context.Background(), "embeddinggemma-litert"); err != nil {
+	if _, err := catalog.Delete(context.Background(), "companion-model"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	for _, path := range []string{entry.TargetPath, tokenizer} {
@@ -705,5 +705,141 @@ func TestDownloadFetchesVerifiesAndDeletesCompanionFiles(t *testing.T) {
 	}
 	if len(paths) != 4 {
 		t.Fatalf("requests = %v, want tokenizer+model twice", paths)
+	}
+}
+
+func TestEmbeddingGemma2CatalogArtifactsAndModalities(t *testing.T) {
+	c := NewDefault(t.TempDir())
+	entries := c.Entries()
+	for _, test := range []struct {
+		id, repo, revision, filename, sha256 string
+		modalities                           []string
+	}{
+		{
+			id: "embeddinggemma2-270m-litert", repo: "litert-community/embeddinggemma-2-text-270m-litert-lm",
+			revision: "9be6e8b90982095dc05c2bd162e4b954ee4dbac7", filename: "embeddinggemma-2-text-270m.litertlm",
+			sha256: "2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb", modalities: []string{"text"},
+		},
+		{
+			id: "embeddinggemma2-440m-litert", repo: "litert-community/embeddinggemma-2-text-vision-440m-litert-lm",
+			revision: "538e6574db281b4fe17993a3212f10c73bd678c6", filename: "embeddinggemma-2-text-vision-440m.litertlm",
+			sha256: "92dcbea108899e5d6e30d919b0744f90d9967e80c67a4ab5503ac16d54f62eb0", modalities: []string{"text", "image"},
+		},
+	} {
+		entry := findEntry(t, entries, test.id)
+		if entry.Repo != test.repo || entry.Revision != test.revision ||
+			entry.Filename != test.filename || entry.SHA256 != test.sha256 ||
+			entry.Runtime != "litert" || entry.Role != "embedding" || entry.Required ||
+			len(entry.Companions) != 0 || !reflect.DeepEqual(entry.InputModalities, test.modalities) {
+			t.Fatalf("%s artifact = %#v", test.id, entry)
+		}
+		url, _, _, err := c.huggingFaceDownloadURL(entry)
+		if err != nil || url != "https://huggingface.co/"+test.repo+"/resolve/"+test.revision+"/"+test.filename {
+			t.Fatalf("%s pinned URL = %q, %v", test.id, url, err)
+		}
+	}
+	for _, entry := range entries {
+		if entry.ID == "embeddinggemma-litert" {
+			t.Fatal("retired 300M model remains in catalog")
+		}
+	}
+	native := findEntry(t, entries, "embeddinggemma2-litert")
+	if !reflect.DeepEqual(native.InputModalities, []string{"text", "image", "audio"}) {
+		t.Fatalf("native modalities = %v", native.InputModalities)
+	}
+	entry := findEntry(t, entries, "embeddinggemma2-gguf")
+	if entry.Repo != "ggml-org/embeddinggemma-2-GGUF" || entry.Runtime != "llamacpp" || entry.Role != "embedding" || entry.Required || entry.Filename != "embeddinggemma-2-Q8_0.gguf" || entry.SHA256 != "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135" {
+		t.Fatalf("GGUF artifact = %#v", entry)
+	}
+	if !reflect.DeepEqual(entry.InputModalities, []string{"text", "image", "audio", "video"}) || len(entry.Companions) != 1 {
+		t.Fatalf("GGUF metadata = %#v", entry)
+	}
+
+	if entry.Revision != "6ea3e3a309d12a4779cfda98b8c19800d2d5da71" {
+		t.Fatalf("GGUF revision = %q", entry.Revision)
+	}
+	encodedEntry, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip Entry
+	if err := json.Unmarshal(encodedEntry, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(entry, roundTrip) {
+		t.Fatalf("JSON projection dropped catalog metadata: %#v -> %#v", entry, roundTrip)
+	}
+
+	companion := entry.Companions[0]
+	if companion.Filename != "mmproj-embeddinggemma-2-Q8_0.gguf" || companion.TargetPath != filepath.Join(filepath.Dir(entry.TargetPath), companion.Filename) || companion.SHA256 != "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8" {
+		t.Fatalf("projector = %#v", companion)
+	}
+	for _, file := range append([]Entry{entry}, companionEntries(entry)...) {
+		url, _, _, err := c.huggingFaceDownloadURL(file)
+		if err != nil || url != "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/6ea3e3a309d12a4779cfda98b8c19800d2d5da71/"+file.Filename {
+			t.Fatalf("pinned URL = %q, %v", url, err)
+		}
+	}
+	entry.InputModalities[0] = "changed"
+	entry.Companions[0].TargetPath = "changed"
+	original := findEntry(t, c.Entries(), "embeddinggemma2-gguf")
+	if original.InputModalities[0] != "text" || original.Companions[0].TargetPath == "changed" {
+		t.Fatalf("caller changed catalog metadata: %#v", original)
+	}
+	legacy := findEntry(t, entries, "qwen3-embedding-iq4-mungert")
+	encoded, err := json.Marshal(legacy)
+	if err != nil || strings.Contains(string(encoded), "inputModalities") {
+		t.Fatalf("legacy modality omission = %s, %v", encoded, err)
+	}
+	if !reflect.DeepEqual(DefaultSetupModelIDs(), []string{"gemma4-litert", "qwen3-embedding-iq4-mungert", "qwen3-reranker-q4km"}) {
+		t.Fatal("default models changed")
+	}
+}
+
+func TestEmbeddingGemma2GGUFProjectorLifecycle(t *testing.T) {
+	const prefix = "/ggml-org/embeddinggemma-2-GGUF/resolve/6ea3e3a309d12a4779cfda98b8c19800d2d5da71/"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case prefix + "embeddinggemma-2-Q8_0.gguf":
+			_, _ = w.Write([]byte("model"))
+		case prefix + "mmproj-embeddinggemma-2-Q8_0.gguf":
+			_, _ = w.Write([]byte("projector"))
+		default:
+			t.Errorf("unexpected unpinned download: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	c := NewDefault(t.TempDir(), WithBaseURL(server.URL), WithEntrySHA256("embeddinggemma2-gguf", testSHA256("model")))
+	entry := c.entries["embeddinggemma2-gguf"]
+	entry.Companions[0].SHA256 = testSHA256("projector")
+	c.entries[entry.ID] = entry
+	downloaded, err := c.Download(context.Background(), entry.ID)
+	if err != nil || downloaded.State != StatePresent {
+		t.Fatalf("download = %#v, %v", downloaded, err)
+	}
+	projector := entry.Companions[0].TargetPath
+	if err := os.Remove(projector); err != nil {
+		t.Fatal(err)
+	}
+	if got := findEntry(t, c.Entries(), entry.ID); got.State != StateMissing {
+		t.Fatalf("missing projector state = %s", got.State)
+	}
+	if _, err := c.Download(context.Background(), entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projector, []byte("tampered"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := findEntry(t, c.Entries(), entry.ID); got.State != StateError {
+		t.Fatalf("tampered projector state = %s", got.State)
+	}
+	if _, err := c.Delete(context.Background(), entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{entry.TargetPath, projector} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("file survived delete: %s: %v", path, err)
+		}
 	}
 }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { MessageSquarePlus, Pencil, Send, Square, Trash2 } from 'lucide-svelte';
+  import { MessageSquarePlus, Pencil, Send, Square, Trash2 } from '@lucide/svelte';
   import { onDestroy, onMount, tick } from 'svelte';
   import {
     ApiError,

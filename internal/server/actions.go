@@ -1098,6 +1098,7 @@ func storeRunnerSnapshots(runners []control.RunnerSnapshot) []store.RunnerSnapsh
 			Host:            runner.Host,
 			Port:            runner.Port,
 			Launch:          runner.Launch,
+			Implicit:        runner.Implicit,
 			Verbose:         runner.Verbose,
 			State:           runner.State,
 			PID:             runner.PID,

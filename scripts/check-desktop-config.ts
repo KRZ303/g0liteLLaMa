@@ -83,6 +83,11 @@ equal(
 );
 equal(tag(builder, 'CFBundleExecutable'), 'g0litellama-desktop', 'bundle executable');
 equal(tag(builder, 'CFBundleName'), 'g0liteLLaMa', 'bundle name');
+equal(
+  tag(builder, 'PATH'),
+  '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+  'app environment PATH for Homebrew runtime tools',
+);
 deny(
   !builder.includes('Contents/MacOS/g0litellama-desktop'),
   'the app bundle shell path drifted',
@@ -165,7 +170,7 @@ async function* walk(url: URL): AsyncGenerator<URL> {
 // heredoc in the build script.
 function tag(text: string, name: string): string {
   const match = new RegExp(`<key>${name}</key>\\s*<string>([^<]+)</string>`).exec(text);
-  deny(match === null, `missing ${name} in the app bundle plist`);
+  if (match === null) throw new Error(`missing ${name} in the app bundle plist`);
   return match[1];
 }
 

@@ -11,6 +11,8 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
+Write-Host 'This script writes probe results for the E2E suite. The app does not read them.'
+
 $RepoRoot = $PSScriptRoot
 $LiteRtRuntimeRoot = Join-Path $RepoRoot "litert-runtimes"
 $LlamaRuntimeRoot = Join-Path $RepoRoot "llama-runtimes"

@@ -11,10 +11,10 @@ and exported from the native WebKit inspector as `wails-dashboard.png`.
 That explicitly named artifact does not replace the historical unprefixed PNG files.
 The current native workflow is documented in `docs/desktop-debugging.md`.
 
-The page now exchanges its initial fragment token for an HttpOnly session
-cookie before starting API consumers. A nonsecret marker retains native
-controls after reload. HTTP, SSE, and WebSocket requests can use the cookie;
-no secret enters browser storage. Native directory selection uses
+The Wails webview exchanges its initial fragment token for an HttpOnly session
+cookie before starting API consumers. It records the core origin in session
+storage to retain native controls after reload. HTTP, SSE, and WebSocket use
+the cookie for reload authentication. Native directory selection uses
 `POST /g0litellama/v1/desktop/native/select-directory`.
 
 October 29 native development observations confirmed the connected Dashboard,
@@ -25,6 +25,235 @@ These observations establish shell behavior, not inference or Windows/Linux acce
 The acceptance receipt records final verification and its limits.
 
 ![Native Wails Dashboard](docs/screenshots/current/wails-dashboard.png)
+
+## November 19 Recommended setup
+
+Setup shows the recommended runtimes and catalog models above the manual steps.
+The section lists known sizes and task states. It can start missing items and retry a failed item on its own.
+Resources marks the recommended runtime candidates. Checks reports the `uv` lookup state.
+
+Computer Use captured Recommended and both Resources labels inline in the macOS arm64 Wails development app.
+Vite ran on port 5173 and the core ran on port 9379 in a disposable app home.
+The logical display was 2560×1440 with a 2477×1410 usable area at 2× scale.
+The detached WebKit console measured 1279×820 CSS pixels at 2× scale and showed Vite connected.
+The native captures were not exported. [Native capture steps](docs/desktop-debugging.md#verify-native-recommended-setup)
+
+Chromium 157 on kAI captured the Linux amd64 release core at 1920×1080 and 1× scale.
+The embedded-core capture shows the Linux recommendations. The separate Vite fixture captures show the fresh batch and a gated model failure.
+
+## November 19 Setup flow
+
+Setup and Resources use the same five storage cards. Setup also shows hardware, runtime candidates, and three setup steps.
+The initial authenticated page is Setup while a step is open. Dashboard opens when all three steps are done.
+Setup remains available from the navigation. A changed storage path shows the restart instructions for the Wails app or headless core.
+
+Computer Use captured the macOS arm64 Wails window inline after account creation, at Checks and Steps, and with the restart notice.
+The shell used Vite on port 5173 and the core on port 9379. A separate disposable app home covered settings changes and completed setup.
+The logical display was 2560×1440 with a 2477×1410 usable area at 2× scale.
+The capture measures 1279×851 logical pixels including the title bar. The visible content was about 1279×820.
+The native log confirmed inspector startup on the completed-setup run. The viewport estimate comes from the window capture.
+The inline captures were not exported. [Native capture steps](docs/desktop-debugging.md#verify-native-setup)
+
+On kAI, Chromium 157.0.8103.50 at 1920×1080 and 1× scale rendered the Linux amd64 release core's embedded UI.
+The browser captures showed first sign-in, the browser-specific restart notice, and all three steps done.
+
+## November 19 password policy
+
+Create account and Change password show the eight-character minimum next to the new credential field.
+Sign-in and Current password still accept existing shorter passwords.
+Computer Use captured both empty forms inline in the macOS Wails development app.
+The WebKit viewport measured 1279×820 CSS pixels at 2× scale. No native PNGs were exported.
+The [desktop receipt](docs/desktop-acceptance.md#november-19-password-policy) records the capture and validation observations.
+
+## November 18 account and API key
+
+The first desktop launch shows only Create account. A subsequent launch opens the workspace through the desktop handoff.
+An unauthenticated browser shows Sign in. The workspace, its data, and live streams wait for a session.
+
+System shows Account above its readiness cards. It includes the username, OpenAI API address, and password and key controls.
+The key is hidden until revealed. Sign out is available in a browser.
+
+The macOS arm64 Wails development app ran against local Vite and a disposable core.
+Computer Use captured the empty create form, the Account section with the key hidden, and the empty password form inline.
+The detached native WebKit inspector measured 1279×820 CSS pixels at 2× scale.
+The [desktop receipt](docs/desktop-acceptance.md#november-18-account-setup-and-restart) records the display, window, and restart observation.
+
+Playwright rendered the macOS arm64 release core in Chromium Headless Shell 159.0.8154.6, revision 1255.
+The browser viewport was 1920×1080 at 1× scale. `browser-sign-in.png` shows the empty form.
+`browser-account.png` shows the signed-in Account section with the key hidden.
+These PNGs are browser captures from the plain `bun run web:e2e` run.
+
+Playwright also ran the Linux amd64 release core on kAI with Chromium 157.0.8103.50 at 1920×1080 and 1× scale.
+Its browser captures are `wu21-linux-browser-sign-in.png` and `wu21-linux-browser-account.png`.
+They show the empty sign-in form and the Account section with the key hidden.
+
+## November 18 browser-hosted workbench
+
+The release-built headless core serves the Svelte workbench from its loopback
+origin. Resources exposes typed path fields and Save next start. Browse and the
+native recovery Quit control are available in the desktop webview.
+
+The Playwright `headless-core` project used a Darwin arm64 release core and
+disposable application data. Chromium Headless Shell rendered at 1920×1080 CSS
+pixels and 1× scale. The test exported `browser-live-route.png` after a runner
+route changed in the open Dashboard and `browser-resources.png` after saving a
+typed model folder. These are browser captures.
+
+Native Linux verification used Chromium on the amd64 kAI LXC at 1920×1080
+CSS pixels and 1× scale. The screenshot shows the Dashboard connected to the
+release-built core started by the Linux launcher. The localhost recheck used
+Chromium 157.0.8103.50 and exported `linux-localhost-dashboard.png` at 1920×1080.
+The URL used `localhost` and the launcher started the core with a `localhost` bind.
+
+The macOS Wails development session separately confirmed Browse, native folder
+picker cancellation, authenticated reload, and Quit from the application menu.
+Computer Use captured Resources inline. See the native metrics and capture
+record. [Desktop acceptance](docs/desktop-acceptance.md#november-18-single-web-ui)
+
+## November 18 LiteRT GPU embedding launch
+
+GPU embedding launches use GPU for the vision and audio encoders present in the selected model.
+Advanced options lets the operator keep either encoder on CPU and save the choices in the GPU embedding profile.
+The 740M model shows both controls, the 440M model shows the vision control, and the 270M model shows neither.
+
+Native Wails inspection captured the 740M GPU defaults and a saved vision-only CPU override.
+The rendered TUI suite verified the vision override by mouse and the audio override by keyboard.
+The [desktop acceptance receipt](docs/desktop-acceptance.md#november-18-litert-gpu-embedding-launch) records physical and native verification.
+
+## November 18 EmbeddingGemma 2 variants
+
+Resources lists the optional 270M and 440M LiteRT models alongside the 740M model.
+The legacy 300M entry is retired from the catalog.
+In Benchmarks, the 270M runner enables text input and disables file selection.
+The 440M runner enables text and PNG or JPEG files.
+
+Both runners launched on CPU in the native Wails development shell.
+The 270M text request and the 440M text-plus-PNG request each returned a 768-dimensional vector.
+Computer Use captured both result states inline.
+The [desktop acceptance receipt](docs/desktop-acceptance.md#november-18-embeddinggemma-2-variants) records the shell and display metrics.
+The [screenshot manifest](docs/screenshots/current/README.md#november-18-embeddinggemma-2-variants) records how to repeat these captures.
+
+## November 18 dependency upgrade
+
+The updated Svelte, Bits UI, Lucide, and Vite dependencies passed 88 unit tests and 65 Chromium tests.
+The native Wails development shell displayed the Dashboard and current runtime candidates in Resources.
+Resources listed LiteRT-LM 0.19.2 and llama.cpp b12359 in a fresh application home.
+The authenticated service reconnected after reload.
+The Resources model-folder dialog opened and returned to Resources on Cancel.
+Codex Computer Use captured the connected Dashboard inline.
+See [the native receipt](docs/desktop-acceptance.md#november-18-dependency-upgrade) for the viewport and capture steps.
+
+## November 7 managed probe controls
+
+Both System probe actions explicitly request managed LiteRT CPU and GPU checks.
+The selected runtime and default main model come from the server configuration.
+Missing or stale readiness does not suppress either check.
+The actions preserve the shared task, cancellation, operator overrides, and their existing failure-recording modes.
+A short description identifies the checked runtime, backends, and model.
+
+Native Wails development verification used Vite on port 5173 and the fixed core on port 9379.
+The shell used the actual managed runtime and canonical model with a disposable database and backend evidence file.
+The initial missing CPU/GPU evidence became available after Run probes completed real inference.
+Both commands returned `G0LITELLAMA_PROBE_OK` through LiteRT-LM 0.19.1.
+Computer Use captured the controls, running task, cancellation control, and completed result inline.
+The display measured 2560×1440 logical pixels; usable bounds were `(81,30,2479,1410)`.
+The detached inspector measured a 1279×820 viewport at 2× scale without horizontal overflow.
+The [repair receipt](docs/managed-probe-button-20261107.md) records final checks, preservation, and installation evidence.
+The clean installed `411049c` bundle also completed both native actions against the live backend evidence path.
+The app remains open on Dashboard with both preserved embedding runners healthy.
+The completed card retains an inherited stale progress detail; terminal status and available controls remain correct.
+
+## November 7 installed dependency upgrade
+
+Lucide Svelte advanced to 1.70.0; Tailwind CSS and its Vite integration advanced to 4.3.5.
+The component source and workspace structure retain their existing behavior.
+All 65 browser tests, 86 web unit tests, and strict type checks passed.
+The installed Wails app passed real LiteRT PNG/WAV embeddings and a llama.cpp MP4 embedding after the update.
+Each result contains 768 finite values.
+Native captures show the installed Dashboard, runtime availability, and embedding results.
+These are inline Computer Use captures, without exported PNG artifacts.
+The [installation receipt](docs/desktop-runtime-upgrade-20261107.md) records exact versions and capture provenance.
+The unlocked follow-up repeated native PNG/WAV/MP4 inference on the clean installed `83e61e3` build.
+The isolated Wails development shell passed native console, authenticated reload, and folder-chooser checks.
+WebKit measured a 1279×820 viewport at 2× scale without horizontal overflow.
+The console contained only Vite connection messages; no application errors were observed.
+The installed app remains open with both embedding runners healthy; the isolated development resources are stopped.
+
+## November 7 media embedding workflow
+
+Benchmarks now has a local tool selector.
+Retrieval benchmark remains the default and retains its fixed dataset and result behavior.
+Embeddings opens a separate card with exact runner selection, optional text, and native file selection.
+Declared modalities limit formats to PNG/JPEG, WAV, and llama.cpp MP4.
+The panel shows only formats available to the selected model.
+Each submission combines ordered parts into one joint vector.
+Files remain in memory, and navigation cancels pending work.
+The result shows its model, dimensions, selectable JSON, and Copy JSON.
+A native download action was removed because it produced no file in Wails.
+
+Native verification used Wails development mode, Vite on port 5173, and the fixed core on port 9379.
+The disposable home contained the real managed runtimes and verified EmbeddingGemma 2 artifacts.
+Native controls launched LiteRT CPU and selected the actual Golden Gate PNG and normalized spoken-poem WAV.
+Both requests returned 768-dimensional vectors.
+Copy JSON, inline empty-input validation, authenticated reload, and Quit passed.
+The final platform console showed no errors after reload.
+
+The display measured 2560×1440 logical pixels at 2× scale.
+WebKit reported a usable area of 2479×1410 at (81,30).
+The content viewport measured 1280×820 without horizontal overflow.
+The native window measured 1279×851 logical pixels, including chrome.
+Computer Use captured the empty state, image result, audio result, and validation error inline.
+No new native PNG export succeeded during this run.
+Browser captures remain browser evidence and do not replace these native observations.
+
+The deterministic TUI artifact uses actual catalog metadata and the production launch planner.
+It renders the new model, projector, mean pooling, video frame rate, and CPU offload flags.
+Its header explicitly says “Fixture only; no inference”.
+The separate rendered TUI suite passed 47 tests.
+
+![EmbeddingGemma 2 launch model render](docs/screenshots/current/tui-embeddinggemma2-launch.png)
+
+The [execution receipt](docs/multimodal-embeddings-20261107.md) records physical inference and the post-Quit relaunch audit.
+The [screenshot manifest](docs/screenshots/current/README.md) records reproduction steps and evidence boundaries.
+
+## November 7 maintenance verification
+
+The current shell uses Wails 3.1.0 and the scoped `@lucide/svelte` icon package.
+Native development verification used Vite on `127.0.0.1:5173` and the fixed core on `127.0.0.1:9379`.
+The shell ran with `G0LITELLAMA_DESKTOP_DEV=1` and the private inspector opt-in.
+All test data lived in a disposable application home.
+
+The display measured 2560×1440 logical pixels at 2× scale.
+Its usable area began at (81,30) and measured 2479×1410 logical pixels.
+The webview content viewport measured 1280×820 logical pixels without document overflow.
+Native title chrome added approximately 32 logical pixels above the webview.
+
+Native clicks created and renamed a Chat session and retained its draft through authenticated reload.
+A native rename dialog was captured inline through Computer Use.
+The palette showed the connected service and updated its theme action after keyboard execution.
+Native captures confirmed the scoped icons in navigation, Chat controls, and palette controls.
+The platform inspector showed no new errors after the final reload.
+Dependency replacement caused an earlier development hot-reload import failure; a fresh reload cleared it.
+Closing the main window hid it while the core retained its listener.
+A second launch focused that window; Cmd+Q stopped the application and removed its listener.
+
+The native WebKit inspector exported `wails-chat-maintenance.png` from `.app-shell`.
+It exported `wails-palette-maintenance.png` from `body`, which includes the sibling modal dialog.
+The PNGs measure 2562×1642 and 2562×1762 respectively.
+Their export bounds differ from the measured viewport and exclude native chrome.
+Inline Computer Use captures additionally include window chrome and the rename dialog.
+The [manifest](docs/screenshots/current/README.md) records reproducible steps and evidence limits.
+
+![Native Wails Chat with retained draft](docs/screenshots/current/wails-chat-maintenance.png)
+
+![Native Wails palette after a theme action](docs/screenshots/current/wails-palette-maintenance.png)
+
+The two new TUI PNGs use actual `Model.View().Content` at 140 columns and 40 rows.
+They measure 1432×832 pixels and demonstrate Chat and modal states with disposable fixtures.
+These are model-rendered artifacts; the separate rendered TUI suite passed 47 tests.
+The final production package also rendered Chat and the palette with the retained disposable draft.
+Its rebuilt core cancels active HTTP streams during shutdown; native Cmd+Q then exited without a deadline error.
+The [maintenance receipt](docs/maintenance-execution-20261107.md) records implementation, tests, and remaining acceptance limits.
 
 ## October 26 runtime upgrade evidence
 
@@ -259,7 +488,7 @@ The historical LiteRT Web and TUI captures show Top K `24`, Seed `0`, and Reason
 * **Mapped Project Components & Files**:
   - [web/src/features/chat/Chat.svelte](web/src/features/chat/Chat.svelte) (`.chat-tabs`, `.reasoning-row`, `.chat-conversation`, `.chat-settings`).
   - [web/e2e/shell.spec.ts](web/e2e/shell.spec.ts) verifies tab placement, default collapse, expansion, and message ordering.
-  - [tui/page_chat.go](tui/page_chat.go) (settings popup and runtime switch handling).
+  - The historical terminal client handled its settings popup in `tui/page_chat.go`.
 * **Applied Styling Details**:
   - **Layout**: `.chat-workspace` uses a flexible conversation column and a `276px` maximum settings column at Full HD.
   - **Tabs**: `.chat-tabs` uses native horizontal overflow and browser-style active tab borders.
@@ -639,7 +868,7 @@ Historical Tauri-era evidence from 2026-08-23 shows the native folder picker sav
 
 ---
 
-## Recorded TUI LiteRT Launch Control Evidence
+## Historical TUI LiteRT Launch Control Evidence
 
 ![TUI LiteRT Launch controls](docs/screenshots/litert-015/tui-litert-launch-controls.png)
 
@@ -652,9 +881,9 @@ The 1973x996 deterministic render shows the LiteRT GPU advanced catalog with GPU
   - Page controls expose the remaining thinking and thinking-budget options.
   - Mouse and keyboard actions use the same option modal and persisted profile path.
 * **Mapped Project Components & Files**:
-  - [tui/page_wizard.go](tui/page_wizard.go) renders and handles the option modal.
-  - [tui/apidata/launch_meta.go](tui/apidata/launch_meta.go) mirrors launch option metadata.
-  - [tui/wizard_profiles.go](tui/wizard_profiles.go) persists profile overrides.
+  - `tui/page_wizard.go` rendered and handled the option modal.
+  - `tui/apidata/launch_meta.go` mirrored launch option metadata.
+  - `tui/wizard_profiles.go` persisted profile overrides.
 
 ---
 

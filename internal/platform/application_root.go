@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"sync"
+
+	"g0litellama/internal/filelock"
 )
 
 const (
@@ -17,22 +19,43 @@ const (
 )
 
 type ApplicationHome struct {
-	Path         string
-	Source       string
-	DefaultPath  string
-	AppPath      string
-	AdjacentPath string
-	ConfigPath   string
-	ModelPath    string
-	ModelSource  string
+	Path              string
+	Source            string
+	DefaultPath       string
+	AppPath           string
+	AdjacentPath      string
+	ConfigPath        string
+	ModelPath         string
+	ModelSource       string
+	RuntimePath       string
+	RuntimeSource     string
+	LiteRTCachePath   string
+	LiteRTCacheSource string
+	LlamaCachePath    string
+	LlamaCacheSource  string
 }
 
 type applicationHomeConfig struct {
-	Home      string `json:"home"`
-	ModelPath string `json:"modelPath,omitempty"`
+	Home            string `json:"home"`
+	ModelPath       string `json:"modelPath,omitempty"`
+	RuntimePath     string `json:"runtimePath,omitempty"`
+	LiteRTCachePath string `json:"liteRTCachePath,omitempty"`
+	LlamaCachePath  string `json:"llamaCachePath,omitempty"`
 }
 
-var applicationHomeConfigMu sync.Mutex
+func (home ApplicationHome) SavedLiteRTCache() string {
+	if home.LiteRTCacheSource == "config" {
+		return home.LiteRTCachePath
+	}
+	return ""
+}
+
+func (home ApplicationHome) SavedLlamaCache() string {
+	if home.LlamaCacheSource == "config" {
+		return home.LlamaCachePath
+	}
+	return ""
+}
 
 // ResolveApplicationHome chooses one root for all application-owned data.
 func ResolveApplicationHome(explicitRoot string, executablePath string) (ApplicationHome, error) {
@@ -71,25 +94,98 @@ func ResolveApplicationHome(explicitRoot string, executablePath string) (Applica
 	if err := validateHomePath(resolved); err != nil {
 		return ApplicationHome{}, err
 	}
-	modelPath := filepath.Join(resolved, "models")
-	modelSource := "application home"
-	if configErr == nil && strings.TrimSpace(config.ModelPath) != "" {
-		modelPath, err = resolveStoragePath(config.ModelPath, cwd, home, "model folder")
-		if err != nil {
-			return ApplicationHome{}, err
-		}
-		modelSource = "config"
+	storage, err := config.storagePaths(cwd, home, resolved, true)
+	if err != nil {
+		return ApplicationHome{}, err
 	}
 	return ApplicationHome{
-		Path:         resolved,
-		Source:       source,
-		DefaultPath:  defaultPath,
-		AppPath:      appPath,
-		AdjacentPath: filepath.Join(filepath.Dir(appPath), applicationDirName),
-		ConfigPath:   configPath,
-		ModelPath:    modelPath,
-		ModelSource:  modelSource,
+		Path:              resolved,
+		Source:            source,
+		DefaultPath:       defaultPath,
+		AppPath:           appPath,
+		AdjacentPath:      filepath.Join(filepath.Dir(appPath), applicationDirName),
+		ConfigPath:        configPath,
+		ModelPath:         storage.model.path,
+		ModelSource:       storage.model.source,
+		RuntimePath:       storage.runtime.path,
+		RuntimeSource:     storage.runtime.source,
+		LiteRTCachePath:   storage.liteRTCache.path,
+		LiteRTCacheSource: storage.liteRTCache.source,
+		LlamaCachePath:    storage.llamaCache.path,
+		LlamaCacheSource:  storage.llamaCache.source,
 	}, nil
+}
+
+const (
+	LiteRTCacheEnv = "LITERT_LM_DIR"
+	LlamaCacheEnv  = "LLAMA_CACHE"
+)
+
+type storagePathChoice struct {
+	path   string
+	source string
+}
+
+type storagePaths struct {
+	model, runtime, liteRTCache, llamaCache storagePathChoice
+}
+
+func (config applicationHomeConfig) storagePaths(cwd, home, appHome string, useEnvironment bool) (storagePaths, error) {
+	llamaCachePath, err := filepath.Abs(defaultLlamaCachePath(home))
+	if err != nil {
+		return storagePaths{}, err
+	}
+	paths := storagePaths{
+		model:       storagePathChoice{path: filepath.Join(appHome, "models"), source: "application home"},
+		runtime:     storagePathChoice{path: appHome, source: "application home"},
+		liteRTCache: storagePathChoice{path: filepath.Join(home, ".litert-lm"), source: "runtime default"},
+		llamaCache:  storagePathChoice{path: llamaCachePath, source: "runtime default"},
+	}
+	for _, entry := range []struct {
+		value, label, env string
+		choice            *storagePathChoice
+	}{
+		{config.ModelPath, "model folder", "", &paths.model},
+		{config.RuntimePath, "runtime folder", "", &paths.runtime},
+		{config.LiteRTCachePath, "LiteRT-LM cache folder", LiteRTCacheEnv, &paths.liteRTCache},
+		{config.LlamaCachePath, "llama.cpp cache folder", LlamaCacheEnv, &paths.llamaCache},
+	} {
+		if useEnvironment && entry.env != "" {
+			if value := os.Getenv(entry.env); value != "" {
+				path, err := filepath.Abs(value)
+				if err != nil {
+					return storagePaths{}, err
+				}
+				*entry.choice = storagePathChoice{path: path, source: "environment"}
+				continue
+			}
+		}
+		if strings.TrimSpace(entry.value) == "" {
+			continue
+		}
+		path, err := resolveStoragePath(entry.value, cwd, home, entry.label)
+		if err != nil {
+			return storagePaths{}, err
+		}
+		*entry.choice = storagePathChoice{path: path, source: "config"}
+	}
+	return paths, nil
+}
+
+func defaultLlamaCachePath(home string) string {
+	// The draft-model option uses the Hugging Face hub cache.
+	for _, key := range []string{"HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"} {
+		if path := os.Getenv(key); path != "" {
+			return path
+		}
+	}
+	if hfHome := os.Getenv("HF_HOME"); hfHome != "" {
+		return filepath.Join(hfHome, "hub")
+	}
+	if xdgCache := os.Getenv("XDG_CACHE_HOME"); xdgCache != "" {
+		return filepath.Join(xdgCache, "huggingface", "hub")
+	}
+	return filepath.Join(home, ".cache", "huggingface", "hub")
 }
 
 // SaveApplicationHome saves the next-start default in the fixed bootstrap config.
@@ -106,7 +202,7 @@ func SaveApplicationHome(value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := validateSavedStoragePath(resolved, "application home"); err != nil {
+	if err := validateSavedStoragePath(resolved, "application home", false); err != nil {
 		return "", err
 	}
 	configPath := filepath.Join(home, applicationDirName, "config.json")
@@ -132,7 +228,7 @@ func SaveModelPath(value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := validateSavedStoragePath(resolved, "model folder"); err != nil {
+	if err := validateSavedStoragePath(resolved, "model folder", false); err != nil {
 		return "", err
 	}
 	configPath := filepath.Join(home, applicationDirName, "config.json")
@@ -145,8 +241,15 @@ func SaveModelPath(value string) (string, error) {
 }
 
 func updateApplicationHomeConfig(path string, update func(*applicationHomeConfig)) error {
-	applicationHomeConfigMu.Lock()
-	defer applicationHomeConfigMu.Unlock()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create application home config directory: %w", err)
+	}
+	lock, err := filelock.Acquire(path+".lock", true)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	config, err := readApplicationHomeConfig(path)
 	if err != nil {
 		return err
@@ -172,9 +275,6 @@ func readApplicationHomeConfig(path string) (applicationHomeConfig, error) {
 
 func writeApplicationHomeConfig(path string, config applicationHomeConfig) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create application home config directory: %w", err)
-	}
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return err
@@ -261,7 +361,7 @@ func validateStoragePath(path string, label string) error {
 	return nil
 }
 
-func validateSavedStoragePath(path string, label string) error {
+func validateSavedStoragePath(path string, label string, executable bool) error {
 	if err := validateStoragePath(path, label); err != nil {
 		return err
 	}
@@ -288,10 +388,20 @@ func validateSavedStoragePath(path string, label string) error {
 		return fmt.Errorf("%s %q is not writable; choose a writable directory: %w", label, path, err)
 	}
 	probeName := probe.Name()
+	var execErr error
+	if executable && runtime.GOOS != "windows" {
+		execErr = probe.Chmod(0o700)
+	}
 	closeErr := probe.Close()
+	if executable && closeErr == nil && execErr == nil {
+		execErr = checkFileExecution(probeName)
+	}
 	removeErr := os.Remove(probeName)
 	if closeErr != nil || removeErr != nil {
 		return fmt.Errorf("validate writable %s %q: %w", label, path, errors.Join(closeErr, removeErr))
+	}
+	if execErr != nil {
+		return fmt.Errorf("%s %q does not permit file execution: %w", label, path, execErr)
 	}
 	return nil
 }

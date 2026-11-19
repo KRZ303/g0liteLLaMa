@@ -7,15 +7,26 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"g0litellama/internal/control"
+	"g0litellama/internal/hardware"
+	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/runtimeinstaller"
 	"g0litellama/internal/store"
 )
 
 func TestRuntimeInstallerListRouteReportsCandidates(t *testing.T) {
+	backendConfig := filepath.Join(t.TempDir(), "backends.json")
+	if err := runtimeconfig.SetBackendResult(backendConfig, "llamacpp", "metal", runtimeconfig.BackendResult{Output: "probe failed"}); err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	if _, err := runtimeconfig.SetBackendOverride(backendConfig, "llamacpp", "metal", &disabled, 0); err != nil {
+		t.Fatal(err)
+	}
 	installer := &fakeRuntimeInstaller{
 		candidates: []runtimeinstaller.Candidate{{
 			Key:          "macos-arm64",
@@ -26,7 +37,13 @@ func TestRuntimeInstallerListRouteReportsCandidates(t *testing.T) {
 			SourceURL:    "https://example.test/llama.tar.gz",
 		}},
 	}
-	handler := New(Options{RuntimeInstaller: installer}).Handler()
+	handler := New(Options{
+		RuntimeInstaller:  installer,
+		BackendConfigPath: backendConfig,
+		HardwareCollector: fakeHardwareCollector{inventory: hardware.Inventory{
+			OS: "darwin", GPUs: []hardware.GPU{{Vendor: "Apple"}},
+		}},
+	}).Handler()
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/g0litellama/v1/runtime-installs", nil))
@@ -36,12 +53,34 @@ func TestRuntimeInstallerListRouteReportsCandidates(t *testing.T) {
 	}
 	var body struct {
 		Candidates []runtimeinstaller.Candidate `json:"candidates"`
+		UVState    string                       `json:"uvState"`
 	}
 	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if len(body.Candidates) != 1 || body.Candidates[0].Key != "macos-arm64" {
+	if body.UVState != "managed" || len(body.Candidates) != 1 ||
+		body.Candidates[0].Key != "macos-arm64" || !body.Candidates[0].Recommended {
 		t.Fatalf("body = %#v", body)
+	}
+}
+
+func TestRuntimeInstallerListKeepsCandidatesWhenHardwareDetectionFails(t *testing.T) {
+	handler := New(Options{
+		RuntimeInstaller: &fakeRuntimeInstaller{candidates: []runtimeinstaller.Candidate{
+			{Key: "linux-cpu-x64", Kind: runtimeinstaller.KindLlamaCPP, Backend: "cpu"},
+		}},
+		HardwareCollector: fakeHardwareCollector{err: errors.New("hardware detection failed")},
+	}).Handler()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/g0litellama/v1/runtime-installs", nil))
+	var body struct {
+		Candidates []runtimeinstaller.Candidate `json:"candidates"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || len(body.Candidates) != 1 || !body.Candidates[0].Recommended {
+		t.Fatalf("status = %d, candidates = %#v", rec.Code, body.Candidates)
 	}
 }
 
@@ -160,6 +199,8 @@ type fakeRuntimeInstaller struct {
 	deleted    string
 }
 
+func (f *fakeRuntimeInstaller) UVState() string { return "managed" }
+
 func (f *fakeRuntimeInstaller) List(context.Context) ([]runtimeinstaller.Candidate, error) {
 	return f.candidates, nil
 }
@@ -185,6 +226,8 @@ type blockingRuntimeInstaller struct {
 func newBlockingRuntimeInstaller() *blockingRuntimeInstaller {
 	return &blockingRuntimeInstaller{cancelled: make(chan struct{})}
 }
+
+func (b *blockingRuntimeInstaller) UVState() string { return "first-install" }
 
 func (b *blockingRuntimeInstaller) List(context.Context) ([]runtimeinstaller.Candidate, error) {
 	return []runtimeinstaller.Candidate{{Key: "macos-arm64"}}, nil

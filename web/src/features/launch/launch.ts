@@ -50,6 +50,7 @@ export interface LaunchModel {
   role: LaunchRole;
   state: string;
   required?: boolean;
+  inputModalities?: string[];
 }
 
 export interface LaunchOption {
@@ -255,12 +256,15 @@ function profileFromSelection(selection: LaunchSelection): LaunchProfile {
 export function applicableLaunchOptions(
   options: readonly LaunchOption[],
   selection: LaunchSelection,
+  model?: LaunchModel,
 ): LaunchOption[] {
   return options.filter((option) =>
     option.fixed !== true &&
     (option.runtime === '' || option.runtime === selection.runtime) &&
     (option.backends.length === 0 || option.backends.includes(selection.backend)) &&
-    (option.roles.length === 0 || option.roles.includes(selection.role)),
+    (option.roles.length === 0 || option.roles.includes(selection.role)) &&
+    (option.id !== 'vision-on-cpu' || model?.inputModalities?.includes('image') === true) &&
+    (option.id !== 'audio-on-cpu' || model?.inputModalities?.includes('audio') === true),
   );
 }
 

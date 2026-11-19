@@ -587,3 +587,82 @@ func TestLiteRTEmbeddingRejectsCommandsOtherThanTheCoreServer(t *testing.T) {
 		t.Fatal("npu LiteRT embedding runner accepted")
 	}
 }
+
+func TestEmbeddingGemma2GGUFLaunchExecutesFrozenProjectorCommand(t *testing.T) {
+	executable, argsFile := writeLlamaHelper(t)
+	modelRoot := t.TempDir()
+	model := filepath.Join(modelRoot, "embeddinggemma-2-Q8_0.gguf")
+	projector := filepath.Join(modelRoot, "mmproj-embeddinggemma-2-Q8_0.gguf")
+	for _, path := range []string{model, projector} {
+		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := launch.BuildPlan(launch.PlanInput{
+		Selection: launch.Selection{Runtime: launch.RuntimeLlamaCPP, Backend: "cpu", Role: launch.RoleEmbedding, ModelID: "embeddinggemma2-gguf", Port: freeLocalPort(t)},
+		Models:    []catalog.Entry{{ID: "embeddinggemma2-gguf", Runtime: launch.RuntimeLlamaCPP, Role: launch.RoleEmbedding, State: catalog.StatePresent, TargetPath: model, Companions: []catalog.Companion{{Filename: filepath.Base(projector), TargetPath: projector}}}},
+		Variants:  []launch.RuntimeVariant{{Name: "llama-cpu", Backend: "cpu", Executable: executable, Ready: true}},
+		PortBusy:  func(string, int) bool { return false },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{DisableDefaultLiteRT: true})
+	t.Cleanup(s.Close)
+	id, err := s.CreateRunner(RunnerSpec{
+		ID: plan.Spec.ID, Runtime: RuntimeLlamaCPP, Role: RoleEmbedding, Backend: BackendCPU,
+		Executable: executable, ModelPath: model, ModelID: plan.Spec.ModelID,
+		Host: plan.Spec.Host, Port: plan.Spec.Port, Launch: true, Command: plan.Spec.Command,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	s.stdoutTee, s.stderrTee = &output, &output
+	if err := s.StartRunner(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RestartRunner(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range strings.Split(strings.TrimSpace(readHelperArgs(t, argsFile, &output, 2)), "\n") {
+		if args != strings.Join(plan.Argv[1:], " ") {
+			t.Fatalf("started argv = %q, plan = %v", args, plan.Argv)
+		}
+	}
+	snapshot, ok := s.Runner(id)
+	if !ok || !reflect.DeepEqual(snapshot.Command, plan.Argv) {
+		t.Fatalf("runner command differs: %#v", snapshot)
+	}
+	if _, err := s.CloseRunner(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEmbeddingGemma2GGUFRejectsGenericManagedLaunch(t *testing.T) {
+	s := New(Config{DisableDefaultLiteRT: true})
+	t.Cleanup(s.Close)
+	for _, test := range []struct {
+		name, modelID string
+		launch        bool
+		command       []string
+		wantError     bool
+	}{
+		{name: "new model requires plan", modelID: "embeddinggemma2-gguf", launch: true, wantError: true},
+		{name: "whitespace cannot bypass guard", modelID: " embeddinggemma2-gguf ", launch: true, wantError: true},
+		{name: "existing generic embedding", modelID: "qwen3-embedding", launch: true},
+		{name: "external runner", modelID: "embeddinggemma2-gguf"},
+		{name: "explicit manual command", modelID: "embeddinggemma2-gguf", launch: true, command: []string{"llama-server", "--embedding"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := s.normalizeRunnerSpec(RunnerSpec{ID: "embedding", Runtime: RuntimeLlamaCPP, Role: RoleEmbedding, Backend: BackendCPU, Executable: "llama-server", ModelPath: "/models/model.gguf", ModelID: test.modelID, Host: "127.0.0.1", Port: 9483, Launch: test.launch, Upstream: "http://127.0.0.1:9483", Command: test.command}, "embedding")
+			if test.wantError {
+				if err == nil || !strings.Contains(err.Error(), "use the catalog launch plan") {
+					t.Fatalf("unplanned launch error = %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

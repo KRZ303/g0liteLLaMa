@@ -3,9 +3,6 @@
 # Local/generated dependency build output
 node_modules/
 coverage/
-.tui-test/
-tui-traces/
-/tests/tui/.bin/
 .vite/
 public/vendor/
 /web/dist/
@@ -34,7 +31,6 @@ models/*
 # Release/runtime artifacts
 dist/*
 !dist/README.md
-tui/dist/
 go.work.sum
 litert-runtimes/*
 !litert-runtimes/README.md

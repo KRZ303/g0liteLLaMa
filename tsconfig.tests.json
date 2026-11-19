@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.tooling.json",
+  "compilerOptions": {
+    // shortcut: Existing JavaScript test doubles allow implicit types and nulls; enable these checks after fully annotating their fixtures.
+    "noImplicitAny": false,
+    "strictNullChecks": false
+  },
+  "include": ["web/src/**/*.test.js", "web/src/vite-env.d.ts"]
+}

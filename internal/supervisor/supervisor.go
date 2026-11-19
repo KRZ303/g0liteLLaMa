@@ -123,6 +123,8 @@ type Config struct {
 	RestartBackoff         time.Duration
 	RestartWait            func(context.Context, time.Duration) error
 	RunnerRuntimeDir       string
+	LiteRTCacheDir         litert.CacheDir
+	LlamaCacheDir          string
 	PlatformOS             string
 	PlatformArch           string
 }
@@ -146,6 +148,7 @@ type LiteRTSettings struct {
 
 type LiteRTConfig struct {
 	Launch           bool
+	Implicit         bool
 	Executable       string
 	Host             string
 	Port             int
@@ -236,6 +239,7 @@ type RunnerSnapshot struct {
 	Host            string            `json:"host,omitempty"`
 	Port            int               `json:"port,omitempty"`
 	Launch          bool              `json:"launch"`
+	Implicit        bool              `json:"implicit,omitempty"`
 	Verbose         bool              `json:"verbose"`
 	State           State             `json:"state"`
 	PID             int               `json:"pid,omitempty"`
@@ -300,6 +304,8 @@ type Supervisor struct {
 	restartBackoff     time.Duration
 	restartWait        func(context.Context, time.Duration) error
 	runnerRuntimeDir   string
+	liteRTCacheDir     litert.CacheDir
+	llamaCacheDir      string
 	platformOS         string
 	platformArch       string
 	nextID             int
@@ -372,6 +378,8 @@ func New(config Config) *Supervisor {
 		restartBackoff:     configuredDuration(config.RestartBackoff, defaultRestartBackoff),
 		restartWait:        config.RestartWait,
 		runnerRuntimeDir:   resolveRunnerRuntimeDir(config.RunnerRuntimeDir),
+		liteRTCacheDir:     config.LiteRTCacheDir,
+		llamaCacheDir:      config.LlamaCacheDir,
 		platformOS:         firstNonEmpty(config.PlatformOS, runtime.GOOS),
 		platformArch:       firstNonEmpty(config.PlatformArch, runtime.GOARCH),
 	}
@@ -428,6 +436,7 @@ func (s *Supervisor) addDefaultLiteRTRunner(config LiteRTConfig) {
 			Host:          host,
 			Port:          port,
 			Launch:        config.Launch,
+			Implicit:      config.Implicit && !config.Launch,
 			Verbose:       config.Verbose,
 			State:         state,
 			Upstream:      upstream,
@@ -553,6 +562,10 @@ func (s *Supervisor) UpdateRunner(id string, patch RunnerPatch) error {
 	}
 	stopHealth := record.healthCancel
 	record.healthCancel = nil
+	// Cancel before replacement so the old probe cannot publish into the new record.
+	if stopHealth != nil {
+		stopHealth()
+	}
 	oldLiteRT := cloneLiteRTSettings(record.snapshot.LiteRT)
 
 	oldRole := record.snapshot.Role
@@ -575,6 +588,9 @@ func (s *Supervisor) UpdateRunner(id string, patch RunnerPatch) error {
 	record.snapshot.Host = normalized.Host
 	record.snapshot.Port = normalized.Port
 	record.snapshot.Launch = normalized.Launch
+	if normalized.Launch || patch.Upstream != "" || patch.Host != "" || patch.Port != nil {
+		record.snapshot.Implicit = false
+	}
 	record.snapshot.Verbose = record.verbose
 	record.snapshot.RestartPolicy = normalized.RestartPolicy
 	record.snapshot.LiteRT = cloneLiteRTSettings(normalized.LiteRT)
@@ -598,12 +614,7 @@ func (s *Supervisor) UpdateRunner(id string, patch RunnerPatch) error {
 	if oldLiteRT != nil && oldLiteRT.ConfigPath != "" && (normalized.LiteRT == nil || normalized.LiteRT.ConfigPath != oldLiteRT.ConfigPath) {
 		cleanupErr = removeLiteRTRuntimeDir(oldLiteRT)
 	}
-	// Stop the old monitor and publish the new record even when filesystem
-	// cleanup fails. Returning early here would strand the captured cancel and
-	// leave the record without a health monitor.
-	if stopHealth != nil {
-		stopHealth()
-	}
+	// Publish and restore monitoring even when filesystem cleanup fails.
 	s.publishStatusChange()
 	s.startHealthMonitor(record)
 	return cleanupErr
@@ -725,21 +736,22 @@ func (s *Supervisor) LegacyStatus() RuntimeStatus {
 }
 
 func (s *Supervisor) UpstreamForPath(path string) (string, bool) {
+	runner, ok := s.RoutedRunnerForPath(path)
+	return runner.Upstream, ok
+}
+
+// RoutedRunnerForPath freezes route identity and upstream under one lock.
+func (s *Supervisor) RoutedRunnerForPath(path string) (RunnerSnapshot, bool) {
 	role := Role(proxyroute.RoleForPath(path))
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	runnerID := s.routes[role]
-	record := s.runners[runnerID]
-	if record == nil {
-		return "", false
+	record := s.runners[s.routes[role]]
+	if record == nil || !isRouteable(record.snapshot.State) || record.snapshot.Upstream == "" {
+		return RunnerSnapshot{}, false
 	}
-	if !isRouteable(record.snapshot.State) || record.snapshot.Upstream == "" {
-		return "", false
-	}
-
-	return record.snapshot.Upstream, true
+	return cloneRunnerSnapshot(record.snapshot), true
 }
 
 func (s *Supervisor) StartRunner(ctx context.Context, id string) error {
@@ -1035,7 +1047,7 @@ func (s *Supervisor) startLlamaRunner(
 	}
 
 	exe := command[0]
-	version := detectExecutableVersion(exe)
+	version := detectExecutableVersion(exe, s.llamaCacheDir)
 	if !s.updateStartingRecord(record, startSeq, func(next *RunnerSnapshot) {
 		next.State = StateStarting
 		next.Executable = exe
@@ -1049,7 +1061,7 @@ func (s *Supervisor) startLlamaRunner(
 	}
 
 	processCtx := context.WithoutCancel(ctx)
-	cmd, err := commandContext(processCtx, command, snapshot)
+	cmd, err := s.commandContext(processCtx, command, snapshot)
 	if err != nil {
 		s.markStartUnavailable(record, startSeq, err)
 		return err
@@ -1120,7 +1132,7 @@ func (s *Supervisor) startLiteRTRunner(
 		command = buildLiteRTServeCommand(exe, snapshot, config.mode == RuntimeModeDebug || config.verbose)
 	}
 	exe := command[0]
-	version := litert.DetectVersion(exe)
+	version := s.liteRTCacheDir.DetectVersion(exe)
 
 	if !s.updateStartingRecord(record, startSeq, func(next *RunnerSnapshot) {
 		next.State = StateStarting
@@ -1142,7 +1154,7 @@ func (s *Supervisor) startLiteRTRunner(
 			return err
 		}
 	} else if config.importModel || snapshot.Role == RoleEmbedding {
-		err := litert.EnsureModelImportedWithHuggingFaceToken(
+		err := s.liteRTCacheDir.EnsureModelImported(
 			ctx,
 			exe,
 			modelFile,
@@ -1166,7 +1178,7 @@ func (s *Supervisor) startLiteRTRunner(
 	if len(config.commandOverride) == 0 {
 		command = buildLiteRTServeCommand(exe, snapshot, serveVerbose)
 	}
-	cmd, err := commandContext(processCtx, command, snapshot)
+	cmd, err := s.commandContext(processCtx, command, snapshot)
 	if err != nil {
 		s.markStartUnavailable(record, startSeq, err)
 		return err
@@ -1532,6 +1544,9 @@ func (s *Supervisor) applyDefaultLiteRTPatch(
 	if patch.Launch != nil {
 		record.launch = *patch.Launch
 		record.snapshot.Launch = record.launch
+	}
+	if record.launch || patch.Upstream != "" || patch.Host != "" || patch.Port > 0 {
+		record.snapshot.Implicit = false
 	}
 	if patch.Executable != "" {
 		record.executable = patch.Executable

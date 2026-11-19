@@ -10,7 +10,7 @@ var fixedFlags = map[string]bool{
 	"serve": true, "-m": true, "--model": true, "--alias": true,
 	"--host": true, "--port": true, "-dev": true, "--device": true,
 	"--embedding": true, "--pooling": true, "--reranking": true,
-	"--list-devices": true,
+	"--list-devices": true, "--mmproj": true, "--video-fps": true, "--no-mmproj-offload": true, "--n-gpu-layers": true,
 }
 
 func OptionCatalog() []Option {
@@ -27,6 +27,8 @@ func OptionCatalog() []Option {
 		{ID: "activation-data-type", Runtime: RuntimeLiteRT, Roles: []string{RoleMain}, Kind: "enum", DefaultText: "upstream default", Enums: []string{"fp32", "fp16", "int16", "int8"}, Description: "LiteRT-LM activation data type."},
 		{ID: "vision-backend", Runtime: RuntimeLiteRT, Roles: []string{RoleMain}, Kind: "enum", DefaultText: "upstream default", Enums: []string{"cpu", "gpu", "npu"}, Description: "Vision encoder backend."},
 		{ID: "audio-backend", Runtime: RuntimeLiteRT, Roles: []string{RoleMain}, Kind: "enum", DefaultText: "upstream default", Enums: []string{"cpu", "gpu", "npu"}, Description: "Audio encoder backend."},
+		{ID: "vision-on-cpu", Runtime: RuntimeLiteRT, Roles: []string{RoleEmbedding}, Backends: []string{"gpu"}, Kind: "bool", DefaultText: "off", Description: "Keep the vision encoder on CPU."},
+		{ID: "audio-on-cpu", Runtime: RuntimeLiteRT, Roles: []string{RoleEmbedding}, Backends: []string{"gpu"}, Kind: "bool", DefaultText: "off", Description: "Keep the audio encoder on CPU."},
 		{ID: "thinking", Runtime: RuntimeLiteRT, Roles: []string{RoleMain}, Kind: "bool", DefaultText: "upstream default", Description: "Default thinking mode."},
 		{ID: "thinking-budget", Runtime: RuntimeLiteRT, Roles: []string{RoleMain}, Kind: "int", DefaultText: "upstream default", Description: "Default thinking token budget."},
 		{ID: "ctx-size", Runtime: RuntimeLlamaCPP, Short: "-c", Long: "--ctx-size", Kind: "int", DefaultText: "model default", Description: "Context size. Lower values reduce KV cache memory."},
@@ -343,7 +345,7 @@ func validateOptionValue(option Option, value string) error {
 
 func fixedFlagHasValue(flag string) bool {
 	switch flag {
-	case "-m", "--model", "--alias", "--host", "--port", "-dev", "--device", "--pooling":
+	case "-m", "--model", "--alias", "--host", "--port", "-dev", "--device", "--pooling", "--mmproj", "--video-fps", "--n-gpu-layers":
 		return true
 	default:
 		return false

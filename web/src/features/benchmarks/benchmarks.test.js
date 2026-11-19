@@ -27,7 +27,9 @@ describe('benchmark workspace contracts', () => {
   test('uses typed start/read routes and explicit duration units', async () => {
     const calls = [];
     const cases = Array.from({ length: 12 }, (_, index) => ({ query: `query ${index}`, relevantDocument: index, rank: 12 - index }));
-    const api = { async request(path, init = {}) {
+    const api = {
+      /** @returns {Promise<any>} */
+      async request(path, init = {}) {
       calls.push({ path, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : undefined });
       if (init.method === 'POST') return { actionId: 'a', taskId: 't', revision: 2 };
       return { task: { id: 't', kind: 'benchmark', status: 'completed', progress: { completed: 12, total: 12, percent: 100 } }, result: {
@@ -47,7 +49,9 @@ describe('benchmark workspace contracts', () => {
   });
 
   test('rejects partial final metrics and sorts/filter rows independently of color', async () => {
-    const api = { async request() { return { result: { taskId: 't', report: { role: 'main', cases: [{ query: 'partial', rank: 1 }] } } }; } };
+    const api = {
+      /** @returns {Promise<any>} */
+      async request() { return { result: { taskId: 't', report: { role: 'main', cases: [{ query: 'partial', rank: 1 }] } } }; } };
     expect((await readBenchmark(api)).result).toBeUndefined();
     const rows = [
       { query: 'Zulu question', relevantDocument: 2, rank: 1 },

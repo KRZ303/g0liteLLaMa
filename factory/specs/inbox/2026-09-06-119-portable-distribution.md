@@ -23,28 +23,28 @@ Source commit/push authority alone does not authorize release publication.
 
 ## Scope
 
-Versioned CLI/TUI archives and SHA-256 manifests, using existing build scripts and native archive tools.
-Native Windows/Linux first-run checks on authorized targets.
-Desktop packages only for targets whose native acceptance completes.
+Versioned core archives and SHA-256 manifests, using existing build scripts and native archive tools.
+Native first-run checks with the Wails app on Windows and the headless core and browser on Linux.
+Desktop packages on macOS and Windows where native acceptance completes.
 README setup directions, artifact inventory, and concise distribution receipts.
 
 ## Requirements
 
 - WHEN an archive is prepared, THE SYSTEM SHALL bind its version and SHA-256 to the accepted source candidate.
-- THE SYSTEM SHALL package the CLI/TUI binaries and required instructions without models, runtimes, caches, credentials, or application data.
+- THE SYSTEM SHALL package the declared binaries and instructions without models, runtimes, caches, credentials, or application data.
 - WHEN archives are validated, THE SYSTEM SHALL verify their contents, extraction, checksums, and binary versions.
 - WHEN a target is claimed as usable, THE SYSTEM SHALL verify native first-run behavior on that target.
 - THE SYSTEM SHALL distinguish Windows x64 emulation from native architecture execution.
-- WHEN Linux desktop acceptance is absent, THE SYSTEM SHALL withhold a Linux desktop acceptance claim.
+- WHEN a Linux target is claimed as usable, THE SYSTEM SHALL verify the embedded web UI against the headless core on that Linux target.
 - WHEN source setup is documented, THE SYSTEM SHALL preserve architecture, glibc/musl, runtime, model, and `uv` prerequisites.
 - WHEN installation or uninstall runs, THE SYSTEM SHALL preserve external application data and model files.
 - WHEN upload is authorized, THE SYSTEM SHALL verify remote artifact hashes and links after publication.
 
 ## Acceptance Criteria
 
-- CLI/TUI archives and a SHA-256 manifest exist for the declared distribution targets.
+- Core archives and a SHA-256 manifest exist for the declared distribution targets.
 - Archive names, binary versions, source revision, and checksums agree.
-- Fresh Windows and Linux CLI/TUI runs prove launch, setup, one supported inference path, and clean shutdown on the declared architectures.
+- Fresh Windows app and Linux browser runs prove launch, setup, one supported inference path, and clean shutdown on the declared architectures.
 - Claimed desktop targets pass native build/package, installed lifecycle, and user-data preservation checks.
 - Unaccepted architectures, unsupported runtime combinations, and unavailable desktop packages are explicitly excluded.
 - The receipt records each target environment and every native command/result.

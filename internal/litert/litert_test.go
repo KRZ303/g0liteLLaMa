@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"g0litellama/internal/platform"
 )
 
 func TestBuildServeCommand(t *testing.T) {
@@ -216,15 +218,15 @@ func TestEnsureModelImportedReplacesMismatchedRegistryModel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("LITERT_TEST_REGISTRY", registry)
+	t.Setenv(platform.LiteRTCacheEnv, "")
 	exe := filepath.Join(root, "litert-lm")
 	script := `#!/bin/sh
 if [ "$1" = "list" ]; then
-  printf 'Listing models in: %s\nID SIZE MODIFIED\n%s 1 MB now\n' "$LITERT_TEST_REGISTRY" "gemma4-e2b"
+  printf 'Listing models in: %s\nID SIZE MODIFIED\n%s 1 MB now\n' "$LITERT_LM_DIR" "gemma4-e2b"
   exit 0
 fi
 if [ "$1" = "import" ]; then
-  cp "$2" "$LITERT_TEST_REGISTRY/$3/model.litertlm"
+  cp "$2" "$LITERT_LM_DIR/$3/model.litertlm"
   exit 0
 fi
 exit 1
@@ -233,7 +235,7 @@ exit 1
 		t.Fatal(err)
 	}
 
-	if err := EnsureModelImported(context.Background(), exe, wantedModel, modelID); err != nil {
+	if err := CacheDir(registry).EnsureModelImported(context.Background(), exe, wantedModel, modelID, ""); err != nil {
 		t.Fatalf("ensure model imported: %v", err)
 	}
 	contents, err := os.ReadFile(registeredModel)

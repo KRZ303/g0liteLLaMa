@@ -81,13 +81,19 @@ func buildDefaultRunnerCommand(record *runnerRecord, exe string) []string {
 	}
 }
 
-func commandContext(ctx context.Context, command []string, snapshot RunnerSnapshot) (*exec.Cmd, error) {
+func (s *Supervisor) commandContext(ctx context.Context, command []string, snapshot RunnerSnapshot) (*exec.Cmd, error) {
 	if len(command) == 0 {
 		return nil, errors.New("runner command is empty")
 	}
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	if snapshot.Backend == BackendOpenVINO && snapshot.Device != "" {
 		cmd.Env = setEnv(os.Environ(), "GGML_OPENVINO_DEVICE", snapshot.Device)
+	}
+	switch snapshot.Runtime {
+	case RuntimeLiteRT:
+		platform.SetCommandEnv(cmd, platform.LiteRTCacheEnv, string(s.liteRTCacheDir))
+	case RuntimeLlamaCPP:
+		platform.SetCommandEnv(cmd, platform.LlamaCacheEnv, s.llamaCacheDir)
 	}
 	configureManagedProcess(cmd)
 	return cmd, nil
@@ -235,11 +241,12 @@ func usesGPUBackend(backend Backend) bool {
 	}
 }
 
-func detectExecutableVersion(exe string) string {
+func detectExecutableVersion(exe, cacheDir string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	output, err := exec.CommandContext(ctx, exe, "--version").CombinedOutput()
+	cmd := platform.SetCommandEnv(exec.CommandContext(ctx, exe, "--version"), platform.LlamaCacheEnv, cacheDir)
+	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "unknown"
 	}

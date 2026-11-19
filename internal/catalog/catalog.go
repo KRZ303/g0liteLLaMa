@@ -46,6 +46,7 @@ const (
 type Entry struct {
 	ID              string `json:"id"`
 	Repo            string `json:"repo"`
+	Revision        string `json:"revision,omitempty"`
 	Filename        string `json:"filename"`
 	TargetPath      string `json:"targetPath"`
 	Runtime         string `json:"runtime"`
@@ -58,6 +59,8 @@ type Entry struct {
 	SizeBytes       int64  `json:"sizeBytes,omitempty"`
 	SHA256          string `json:"sha256"`
 	LastError       string `json:"lastError,omitempty"`
+
+	InputModalities []string `json:"inputModalities,omitempty"`
 	// Companions are extra files, such as a tokenizer, that the model needs.
 	// They share the entry's repository, download, verification, and deletion.
 	Companions []Companion `json:"companions,omitempty"`
@@ -258,30 +261,59 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		SHA256:     "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
 	})
 	catalog.add(Entry{
-		ID:         "embeddinggemma-litert",
-		Repo:       "litert-community/embeddinggemma-300m",
-		Filename:   "embeddinggemma-300M_seq512_mixed-precision.tflite",
-		TargetPath: filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-300M_seq512_mixed-precision.tflite"),
-		Runtime:    "litert",
-		Role:       "embedding",
-		Variant:    "300M-seq512",
-		SHA256:     "ad09e81557203cb0e177abf9bf8727dfe138a7d394aa0f70f0b2ed16432e121a",
+		ID:              "embeddinggemma2-270m-litert",
+		Repo:            "litert-community/embeddinggemma-2-text-270m-litert-lm",
+		Revision:        "9be6e8b90982095dc05c2bd162e4b954ee4dbac7",
+		Filename:        "embeddinggemma-2-text-270m.litertlm",
+		TargetPath:      filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-2-text-270m.litertlm"),
+		Runtime:         "litert",
+		Role:            "embedding",
+		Variant:         "270M-text",
+		InputModalities: []string{"text"},
+		SHA256:          "2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb",
+	})
+	catalog.add(Entry{
+		ID:              "embeddinggemma2-440m-litert",
+		Repo:            "litert-community/embeddinggemma-2-text-vision-440m-litert-lm",
+		Revision:        "538e6574db281b4fe17993a3212f10c73bd678c6",
+		Filename:        "embeddinggemma-2-text-vision-440m.litertlm",
+		TargetPath:      filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-2-text-vision-440m.litertlm"),
+		Runtime:         "litert",
+		Role:            "embedding",
+		Variant:         "440M-text-image",
+		InputModalities: []string{"text", "image"},
+		SHA256:          "92dcbea108899e5d6e30d919b0744f90d9967e80c67a4ab5503ac16d54f62eb0",
+	})
+
+	catalog.add(Entry{
+		ID:              "embeddinggemma2-gguf",
+		Repo:            "ggml-org/embeddinggemma-2-GGUF",
+		Revision:        "6ea3e3a309d12a4779cfda98b8c19800d2d5da71",
+		Filename:        "embeddinggemma-2-Q8_0.gguf",
+		TargetPath:      filepath.Join(modelRoot, "llamacpp", "embedding", "embeddinggemma-2-Q8_0.gguf"),
+		Runtime:         "llamacpp",
+		Role:            "embedding",
+		Variant:         "Q8_0",
+		InputModalities: []string{"text", "image", "audio", "video"},
+		SHA256:          "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135",
 		Companions: []Companion{{
-			Filename:   "sentencepiece.model",
-			TargetPath: filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-300m-sentencepiece.model"),
-			SHA256:     "d6daa52d93d7aad10e8388bd526c4e501d914b47177398d1d9621f1fe48438c7",
+			Filename:   "mmproj-embeddinggemma-2-Q8_0.gguf",
+			TargetPath: filepath.Join(modelRoot, "llamacpp", "embedding", "mmproj-embeddinggemma-2-Q8_0.gguf"),
+			SHA256:     "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8",
 		}},
 	})
+
 	// Verified at upstream revision 24d962e906c7d332c6428e71c9676855024569e2.
 	catalog.add(Entry{
-		ID:         "embeddinggemma2-litert",
-		Repo:       "litert-community/embeddinggemma-2-740m-litert-lm",
-		Filename:   "embeddinggemma-2-740m.litertlm",
-		TargetPath: filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-2-740m.litertlm"),
-		Runtime:    "litert",
-		Role:       "embedding",
-		Variant:    "740M-native",
-		SHA256:     "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+		ID:              "embeddinggemma2-litert",
+		InputModalities: []string{"text", "image", "audio"},
+		Repo:            "litert-community/embeddinggemma-2-740m-litert-lm",
+		Filename:        "embeddinggemma-2-740m.litertlm",
+		TargetPath:      filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-2-740m.litertlm"),
+		Runtime:         "litert",
+		Role:            "embedding",
+		Variant:         "740M-native",
+		SHA256:          "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
 	})
 	catalog.refresh()
 	return catalog
@@ -560,7 +592,10 @@ func resolveEntry(entry Entry, cached map[string]verifiedFile) refreshResult {
 func (c *Catalog) entriesLocked() []Entry {
 	entries := make([]Entry, 0, len(c.order))
 	for _, id := range c.order {
-		entries = append(entries, c.entries[id])
+		entry := c.entries[id]
+		entry.InputModalities = append([]string(nil), entry.InputModalities...)
+		entry.Companions = append([]Companion(nil), entry.Companions...)
+		entries = append(entries, entry)
 	}
 	return entries
 }
@@ -803,7 +838,11 @@ func (c *Catalog) huggingFaceDownloadURL(entry Entry) (string, string, string, e
 	if err != nil {
 		return "", "", "", fmt.Errorf("parse model download base URL: %w", err)
 	}
-	base.Path = strings.TrimRight(base.Path, "/") + "/" + entry.Repo + "/resolve/main/" + entry.Filename
+	revision := entry.Revision
+	if revision == "" {
+		revision = "main"
+	}
+	base.Path = strings.TrimRight(base.Path, "/") + "/" + entry.Repo + "/resolve/" + revision + "/" + entry.Filename
 	base.RawQuery = ""
 	base.Fragment = ""
 	return base.String(), "", "", nil

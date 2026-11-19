@@ -400,6 +400,7 @@ describe('streaming fetch', () => {
 });
 
 class FakeSocket {
+  /** @type {0 | 1 | 2 | 3} */
   readyState = 0;
   sent = [];
   closed = false;

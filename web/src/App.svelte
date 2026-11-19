@@ -2,6 +2,7 @@
   import {
     Activity,
     ChartNoAxesCombined,
+    ClipboardList,
     ChevronRight,
     Command,
     FileX2,
@@ -19,7 +20,7 @@
     RefreshCw,
     Search,
     X,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import {
     ApiError,
     createApiClient,
@@ -30,11 +31,15 @@
     type LogEntry,
   } from './lib/api';
   import Chat from './features/chat/Chat.svelte';
+  import SignIn from './features/account/SignIn.svelte';
   import CommandCenter from './features/command-center/CommandCenter.svelte';
   import Launch from './features/launch/Launch.svelte';
   import type { LaunchPreset } from './features/launch/launch';
   import Benchmarks from './features/benchmarks/Benchmarks.svelte';
   import Resources from './features/resources/Resources.svelte';
+  import { readRuntimeInventory } from './features/resources/resources';
+  import Setup from './features/setup/Setup.svelte';
+  import { setupSteps } from './features/setup/setup';
   import System from './features/system/System.svelte';
   import {
     boundedAppend,
@@ -64,6 +69,7 @@
     | 'Dashboard'
     | 'Chat'
     | 'Benchmarks'
+    | 'Setup'
     | 'Resources'
     | 'System';
   type DestinationGroup = 'Operate' | 'Manage';
@@ -131,6 +137,7 @@
     Dashboard: 'cyan',
     Chat: 'pink',
     Benchmarks: 'violet',
+    Setup: 'emerald',
     Resources: 'emerald',
     System: 'amber',
   };
@@ -158,6 +165,13 @@
       description: 'Retrieval and latency evidence',
     },
     {
+      name: 'Setup',
+      group: 'Manage',
+      path: '/setup',
+      icon: ClipboardList,
+      description: 'Storage folders, host checks, and first-run steps',
+    },
+    {
       name: 'Resources',
       group: 'Manage',
       path: '/resources',
@@ -178,9 +192,11 @@
   const serviceOrigin = (
     development ? (import.meta.env.VITE_G0LITELLAMA_ORIGIN ?? '') : ''
   ).replace(/\/$/, '');
+  const baseOrigin = serviceOrigin || window.location.origin;
+  const sessionClient = createApiClient({ baseOrigin });
   // Reading the session consumes the `#g0token` fragment and strips it from
   // history before any request is made.
-  const nativeDesktop = isNativeSession();
+  let nativeDesktop = isNativeSession(baseOrigin);
   const inspectorSizeKey = 'g0litellama.shell.inspector-size.v1';
   const logSizeKey = 'g0litellama.shell.log-size.v1';
   const inspectorOpenKey = 'g0litellama.shell.inspector-open.v2';
@@ -194,6 +210,9 @@
   const minLogHeight = 160;
 
   let activeDestination: DestinationName = 'Dashboard';
+  let landingPending = false;
+  let landingBusy = false;
+  let landingError = '';
   let selectedContext = 'Workspace overview';
   let inspectorOpen = false;
   let logsOpen = false;
@@ -201,7 +220,9 @@
   let logHeight = defaultLogHeight;
   let narrow = false;
   let serviceState: ServiceState = 'loading';
-  let serviceDetail = 'Checking the local desktop service.';
+  let serviceDetail = 'Checking the local core.';
+  let accountUsername: string | undefined;
+  let accountForm: 'create' | 'login' | undefined;
   let themeChoice: ThemeChoice = 'system';
   let accentChoice: AccentChoice = 'bone';
   let systemDark = true;
@@ -328,35 +349,49 @@
       maxInspectorWidth(),
     );
     logHeight = readSize(logSizeKey, defaultLogHeight, minLogHeight, maxLogHeight());
-    setDestinationFromPath();
     addActivity('Command shell initialized.', 'neutral');
-    apiClient = createApiClient({ baseOrigin: serviceOrigin || window.location.origin });
+    apiClient = createApiClient({ baseOrigin, fetch: workspaceFetch });
     if (nativeDesktop) initializeNativeDesktop();
     void connectService();
 
-    const onPopState = () => setDestinationFromPath();
+    const onPopState = () => { if (accountUsername !== undefined) setDestinationFromPath(); };
+    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) endWorkspaceSession(); };
     window.addEventListener('popstate', onPopState);
+    window.addEventListener('pageshow', onPageShow);
     window.addEventListener('resize', updateViewport);
     colorPreference.addEventListener('change', onColorPreference);
     return () => {
       window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('resize', updateViewport);
       colorPreference.removeEventListener('change', onColorPreference);
       probeController?.abort();
-      eventSubscription?.stop();
-      logSubscription?.stop();
+      stopWorkspaceStreams();
       if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
     };
   });
 
   async function connectService(): Promise<void> {
     try {
-      await establishNativeSession(serviceOrigin || window.location.origin);
+      nativeDesktop = await establishNativeSession(baseOrigin);
       await probeService(false);
     } catch {
       serviceState = 'fatal';
       serviceDetail = 'The desktop session could not be established. Restart the desktop shell.';
     }
+  }
+
+  async function workspaceFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const response = await fetch(input, init);
+    if (response.status === 401) endWorkspaceSession();
+    return response;
+  }
+
+  function endWorkspaceSession(): void {
+    if (accountUsername === undefined) return;
+    accountUsername = undefined;
+    stopWorkspaceStreams();
+    window.location.reload();
   }
 
   function clamp(value: number, minimum: number, maximum: number): number {
@@ -474,6 +509,7 @@
   }
 
   function setDestinationFromPath(): void {
+    landingPending = false;
     if (window.location.pathname === '/launch') {
       activeDestination = 'Dashboard';
       selectedContext = 'Launch runner';
@@ -495,6 +531,7 @@
   }
 
   function navigate(destination: DestinationName, context = 'Workspace overview'): void {
+    landingPending = false;
     const next = destinations.find((item) => item.name === destination)!;
     if (window.location.pathname !== next.path) history.pushState({}, '', next.path);
     activeDestination = destination;
@@ -503,6 +540,7 @@
   }
 
   async function openLaunchModal(preset: LaunchPreset = {}, updatePath = true): Promise<void> {
+    landingPending = false;
     launchTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     launchPreset = { ...preset };
     launchModalOpen = true;
@@ -698,23 +736,28 @@
 
   async function refreshWorkspace(): Promise<void> {
     await refreshCoordinator.refreshAll();
+    void resolveLanding();
   }
 
-  async function reconnectAfterReset(): Promise<void> {
+  function stopWorkspaceStreams(): void {
     eventSubscription?.stop();
     logSubscription?.stop();
     eventSubscription = undefined;
     logSubscription = undefined;
+  }
+
+  async function reconnectAfterReset(): Promise<void> {
+    stopWorkspaceStreams();
     durableActivities = [];
     selectedActivityRevision = undefined;
     await probeService(true);
   }
 
   function startWorkspaceStreams(): void {
-    if (apiClient === undefined || eventSubscription !== undefined) return;
-    const baseOrigin = serviceOrigin || window.location.origin;
+    if (accountUsername === undefined || eventSubscription !== undefined) return;
     eventSubscription = subscribeEvents({
       baseOrigin,
+      fetch: workspaceFetch,
       onEvent: (event) => {
         if (durableActivities.some((item) => item.revision === event.revision)) return;
         durableActivities = [
@@ -750,6 +793,7 @@
     const targets = targetsForCause(rawTargets, cause, workspaceSnapshot?.tasks ?? []);
     if (apiClient === undefined || targets.length === 0) return;
     await refreshCoordinator.refreshTargets(targets);
+    void resolveLanding();
   }
 
   async function runRunnerAction(
@@ -854,31 +898,98 @@
     return nativeBridge === undefined ? null : nativeBridge.selectDirectory();
   }
 
+  async function resolveLanding(): Promise<void> {
+    const signal = probeController?.signal;
+    if (!landingPending || landingBusy || signal?.aborted || serviceState !== 'online' || apiClient === undefined) return;
+    if (workspaceSnapshot === undefined) {
+      landingError = 'Workspace data could not be loaded.';
+      return;
+    }
+    landingBusy = true;
+    try {
+      const [, model, runner] = setupSteps(workspaceSnapshot, []);
+      const candidates = model.done && runner.done ? (await readRuntimeInventory(apiClient, signal)).candidates : [];
+      if (!landingPending || signal?.aborted) return;
+      if (setupSteps(workspaceSnapshot, candidates).some(({ done }) => !done)) {
+        history.replaceState({}, '', '/setup');
+        setDestinationFromPath();
+      }
+      landingPending = false;
+    } catch (error) {
+      if (landingPending && !signal?.aborted) {
+        landingError = error instanceof Error ? `Setup checks could not be loaded: ${error.message}` : 'Setup checks could not be loaded.';
+      }
+    } finally {
+      landingBusy = false;
+    }
+  }
+
   async function probeService(manual: boolean): Promise<void> {
     if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
     probeController?.abort();
-    probeController = new AbortController();
+    const controller = new AbortController();
+    probeController = controller;
     serviceState = manual ? 'reconnecting' : 'loading';
-    serviceDetail = manual ? 'Re-establishing the local session.' : 'Checking the local desktop service.';
+    serviceDetail = manual && nativeDesktop ? 'Re-establishing the local session.' : 'Checking the local core.';
     try {
-      if (apiClient === undefined) throw new Error('API client is not initialized');
-      const body = await apiClient.request<{ ok?: unknown }>('/g0litellama/v1/health', {
-        headers: { accept: 'application/json' },
-        signal: probeController.signal,
+      const account = await sessionClient.request<{ configured: boolean; username?: string }>('/g0litellama/v1/account', {
+        signal: controller.signal,
       });
-      if (body.ok !== true) {
+      if (controller.signal.aborted) return;
+      if (account?.configured === false && nativeDesktop) {
+        if (accountUsername !== undefined) {
+          endWorkspaceSession();
+          return;
+        }
+        accountForm = 'create';
+        return;
+      }
+      if (account?.configured !== true || typeof account.username !== 'string' || account.username === '') {
         serviceState = 'fatal';
-        serviceDetail = 'Health response was invalid. Reload the shell or restart the desktop companion.';
+        serviceDetail = 'The core returned an invalid account response. Reload the shell or restart the core.';
+        return;
+      }
+      const firstConnection = accountUsername === undefined;
+      const signedIn = accountForm !== undefined;
+      accountUsername = account.username;
+      accountForm = undefined;
+      if (firstConnection) {
+        if (signedIn && window.location.pathname !== '/') history.replaceState({}, '', '/');
+        const chooseLanding = window.location.pathname === '/';
+        setDestinationFromPath();
+        landingPending = chooseLanding;
+        landingError = '';
+      }
+      const body = await sessionClient.request<{ ok?: unknown }>('/g0litellama/v1/health', {
+        headers: { accept: 'application/json' },
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (body.ok !== true) {
+        landingPending = false;
+        serviceState = 'fatal';
+        serviceDetail = nativeDesktop
+          ? 'Health response was invalid. Reload the shell or restart the desktop companion.'
+          : 'Health response was invalid. Reload the page or restart the core.';
         addActivity('Service returned an invalid health response.', 'danger');
         return;
       }
       serviceState = 'online';
-      serviceDetail = 'Authenticated same-origin service connected.';
-      addActivity('Desktop service connected.', 'success');
+      serviceDetail = nativeDesktop ? 'Authenticated same-origin service connected.' : 'Local core connected.';
+      addActivity(nativeDesktop ? 'Desktop service connected.' : 'Local core connected.', 'success');
       void refreshWorkspace().then(startWorkspaceStreams);
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (controller.signal.aborted) return;
+      landingPending = false;
       if (error instanceof ApiError && error.status === 401) {
+        if (accountUsername !== undefined) {
+          endWorkspaceSession();
+          return;
+        }
+        if (!nativeDesktop) {
+          accountForm = 'login';
+          return;
+        }
         serviceState = 'unauthorized';
         serviceDetail = 'Desktop session expired. Retry after the companion restores access.';
         addActivity('Desktop session requires renewal.', 'warning');
@@ -898,7 +1009,7 @@
       }
       serviceState = 'offline';
       serviceDetail = 'Local service cannot be reached. Automatic reconnect is scheduled.';
-      addActivity('Desktop service disconnected.', 'danger');
+      addActivity(nativeDesktop ? 'Desktop service disconnected.' : 'Local core disconnected.', 'danger');
       reconnectTimer = window.setTimeout(() => void probeService(true), 1500);
     }
   }
@@ -1113,7 +1224,7 @@
   }
 
   function onGlobalKey(event: KeyboardEvent): void {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === 'k') {
+    if (accountUsername !== undefined && (event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === 'k') {
       event.preventDefault();
       void openPalette();
     }
@@ -1122,6 +1233,55 @@
 
 <svelte:window onkeydown={onGlobalKey} />
 
+{#snippet serviceBanner()}
+  {#if serviceState !== 'online'}
+    <section class={`service-banner service-${serviceState}`} role="status" aria-live="polite" aria-atomic="true">
+      <span class="service-state-mark" aria-hidden="true"></span>
+      <div>
+        <strong>{serviceState}</strong>
+        <p>{serviceDetail}</p>
+      </div>
+      {#if nativeDesktop && serviceState === 'fatal'}
+        <div class="native-recovery-actions">
+          <button type="button" onclick={() => void copyNativeDiagnostics()}>Copy diagnostics</button>
+          <button type="button" onclick={() => void quitNativeApplication()}>Quit</button>
+          {#if nativeDiagnosticsCopied}
+            <p class="native-copy-status" role="status">{nativeDiagnosticsCopied}</p>
+          {/if}
+        </div>
+      {:else if serviceState !== 'loading' && serviceState !== 'reconnecting'}
+        <button type="button" onclick={serviceAction}>
+          <RefreshCw size={17} aria-hidden="true" />
+          {serviceActionLabel()}
+        </button>
+      {/if}
+    </section>
+  {/if}
+{/snippet}
+
+{#if accountForm !== undefined}
+  <SignIn create={accountForm === 'create'} api={sessionClient} onComplete={() => probeService(false)} />
+{:else if accountUsername === undefined}
+  <main class="grid min-h-dvh place-items-center px-8" aria-label="Service connection">
+    <div class="w-full max-w-2xl">
+      {@render serviceBanner()}
+      {#if development && serviceState === 'unauthorized' && serviceOrigin !== ''}
+        <form class="development-session" onsubmit={(event) => void exchangeDevelopmentCapability(event)}>
+          <label for="development-capability">One-time development capability</label>
+          <input
+            id="development-capability"
+            bind:value={developmentCapability}
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+          <button type="submit" disabled={exchangingCapability}>Exchange capability</button>
+        </form>
+      {/if}
+    </div>
+  </main>
+{:else}
 <a class="skip-link" href="#main-content">Skip to workspace</a>
 
 <div
@@ -1172,7 +1332,7 @@
 
   <header class="topbar">
     <div class="topbar-context min-w-0">
-      <h1>{activeDestination}</h1>
+      <h1>{landingPending ? 'Checking setup' : activeDestination}</h1>
       <p>{activeDestinationRecord.description}</p>
     </div>
 
@@ -1239,43 +1399,7 @@
   </header>
 
   <main id="main-content" class="workspace min-w-0" tabindex="-1" data-hue={workspaceHues[activeDestination]}>
-    {#if serviceState !== 'online'}
-      <section class={`service-banner service-${serviceState}`} role="status" aria-live="polite" aria-atomic="true">
-        <span class="service-state-mark" aria-hidden="true"></span>
-        <div>
-          <strong>{serviceState}</strong>
-          <p>{serviceDetail}</p>
-        </div>
-        {#if nativeDesktop && serviceState === 'fatal'}
-          <div class="native-recovery-actions">
-            <button type="button" onclick={() => void copyNativeDiagnostics()}>Copy diagnostics</button>
-            <button type="button" onclick={() => void quitNativeApplication()}>Quit</button>
-            {#if nativeDiagnosticsCopied}
-              <p class="native-copy-status" role="status">{nativeDiagnosticsCopied}</p>
-            {/if}
-          </div>
-        {:else if serviceState !== 'loading' && serviceState !== 'reconnecting'}
-          <button type="button" onclick={serviceAction}>
-            <RefreshCw size={17} aria-hidden="true" />
-            {serviceActionLabel()}
-          </button>
-        {/if}
-        {#if development && serviceState === 'unauthorized' && serviceOrigin !== ''}
-          <form class="development-session" onsubmit={(event) => void exchangeDevelopmentCapability(event)}>
-            <label for="development-capability">One-time development capability</label>
-            <input
-              id="development-capability"
-              bind:value={developmentCapability}
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-              required
-            />
-            <button type="submit" disabled={exchangingCapability}>Exchange capability</button>
-          </form>
-        {/if}
-      </section>
-    {/if}
+    {@render serviceBanner()}
 
     <!--
       Chat mounts lazily on first navigation and then stays mounted, hidden
@@ -1303,7 +1427,12 @@
       </div>
     {/if}
 
-    {#if activeDestination === 'Dashboard'}
+    {#if landingPending}
+      <section class="workspace-empty" aria-live="polite">
+        <p>{landingError || 'Checking setup steps…'}</p>
+        {#if landingError}<button class="btn-secondary" type="button" disabled={landingBusy} onclick={() => void refreshWorkspace()}>Retry setup checks</button>{/if}
+      </section>
+    {:else if activeDestination === 'Dashboard'}
       <CommandCenter
         api={apiClient}
         snapshot={workspaceSnapshot}
@@ -1331,6 +1460,17 @@
         onActivity={addActivity}
         onAnnounce={announce}
       />
+    {:else if activeDestination === 'Setup'}
+      <Setup
+        api={apiClient}
+        snapshot={workspaceSnapshot}
+        onBrowse={nativeDesktop ? browseNativeDirectory : undefined}
+        onQuit={nativeDesktop ? quitNativeApplication : undefined}
+        onNavigate={navigatePath}
+        onRefresh={refreshWorkspace}
+        onActivity={addActivity}
+        onAnnounce={announce}
+      />
     {:else if activeDestination === 'Resources'}
       <Resources
         api={apiClient}
@@ -1338,6 +1478,7 @@
         focusRuntime={resourceRuntimeFocus}
         taskBusy={taskInFlight}
         onBrowse={nativeDesktop ? browseNativeDirectory : undefined}
+        onQuit={nativeDesktop ? quitNativeApplication : undefined}
         onCancelTask={(id) => void cancelTask(id)}
         onRefresh={refreshWorkspace}
         onActivity={addActivity}
@@ -1346,6 +1487,10 @@
     {:else if activeDestination === 'System'}
       <System
         api={apiClient}
+        username={accountUsername}
+        apiAddress={new URL('/v1', baseOrigin).href}
+        desktop={nativeDesktop}
+        onSignOut={endWorkspaceSession}
         snapshot={workspaceSnapshot}
         taskBusy={taskInFlight}
         onCancelTask={(id) => void cancelTask(id)}
@@ -1636,3 +1781,4 @@
     </div>
   </div>
 </dialog>
+{/if}

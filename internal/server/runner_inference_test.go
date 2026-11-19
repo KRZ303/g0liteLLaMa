@@ -385,7 +385,7 @@ func TestRunnerTargetedInferenceRejectsMalformedAndOversizedBodies(t *testing.T)
 		status int
 	}{
 		{name: "malformed", body: []byte(`{"model":`), status: http.StatusBadRequest},
-		{name: "oversized", body: append([]byte(`{"input":"`), append(bytes.Repeat([]byte("x"), maxNativeRequestBytes), []byte(`"}`)...)...), status: http.StatusRequestEntityTooLarge},
+		{name: "oversized", body: append([]byte(`{"input":"`), append(bytes.Repeat([]byte("x"), maxEmbeddingRequestBytes), []byte(`"}`)...)...), status: http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()

@@ -15,9 +15,7 @@ import (
 	"time"
 )
 
-// bootReadinessBudget mirrors the parent's sidecarReadinessTimeout
-// (tui/cmd/g0litellama-tui/sidecar.go). Readiness must land well inside it even
-// when the managed runtime takes minutes to load.
+// Keep readiness independent of the managed runtime's model load time.
 const bootReadinessBudget = 5 * time.Second
 
 // bootSyncBuffer is a concurrency-safe io.Writer so a draining goroutine and
@@ -103,13 +101,11 @@ func reserveEphemeralPort(t *testing.T) int {
 
 func bootStalledRuntimeConfig(t *testing.T, emitReadiness bool) Config {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	home := isolatedBootRoot(t)
 	return Config{
 		Mode:               ModeHeadless,
 		Addr:               "127.0.0.1:0",
-		AppRoot:            t.TempDir(),
+		AppRoot:            home,
 		AllowEphemeralPort: true,
 		LaunchRuntime:      true,
 		RuntimeExe:         writeNoisyStalledRuntime(t, t.TempDir()),

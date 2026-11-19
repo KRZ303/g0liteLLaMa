@@ -45,10 +45,6 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && !s.isAllowedOrigin(origin) {
-		http.Error(w, "origin is not allowed", http.StatusForbidden)
-		return
-	}
 	if !isWebSocketUpgrade(r) {
 		http.Error(w, "websocket upgrade required", http.StatusBadRequest)
 		return
@@ -62,7 +58,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	subprotocol, subprotocolRejected := s.webSocketDesktopSubprotocol(r)
 	if subprotocolRejected {
-		writeDesktopUnauthorized(w)
+		writeUnauthorized(w)
 		return
 	}
 
@@ -76,6 +72,8 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	stopClosing := context.AfterFunc(r.Context(), func() { _ = conn.Close() })
+	defer stopClosing()
 	if !s.registerWebSocket(conn) {
 		return
 	}
@@ -201,6 +199,12 @@ func (s *Server) serveWebSocket(ctx context.Context, reader *bufio.Reader, write
 		default:
 			_ = writer.sendError("unsupported websocket frame")
 			continue
+		}
+		if session := requestLogin(connCtx); session != nil {
+			record, err := s.account.Load()
+			if err != nil || session.ctx.Err() != nil || connCtx.Err() != nil || record.SessionVersion() != session.version {
+				return
+			}
 		}
 
 		var message wsClientMessage

@@ -1,0 +1,189 @@
+package runtimeinstaller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"g0litellama/internal/platform"
+)
+
+const (
+	managedUVVersion = "0.13.9"
+	managedUVRelease = "https://github.com/astral-sh/uv/releases/download/" + managedUVVersion + "/"
+)
+
+// The asset checksums come from the official uv 0.13.9 release.
+var managedUVAssets = map[string]struct{ name, checksum string }{
+	"darwin/arm64":  {"uv-aarch64-apple-darwin.tar.gz", "5aeca67f2283f75235de40d0bd9c0a5bbc5fce23b6d48b3bf9fa1b2db08382ca"},
+	"linux/arm64":   {"uv-aarch64-unknown-linux-gnu.tar.gz", "0797542018e541a9288855df555c8077eed06f7a47d206362030480e8ecc9f3d"},
+	"linux/amd64":   {"uv-x86_64-unknown-linux-gnu.tar.gz", "a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5"},
+	"windows/amd64": {"uv-x86_64-pc-windows-msvc.zip", "edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb"},
+}
+
+// UVState reports how the next LiteRT install will find uv.
+func (i *Installer) UVState() string {
+	_, state := i.findUV()
+	return state
+}
+
+func (i *Installer) findUV() (string, string) {
+	if path, err := i.lookupPath("uv"); err == nil && path != "" {
+		return path, "path"
+	}
+	if path := i.managedUV(); path != "" {
+		return path, "managed"
+	}
+	return "", "first-install"
+}
+
+func (i *Installer) managedUV() string {
+	root := filepath.Join(i.root, "uv")
+	dir := filepath.Join(root, managedUVVersion)
+	for _, folder := range []string{root, dir} {
+		if info, err := os.Lstat(folder); err != nil || !info.IsDir() {
+			return ""
+		}
+	}
+	path := filepath.Join(dir, executableNameForOS("uv", i.goos))
+	if !isUVExecutable(path, i.goos) {
+		return ""
+	}
+	return path
+}
+
+func (i *Installer) uvForInstall(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if path, _ := i.findUV(); path != "" {
+		return path, nil
+	}
+	host := i.goos + "/" + i.goarch
+	asset, exists := managedUVAssets[host]
+	var err error
+	if exists {
+		archive := Archive{URL: managedUVRelease + asset.name, SHA256: asset.checksum}
+		executable := executableNameForOS("uv", i.goos)
+		if i.goos == "windows" {
+			archive.Archive = "zip"
+		} else {
+			archive.Archive = "tar.gz"
+			executable = filepath.Join(strings.TrimSuffix(asset.name, ".tar.gz"), executable)
+		}
+		var path string
+		path, err = i.installManagedUV(ctx, archive, executable)
+		if err == nil {
+			return path, nil
+		}
+	} else {
+		err = fmt.Errorf("no pinned uv release for %s", host)
+	}
+	return "", fmt.Errorf("managed uv installation failed. Install uv manually using Astral's uv installation instructions: %w", err)
+}
+
+func (i *Installer) installManagedUV(ctx context.Context, archive Archive, executable string) (string, error) {
+	if err := os.MkdirAll(i.root, 0o755); err != nil {
+		return "", err
+	}
+	stage, err := os.MkdirTemp(i.root, ".uv-install-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(stage)
+	client := *i.httpClient
+	client.CheckRedirect = checkUVRedirect
+	asset, err := download(ctx, &client, stage, archive)
+	if err != nil {
+		return "", err
+	}
+	extracted := filepath.Join(stage, "archive")
+	if err := extractArchive(asset, archive.Archive, extracted); err != nil {
+		return "", err
+	}
+	source := filepath.Join(extracted, executable)
+	if !isUVExecutable(source, i.goos) {
+		return "", errors.New("verified uv archive has no uv executable")
+	}
+	publish := filepath.Join(stage, "publish")
+	if err := os.Mkdir(publish, 0o755); err != nil {
+		return "", err
+	}
+	name := filepath.Base(source)
+	if err := os.Rename(source, filepath.Join(publish, name)); err != nil {
+		return "", err
+	}
+	root := filepath.Join(i.root, "uv")
+	if err := os.Mkdir(root, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
+		return "", errors.New("managed uv folder must be a directory")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	target := filepath.Join(root, managedUVVersion)
+	if err := os.Rename(publish, target); err != nil {
+		// Another app can publish the same pinned version to a shared runtime folder.
+		if existing := i.managedUV(); existing != "" {
+			return existing, nil
+		}
+		return "", err
+	}
+	return filepath.Join(target, name), nil
+}
+
+func isUVExecutable(path, goos string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0 &&
+		(goos == "windows" || platform.ExecutableModeOK(info.Mode()))
+}
+
+func checkUVRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 || req.URL.Scheme != "https" || req.URL.User != nil ||
+		req.URL.Host != "release-assets.githubusercontent.com" {
+		return errors.New("uv download redirected outside the GitHub release asset service")
+	}
+	return nil
+}
+
+func (i *Installer) checkLiteRTLinux(ctx context.Context) error {
+	if i.goos != "linux" || runtime.GOOS != "linux" {
+		return nil
+	}
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	getconf := "/usr/bin/getconf"
+	if _, err := os.Stat(getconf); err != nil {
+		getconf = "getconf"
+	}
+	version, err := exec.CommandContext(probe, getconf, "GNU_LIBC_VERSION").Output()
+	if err == nil && supportsLiteRTLibc(string(version)) {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.New("managed LiteRT-LM on Linux requires glibc 2.27 or newer")
+}
+
+func supportsLiteRTLibc(version string) bool {
+	fields := strings.Fields(version)
+	if len(fields) != 2 || fields[0] != "glibc" {
+		return false
+	}
+	majorText, minorText, _ := strings.Cut(fields[1], ".")
+	minorText, _, _ = strings.Cut(minorText, ".")
+	major, majorErr := strconv.Atoi(majorText)
+	minor, minorErr := strconv.Atoi(minorText)
+	return majorErr == nil && minorErr == nil && (major > 2 || (major == 2 && minor >= 27))
+}

@@ -11,9 +11,32 @@ import (
 	"testing"
 	"time"
 
+	"g0litellama/internal/platform"
 	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/runtimeinstaller"
 )
+
+func TestRuntimeProbeEnvironmentsUseTheMatchingCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell helper is Unix-specific")
+	}
+	t.Setenv(platform.LiteRTCacheEnv, "")
+	t.Setenv(platform.LlamaCacheEnv, "")
+	root := t.TempDir()
+	liteRTCache := filepath.Join(root, "LiteRT cache")
+	llamaCache := filepath.Join(root, "llama cache")
+	prober := New(Config{LiteRTCacheDir: liteRTCache, LlamaCacheDir: llamaCache})
+	shell := []string{"-c", `printf '%s|%s' "${LITERT_LM_DIR-}" "${LLAMA_CACHE-}"`}
+	for kind, want := range map[runtimeinstaller.Kind]string{
+		runtimeinstaller.KindLiteRT:   liteRTCache + "|",
+		runtimeinstaller.KindLlamaCPP: "|" + llamaCache,
+	} {
+		got, err := prober.runRuntimeCommand(t.Context(), kind, "/bin/sh", shell)
+		if err != nil || got != want {
+			t.Errorf("probe %q cache environment = %q, %v, want %q", kind, got, err, want)
+		}
+	}
+}
 
 func TestCustomProbeCannotCreateAuthoritativeEvidence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime-config", "backends.json")
@@ -246,7 +269,7 @@ func TestVersionProbeRemainsDiagnosticWithoutCreatingEvidence(t *testing.T) {
 	prober := New(Config{
 		BackendConfigPath: path,
 		RunCommand: func(context.Context, string, []string) (string, error) {
-			return "litert-lm 0.18.1", nil
+			return "litert-lm 0.19.2", nil
 		},
 	})
 
@@ -263,7 +286,7 @@ func TestVersionProbeRemainsDiagnosticWithoutCreatingEvidence(t *testing.T) {
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if result, ok := status.Result("litert", "gpu"); !ok || result.Output != "litert-lm 0.18.1" {
+	if result, ok := status.Result("litert", "gpu"); !ok || result.Output != "litert-lm 0.19.2" {
 		t.Fatalf("version diagnostic = %#v ok=%v", result, ok)
 	}
 	if _, ok := status.AuthoritativeResult("litert", "gpu"); ok {
@@ -479,7 +502,7 @@ func managedRuntimeFixture(t *testing.T, root, modelID string) ManagedRuntime {
 		Identity: runtimeinstaller.ManagedLiteRTIdentity{
 			Candidate: candidate, Generation: generation,
 			GenerationReceipt: identity(receipt), PatchedEngine: identity(engine), CompatibilityReceipt: identity(compatibility),
-			RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1",
+			RuntimeVersion: "0.19.2", APIVersion: "0.19.2", BuilderVersion: "0.19.2",
 		},
 	}
 }

@@ -8,6 +8,7 @@
 
 const TOKEN_KEY = 'g0token';
 const TOKEN_VALUE = /^[A-Za-z0-9_-]{43}$/;
+const NATIVE_ORIGIN_KEY = 'g0litellama.desktop.origin';
 
 let consumed = false;
 let storedToken = '';
@@ -48,19 +49,33 @@ export function nativeSessionHeaders(): Record<string, string> {
   return token === '' ? {} : { Authorization: `Bearer ${token}` };
 }
 
-export function isNativeSession(): boolean {
-  return nativeSessionToken() !== '' ||
-    (typeof document !== 'undefined' && document.cookie.split(';').some(
-      (cookie) => cookie.trim() === 'g0litellama_desktop=1',
-    ));
+export function isNativeSession(baseOrigin: string): boolean {
+  if (nativeSessionToken() !== '') return true;
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem(NATIVE_ORIGIN_KEY) === baseOrigin;
+  } catch {
+    return false;
+  }
 }
 
 /** Establish the cookie before starting HTTP, SSE, or WebSocket consumers. */
-export async function establishNativeSession(baseOrigin: string, fetcher: typeof fetch = fetch): Promise<void> {
+export async function establishNativeSession(baseOrigin: string, fetcher: typeof fetch = fetch): Promise<boolean> {
   const token = nativeSessionToken();
-  if (token === '') return;
+  if (token === '') return isNativeSession(baseOrigin);
   const response = await fetcher(new URL('/g0litellama/v1/desktop/session', baseOrigin), {
     method: 'POST', credentials: 'include', headers: nativeSessionHeaders(),
   });
+  if (response.status === 404) {
+    storedToken = '';
+    return false;
+  }
   if (!response.ok) throw new Error('The desktop session could not be established. Restart the desktop shell.');
+  try {
+    // Cookies span ports. Keep the nonsecret UI marker in this webview and bind it to the core origin.
+    window.sessionStorage.setItem(NATIVE_ORIGIN_KEY, baseOrigin);
+  } catch {
+    // The current document can still use its fragment handoff.
+  }
+  return true;
 }

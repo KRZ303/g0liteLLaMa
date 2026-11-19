@@ -21,14 +21,14 @@ class LoopFactoryCLITest(unittest.TestCase):
         self.spec.write_text(
             """---
 id: chat-clickable-streaming
-title: Clickable streaming chat TUI
+title: Clickable streaming chat
 status: inbox
 verification:
   - go test ./...
-  - bun run e2e:tui
+  - bun run web:e2e
 ---
 
-# Clickable streaming chat TUI
+# Clickable streaming chat
 
 ## Goal
 

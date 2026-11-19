@@ -84,6 +84,7 @@ type runnerSnapshotResponse struct {
 	Host            string                  `json:"host,omitempty"`
 	Port            int                     `json:"port,omitempty"`
 	Launch          bool                    `json:"launch"`
+	Implicit        bool                    `json:"implicit,omitempty"`
 	Verbose         bool                    `json:"verbose"`
 	State           string                  `json:"state"`
 	PID             int                     `json:"pid,omitempty"`
@@ -192,6 +193,7 @@ func runnerSnapshotResponseFromControl(snapshot control.RunnerSnapshot) runnerSn
 		Host:            snapshot.Host,
 		Port:            snapshot.Port,
 		Launch:          snapshot.Launch,
+		Implicit:        snapshot.Implicit,
 		Verbose:         snapshot.Verbose,
 		State:           snapshot.State,
 		PID:             snapshot.PID,

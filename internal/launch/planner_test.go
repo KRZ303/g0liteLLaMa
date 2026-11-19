@@ -206,7 +206,7 @@ func TestBuildPlanCreatesNativeLiteRTEmbeddingServer(t *testing.T) {
 	input.Selection.ModelID = "embeddinggemma2-litert"
 	input.Selection.Backend = "gpu"
 	input.Selection.OptionOverrides = map[string]string{"cpu-thread-count": "4"}
-	input.Models = []catalog.Entry{{ID: "embeddinggemma2-litert", Runtime: RuntimeLiteRT, Role: RoleEmbedding, State: catalog.StatePresent, TargetPath: "/models/embeddinggemma-2-740m.litertlm"}}
+	input.Models = []catalog.Entry{{ID: "embeddinggemma2-litert", Runtime: RuntimeLiteRT, Role: RoleEmbedding, State: catalog.StatePresent, TargetPath: "/models/embeddinggemma-2-740m.litertlm", InputModalities: []string{"text", "image", "audio"}}}
 	plan, err := BuildPlan(input)
 	if err != nil {
 		t.Fatal(err)
@@ -216,8 +216,52 @@ func TestBuildPlanCreatesNativeLiteRTEmbeddingServer(t *testing.T) {
 		t.Fatalf("native embedding command = %#v", plan)
 	}
 	settings := plan.Spec.LiteRT
-	if settings == nil || settings.Backend != "gpu" || settings.CPUThreadCount != 4 || settings.VisionBackend != "cpu" || settings.AudioBackend != "cpu" {
+	if settings == nil || settings.Backend != "gpu" || settings.CPUThreadCount != 4 || settings.VisionBackend != "gpu" || settings.AudioBackend != "gpu" {
 		t.Fatalf("native embedding settings = %#v", settings)
+	}
+}
+
+func TestBuildPlanLiteRTEmbeddingMediaBackends(t *testing.T) {
+	t.Parallel()
+	full := []string{"text", "image", "audio"}
+	for _, tt := range []struct {
+		name, backend string
+		modalities    []string
+		overrides     map[string]string
+		vision, audio string
+	}{
+		{"GPU defaults", "gpu", full, nil, "gpu", "gpu"},
+		{"GPU with CPU vision", "gpu", full, map[string]string{"vision-on-cpu": "true"}, "cpu", "gpu"},
+		{"GPU with CPU audio", "gpu", full, map[string]string{"audio-on-cpu": "true"}, "gpu", "cpu"},
+		{"GPU with both on CPU", "gpu", full, map[string]string{"vision-on-cpu": "true", "audio-on-cpu": "on"}, "cpu", "cpu"},
+		{"GPU with explicit off", "gpu", full, map[string]string{"vision-on-cpu": "off", "audio-on-cpu": "false"}, "gpu", "gpu"},
+		{"GPU text and image", "gpu", []string{"text", "image"}, nil, "gpu", "cpu"},
+		{"GPU text only", "gpu", []string{"text"}, nil, "cpu", "cpu"},
+		{"CPU defaults", "cpu", full, nil, "cpu", "cpu"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			input := litertPlanInput()
+			input.Selection.Role = RoleEmbedding
+			input.Selection.Backend = tt.backend
+			input.Selection.OptionOverrides = tt.overrides
+			input.Selection.ModelID = "embeddinggemma2-litert"
+			input.Models = []catalog.Entry{{
+				ID: input.Selection.ModelID, Runtime: RuntimeLiteRT, Role: RoleEmbedding, State: catalog.StatePresent,
+				TargetPath: "/models/embeddinggemma-2-740m.litertlm", InputModalities: tt.modalities,
+			}}
+			input.Selection = SelectionFromProfile(ProfileFromSelection(input.Selection))
+			plan, err := BuildPlan(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := plan.Spec.LiteRT
+			if settings == nil || settings.Backend != tt.backend || settings.VisionBackend != tt.vision || settings.AudioBackend != tt.audio {
+				t.Fatalf("embedding settings = %#v, want %s text, %s vision, %s audio", settings, tt.backend, tt.vision, tt.audio)
+			}
+			if slices.Contains(settings.UpstreamDefaults, "visionBackend") || slices.Contains(settings.UpstreamDefaults, "audioBackend") {
+				t.Fatalf("expected explicit media backends, got %#v", settings.UpstreamDefaults)
+			}
+		})
 	}
 }
 
@@ -689,4 +733,132 @@ func (c *capturingRunnerController) RestartRunner(context.Context, string) (cont
 }
 func (c *capturingRunnerController) CloseRunner(context.Context, string) (control.RunnerSnapshot, error) {
 	return control.RunnerSnapshot{}, nil
+}
+
+func embeddingGemma2GGUFPlanInput() PlanInput {
+	input := llamaPlanInput("cpu", "")
+	input.Selection.Role, input.Selection.ModelID = RoleEmbedding, "embeddinggemma2-gguf"
+	input.Models = []catalog.Entry{{ID: "embeddinggemma2-gguf", Runtime: RuntimeLlamaCPP, Role: RoleEmbedding, State: catalog.StatePresent, TargetPath: "/models/embeddinggemma-2-Q8_0.gguf", InputModalities: []string{"text", "image", "audio", "video"}, Companions: []catalog.Companion{{Filename: "mmproj-embeddinggemma-2-Q8_0.gguf", TargetPath: "/models/mmproj-embeddinggemma-2-Q8_0.gguf"}}}}
+	return input
+}
+
+func TestBuildPlanOwnsEmbeddingGemma2GGUFProjectorAndPooling(t *testing.T) {
+	input := embeddingGemma2GGUFPlanInput()
+	plan, err := BuildPlan(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := strings.Join(plan.Argv, " ")
+	for _, want := range []string{"--embedding --pooling mean", "--mmproj /models/mmproj-embeddinggemma-2-Q8_0.gguf", "--video-fps 1", "--n-gpu-layers 0", "--no-mmproj-offload"} {
+		if !strings.Contains(command, want) {
+			t.Fatalf("command missing %q: %s", want, command)
+		}
+	}
+	if !reflect.DeepEqual(plan.Argv, plan.Spec.Command) {
+		t.Fatalf("frozen command differs: %#v", plan)
+	}
+	parsed, err := ParseCommandArgs(plan.Argv, input.Selection)
+	if err != nil || len(parsed.CustomArgs) != 0 {
+		t.Fatalf("parse planner flags: %#v, %v", parsed, err)
+	}
+	for _, custom := range [][]string{{"--mmproj", "/models/other.gguf"}, {"--mmproj=/models/other.gguf"}, {"--video-fps", "2"}, {"--video-fps=2"}, {"--no-mmproj-offload"}, {"--n-gpu-layers", "99"}} {
+		input.Selection.CustomArgs = custom
+		if _, err := BuildPlan(input); err == nil || !strings.Contains(err.Error(), "fixed by the launch plan") {
+			t.Fatalf("custom override accepted: %v: %v", custom, err)
+		}
+	}
+	input.Selection.CustomArgs = nil
+	input.Selection.ModelID, input.Models[0].ID = "qwen3-embedding", "qwen3-embedding"
+	input.Models[0].Companions = nil
+	legacy, err := BuildPlan(input)
+	if err != nil || !strings.Contains(strings.Join(legacy.Argv, " "), "--pooling last") || slices.Contains(legacy.Argv, "--mmproj") || slices.Contains(legacy.Argv, "--video-fps") {
+		t.Fatalf("legacy embedding changed: %#v, %v", legacy, err)
+	}
+}
+
+func TestBuildPlanRejectsInvalidEmbeddingGemma2Projector(t *testing.T) {
+	for _, companion := range []catalog.Companion{{}, {Filename: "other.gguf", TargetPath: "/models/mmproj-embeddinggemma-2-Q8_0.gguf"}, {Filename: "mmproj-embeddinggemma-2-Q8_0.gguf", TargetPath: "/outside/mmproj-embeddinggemma-2-Q8_0.gguf"}} {
+		input := embeddingGemma2GGUFPlanInput()
+		input.Models[0].Companions = []catalog.Companion{companion}
+		if _, err := BuildPlan(input); err == nil || !strings.Contains(err.Error(), "projector") {
+			t.Fatalf("projector accepted: %#v: %v", companion, err)
+		}
+	}
+	input := embeddingGemma2GGUFPlanInput()
+	input.Models[0].Companions = nil
+	if _, err := BuildPlan(input); err == nil || !strings.Contains(err.Error(), "projector") {
+		t.Fatalf("missing projector accepted: %v", err)
+	}
+}
+
+func TestServiceFreezesEmbeddingGemma2ProjectorAndRejectsChanges(t *testing.T) {
+	input := embeddingGemma2GGUFPlanInput()
+	service := NewService(Config{})
+	plan, err := service.PlanWith(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Model.Companions[0].TargetPath = "/changed/projector.gguf"
+	plan.Model.InputModalities[0] = "changed"
+	consumed, err := service.ConsumeWith(plan.ID, input)
+	if err != nil || consumed.Model.Companions[0].TargetPath != "/models/mmproj-embeddinggemma-2-Q8_0.gguf" || consumed.Model.InputModalities[0] != "text" {
+		t.Fatalf("frozen metadata = %#v, %v", consumed, err)
+	}
+	plan, err = service.PlanWith(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Models[0].Companions[0].TargetPath = "/changed/projector.gguf"
+	if _, err := service.ConsumeWith(plan.ID, input); !errors.Is(err, ErrPlanStale) {
+		t.Fatalf("changed projector consume = %v", err)
+	}
+}
+
+func TestConsumeRejectsRemovedEmbeddingGemma2Projector(t *testing.T) {
+	input := embeddingGemma2GGUFPlanInput()
+	root := t.TempDir()
+	input.Models[0].TargetPath = filepath.Join(root, "embeddinggemma-2-Q8_0.gguf")
+	input.Models[0].Companions[0].TargetPath = filepath.Join(root, "mmproj-embeddinggemma-2-Q8_0.gguf")
+	input.Variants[0].Executable = filepath.Join(root, "llama-server")
+	for _, path := range []string{input.Variants[0].Executable, input.Models[0].TargetPath, input.Models[0].Companions[0].TargetPath} {
+		if err := os.WriteFile(path, []byte("fixture"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := NewService(Config{})
+	plan, err := service.PlanWith(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateArtifacts(plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(input.Models[0].Companions[0].TargetPath); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := service.beginConsume(plan.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.consumeValidated(plan.ID, stored, input, true); !errors.Is(err, ErrPlanStale) {
+		t.Fatalf("removed projector consume = %v", err)
+	}
+}
+
+func TestEmbeddingGemma2MetalPlanKeepsProjectorOffloadDefault(t *testing.T) {
+	input := llamaPlanInput("metal", "MTL0")
+	input.Selection.Role, input.Selection.ModelID = RoleEmbedding, "embeddinggemma2-gguf"
+	input.Models = embeddingGemma2GGUFPlanInput().Models
+	plan, err := BuildPlan(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(plan.Argv, "--no-mmproj-offload") || slices.Contains(plan.Argv, "--n-gpu-layers") {
+		t.Fatalf("Metal offload changed: %v", plan.Argv)
+	}
+	for _, want := range []string{"--mmproj", "--video-fps"} {
+		if !slices.Contains(plan.Argv, want) {
+			t.Fatalf("Metal plan missing %s: %v", want, plan.Argv)
+		}
+	}
 }

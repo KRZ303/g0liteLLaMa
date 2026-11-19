@@ -10,6 +10,8 @@ import {
 export const DEFAULT_MAX_STREAM_CHUNK_BYTES = 64 * 1024;
 export const DEFAULT_MAX_STREAM_LINE_BYTES = 64 * 1024;
 
+export class StreamLimitError extends RangeError {}
+
 export interface StreamingFetchOptions {
   baseOrigin: string;
   path: string;
@@ -84,7 +86,7 @@ export async function* streamLines(
     let start = 0;
     for (let index = 0; index < chunk.byteLength; index += 1) {
       if (chunk[index] !== 0x0a) continue;
-      if (carry.byteLength + index - start > limit) throw new RangeError(`stream line exceeds ${limit} bytes`);
+      if (carry.byteLength + index - start > limit) throw new StreamLimitError(`stream line exceeds ${limit} bytes`);
       const line = joinBytes(carry, chunk.subarray(start, index));
       const end = line.at(-1) === 0x0d ? line.byteLength - 1 : line.byteLength;
       yield decoder.decode(line.subarray(0, end));
@@ -92,7 +94,7 @@ export async function* streamLines(
       start = index + 1;
     }
     if (carry.byteLength + chunk.byteLength - start > limit) {
-      throw new RangeError(`stream line exceeds ${limit} bytes`);
+      throw new StreamLimitError(`stream line exceeds ${limit} bytes`);
     }
     carry = joinBytes(carry, chunk.subarray(start));
   }

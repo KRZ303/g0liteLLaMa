@@ -16,6 +16,7 @@ type LiteRTMultimodalConfig struct {
 	ModelID          string
 	HuggingFaceToken string
 	ImportModel      bool
+	CacheDir         litert.CacheDir
 }
 
 func RunLiteRTMultimodal(
@@ -37,12 +38,13 @@ func RunLiteRTMultimodal(
 		huggingFaceToken = strings.TrimSpace(config.HuggingFaceToken)
 	}
 	if config.ImportModel {
-		if err := litert.EnsureModelImportedWithHuggingFaceToken(ctx, exe, config.ModelFile, runModelID, huggingFaceToken); err != nil {
+		if err := config.CacheDir.EnsureModelImported(ctx, exe, config.ModelFile, runModelID, huggingFaceToken); err != nil {
 			return MultimodalRunResponse{}, err
 		}
 	}
 
 	text, err := litert.RunOnce(ctx, exe, litert.RunRequest{
+		CacheDir:                        config.CacheDir,
 		ModelID:                         runModelID,
 		Backend:                         request.Backend,
 		VisionBackend:                   request.VisionBackend,

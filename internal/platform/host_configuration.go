@@ -26,18 +26,25 @@ type HostDerivedPath struct {
 }
 
 type HostConfiguration struct {
-	ApplicationHome HostPathSetting `json:"applicationHome"`
-	ModelFolder     HostPathSetting `json:"modelFolder"`
-	Database        HostDerivedPath `json:"database"`
-	LiteRTRuntimes  HostDerivedPath `json:"liteRTRuntimes"`
-	LlamaRuntimes   HostDerivedPath `json:"llamaRuntimes"`
-	BackendConfig   HostDerivedPath `json:"backendConfig"`
-	ConfigPath      string          `json:"configPath"`
+	ApplicationHome                     HostPathSetting `json:"applicationHome"`
+	ModelFolder                         HostPathSetting `json:"modelFolder"`
+	RuntimeFolder                       HostPathSetting `json:"runtimeFolder"`
+	LiteRTCacheFolder                   HostPathSetting `json:"liteRTCacheFolder"`
+	LlamaCacheFolder                    HostPathSetting `json:"llamaCacheFolder"`
+	RuntimeFolderFollowsApplicationHome bool            `json:"runtimeFolderFollowsApplicationHome"`
+	Database                            HostDerivedPath `json:"database"`
+	LiteRTRuntimes                      HostDerivedPath `json:"liteRTRuntimes"`
+	LlamaRuntimes                       HostDerivedPath `json:"llamaRuntimes"`
+	BackendConfig                       HostDerivedPath `json:"backendConfig"`
+	ConfigPath                          string          `json:"configPath"`
 }
 
 type HostConfigurationUpdate struct {
-	ApplicationHome *string `json:"applicationHome,omitempty"`
-	ModelFolder     *string `json:"modelFolder,omitempty"`
+	ApplicationHome   *string `json:"applicationHome,omitempty"`
+	ModelFolder       *string `json:"modelFolder,omitempty"`
+	RuntimeFolder     *string `json:"runtimeFolder,omitempty"`
+	LiteRTCacheFolder *string `json:"liteRTCacheFolder,omitempty"`
+	LlamaCacheFolder  *string `json:"llamaCacheFolder,omitempty"`
 }
 
 type HostConfigurationOptions struct {
@@ -74,54 +81,81 @@ func (s *HostConfigurationService) Update(update HostConfigurationUpdate) (HostC
 	if s == nil {
 		return HostConfiguration{}, fmt.Errorf("host configuration is not configured")
 	}
-	if update.ApplicationHome == nil && update.ModelFolder == nil {
-		return HostConfiguration{}, fmt.Errorf("%w: applicationHome or modelFolder is required", ErrInvalidHostConfiguration)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.save(update); err != nil {
+		return HostConfiguration{}, err
+	}
+	return s.read()
+}
+
+// Save writes new choices without resolving current paths so a stale choice can be repaired.
+func (s *HostConfigurationService) Save(update HostConfigurationUpdate) error {
+	if s == nil {
+		return fmt.Errorf("host configuration is not configured")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.save(update)
+}
 
+func (s *HostConfigurationService) save(update HostConfigurationUpdate) error {
+	if update == (HostConfigurationUpdate{}) {
+		return fmt.Errorf("%w: at least one storage folder is required", ErrInvalidHostConfiguration)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return HostConfiguration{}, fmt.Errorf("user home dir: %w", err)
+		return fmt.Errorf("user home dir: %w", err)
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
-		return HostConfiguration{}, fmt.Errorf("get current directory: %w", err)
+		return fmt.Errorf("get current directory: %w", err)
 	}
-	var applicationHome, modelFolder string
-	if update.ApplicationHome != nil {
-		applicationHome, err = resolveSavedPath(*update.ApplicationHome, cwd, home, "application home")
+	var paths applicationHomeConfig
+	for _, field := range []struct {
+		value      *string
+		resolved   *string
+		label      string
+		executable bool
+	}{
+		{update.ApplicationHome, &paths.Home, "application home", false},
+		{update.ModelFolder, &paths.ModelPath, "model folder", false},
+		{update.RuntimeFolder, &paths.RuntimePath, "runtime folder", true},
+		{update.LiteRTCacheFolder, &paths.LiteRTCachePath, "LiteRT-LM cache folder", false},
+		{update.LlamaCacheFolder, &paths.LlamaCachePath, "llama.cpp cache folder", false},
+	} {
+		if field.value == nil {
+			continue
+		}
+		*field.resolved, err = resolveSavedPath(*field.value, cwd, home, field.label)
 		if err == nil {
-			err = validateSavedStoragePath(applicationHome, "application home")
+			err = validateSavedStoragePath(*field.resolved, field.label, field.executable)
 		}
 		if err != nil {
-			return HostConfiguration{}, fmt.Errorf("%w: %v", ErrInvalidHostConfiguration, err)
-		}
-	}
-	if update.ModelFolder != nil {
-		modelFolder, err = resolveSavedPath(*update.ModelFolder, cwd, home, "model folder")
-		if err == nil {
-			err = validateSavedStoragePath(modelFolder, "model folder")
-		}
-		if err != nil {
-			return HostConfiguration{}, fmt.Errorf("%w: %v", ErrInvalidHostConfiguration, err)
+			return fmt.Errorf("%w: %v", ErrInvalidHostConfiguration, err)
 		}
 	}
 	configPath := s.options.Current.ConfigPath
 	if configPath == "" {
 		configPath = filepath.Join(home, applicationDirName, "config.json")
 	}
-	if err := updateApplicationHomeConfig(configPath, func(config *applicationHomeConfig) {
-		if update.ApplicationHome != nil {
-			config.Home = applicationHome
+	return updateApplicationHomeConfig(configPath, func(config *applicationHomeConfig) {
+		if paths.Home != "" {
+			config.Home = paths.Home
 		}
-		if update.ModelFolder != nil {
-			config.ModelPath = modelFolder
+		if paths.ModelPath != "" {
+			config.ModelPath = paths.ModelPath
 		}
-	}); err != nil {
-		return HostConfiguration{}, err
-	}
-	return s.read()
+		if paths.RuntimePath != "" {
+			config.RuntimePath = paths.RuntimePath
+		}
+		if paths.LiteRTCachePath != "" {
+			config.LiteRTCachePath = paths.LiteRTCachePath
+		}
+		if paths.LlamaCachePath != "" {
+			config.LlamaCachePath = paths.LlamaCachePath
+		}
+	})
 }
 
 func (s *HostConfigurationService) SaveApplicationHome(path string) (string, error) {
@@ -159,32 +193,43 @@ func (s *HostConfigurationService) read() (HostConfiguration, error) {
 			return HostConfiguration{}, err
 		}
 	}
-	savedModel := filepath.Join(savedHome, "models")
-	if strings.TrimSpace(config.ModelPath) != "" {
-		savedModel, err = resolveStoragePath(config.ModelPath, cwd, home, "model folder")
-		if err != nil {
-			return HostConfiguration{}, err
-		}
+	saved, err := config.storagePaths(cwd, home, savedHome, false)
+	if err != nil {
+		return HostConfiguration{}, err
 	}
 	applicationOverride := current.Source == "flag" || current.Source == "environment"
 	databaseSource := fallbackHostSource(s.options.DatabaseSource, "application home")
-	llamaSource := fallbackHostSource(s.options.LlamaRuntimeSource, "application home")
+	runtimeSource := "application home"
+	if current.RuntimeSource == "config" {
+		runtimeSource = "runtime folder"
+	}
+	llamaSource := fallbackHostSource(s.options.LlamaRuntimeSource, runtimeSource)
 	backendSource := fallbackHostSource(s.options.BackendConfigSource, "application home")
+	runtimePath := fallbackHostSource(current.RuntimePath, current.Path)
 	return HostConfiguration{
 		ApplicationHome: HostPathSetting{
 			Current: current.Path, SavedNextStart: savedHome, Source: fallbackHostSource(current.Source, "default"),
 			OverrideActive: applicationOverride, RestartRequired: !sameHostPath(current.Path, savedHome),
 		},
-		ModelFolder: HostPathSetting{
-			Current: current.ModelPath, SavedNextStart: savedModel, Source: fallbackHostSource(current.ModelSource, "application home"),
-			RestartRequired: !sameHostPath(current.ModelPath, savedModel),
-		},
-		Database:       HostDerivedPath{Path: s.options.DatabasePath, Source: databaseSource, OverrideActive: databaseSource == "environment"},
-		LiteRTRuntimes: HostDerivedPath{Path: filepath.Join(current.Path, "litert-runtimes"), Source: "application home"},
-		LlamaRuntimes:  HostDerivedPath{Path: s.options.LlamaRuntimeRoot, Source: llamaSource, OverrideActive: llamaSource == "environment"},
-		BackendConfig:  HostDerivedPath{Path: s.options.BackendConfigPath, Source: backendSource, OverrideActive: backendSource == "environment"},
-		ConfigPath:     configPath,
+		ModelFolder:                         hostStorageChoice(current.ModelPath, current.ModelSource, saved.model),
+		RuntimeFolder:                       hostStorageChoice(runtimePath, current.RuntimeSource, saved.runtime),
+		LiteRTCacheFolder:                   hostStorageChoice(fallbackHostSource(current.LiteRTCachePath, filepath.Join(home, ".litert-lm")), current.LiteRTCacheSource, saved.liteRTCache),
+		LlamaCacheFolder:                    hostStorageChoice(fallbackHostSource(current.LlamaCachePath, defaultLlamaCachePath(home)), current.LlamaCacheSource, saved.llamaCache),
+		RuntimeFolderFollowsApplicationHome: saved.runtime.source != "config",
+		Database:                            HostDerivedPath{Path: s.options.DatabasePath, Source: databaseSource, OverrideActive: databaseSource == "environment"},
+		LiteRTRuntimes:                      HostDerivedPath{Path: filepath.Join(runtimePath, "litert-runtimes"), Source: runtimeSource},
+		LlamaRuntimes:                       HostDerivedPath{Path: s.options.LlamaRuntimeRoot, Source: llamaSource, OverrideActive: llamaSource == "environment"},
+		BackendConfig:                       HostDerivedPath{Path: s.options.BackendConfigPath, Source: backendSource, OverrideActive: backendSource == "environment"},
+		ConfigPath:                          configPath,
 	}, nil
+}
+
+func hostStorageChoice(path string, source string, saved storagePathChoice) HostPathSetting {
+	override := source == "environment"
+	return HostPathSetting{
+		Current: path, SavedNextStart: saved.path, Source: fallbackHostSource(source, saved.source),
+		OverrideActive: override, RestartRequired: (!override || saved.source == "config") && !sameHostPath(path, saved.path),
+	}
 }
 
 func fallbackHostSource(value, fallback string) string {

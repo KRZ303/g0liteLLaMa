@@ -1,7 +1,7 @@
 # Desktop Debugging
 
-This guide covers the Wails v3 shell in `desktop/wails`. The removed Tauri MCP
-bridge and port `9223` do not connect to this shell.
+This guide covers the browser and the Wails v3 shell in `desktop/wails`.
+Use Wails on macOS and Windows. Use the headless core with a browser on Linux.
 
 ## Available paths
 
@@ -10,6 +10,30 @@ bridge and port `9223` do not connect to this shell.
 - Codex Computer Use can inspect, operate, and capture the native Wails window.
 - The headless lifecycle script checks process and listener ownership, not UI behavior.
 - Wails' optional `mcp` build tag is not configured or required by this repository.
+
+## Verify the browser target
+
+Run from the repository root:
+
+```bash
+bun install --frozen-lockfile
+bun run web:e2e --project=headless-core
+```
+
+Playwright builds a release core, creates a disposable account, and signs in. To reuse
+a current release build, run:
+
+```bash
+scripts/build-release.sh dist
+G0LITELLAMA_E2E_RELEASE_DIR=dist bun run web:e2e --project=headless-core
+```
+
+Open Resources, type an absolute model folder path, and select Save next start.
+Confirm the saved value. Check that Browse and Quit are absent. Record the
+browser, viewport, scale, and release build in the capture receipt.
+
+Capture the empty Sign in form before entering credentials. Sign in with the disposable account.
+Open System and capture Account with the key hidden. Keep credential traces, video, and failure captures disabled.
 
 ## Start development
 
@@ -56,14 +80,46 @@ arbitrary shell deadline, and native Quit remains available during startup.
 5. Confirm the inspector belongs to the running Wails window.
 6. Inspect the console, network requests, and changed UI state.
 7. Reload the webview and confirm that the service reconnects.
-8. Confirm that native folder selection remains available after reload.
+8. Open Resources and verify that Browse remains available after reload.
+9. Open the tray menu and verify that Quit remains available.
 
 The initial URL fragment is stripped before API consumers start. The page posts
 its bearer token to `/g0litellama/v1/desktop/session`. The server sets an
-HttpOnly SameSite=Strict session cookie and the nonsecret
-`g0litellama_desktop=1` marker. Reload uses the cookie, so losing the fragment
-must not produce an authentication failure. The token must not appear in
-browser storage, query strings, or logs.
+HttpOnly SameSite=Strict session cookie. The webview stores the core origin in
+session storage for native controls. Reload uses the cookie for authentication.
+Keep the token out of browser storage, query strings, and logs.
+
+### Verify native account states
+
+Start Wails and Vite with a new disposable application home. Use the platform inspector to check the settled viewport.
+Capture the empty Create account form as `wails-create-account`. Confirm the workspace is absent.
+Close the inspector before entering credentials. Create a disposable account.
+Open System. Capture the Account section as `wails-account`, with the API key hidden.
+Open Change password and capture its empty fields as `wails-account-password`. Close the form.
+Quit the shell, then start it again with the same application home. Confirm the workspace opens without signing in.
+Keep the key and password out of screenshots, inspector output, and the capture receipt.
+For the password policy check, capture the eight-character hint next to Password on Create account.
+Open Change password and capture the same hint next to New password. Keep both fields empty in the capture.
+
+### Verify native Setup
+
+Start Wails and Vite with a fresh application home. Create a disposable account.
+Confirm that Setup opens with five storage cards, three checks, and three open steps.
+Capture the settled page as `wails-setup-first-start`.
+Save a disposable model folder. Confirm that the current path and saved path differ.
+Capture `wails-setup-restart` with Restart required, Quit, and “Start the app again to apply.”
+Select Quit. Restart the shell and confirm that the saved folder is current.
+With an installed runtime, a catalog model, and a runner, confirm that Dashboard opens after restart.
+Open Setup from the navigation and confirm that all three steps are done.
+
+### Verify native recommended setup
+
+Start Wails and Vite with a disposable home and runtime folder. Omit `uv` from the shell's `PATH`.
+Open Setup. Scroll to Checks and Recommended.
+Confirm the `uv` state, the recommended runtimes and models, and the available Install recommended button.
+Capture the section as `wails-setup-recommended` before starting downloads.
+Open Resources. Confirm the Recommended labels on the runtime candidates.
+Capture the Runtimes cards as `wails-resources-recommended`.
 
 On macOS, the normal development webview context menu exposes Reload. Safari
 can inspect an inspectable webview. To open the local Wails inspector on
@@ -76,9 +132,8 @@ G0LITELLAMA_DESKTOP_DEV=1 G0LITELLAMA_DESKTOP_INSPECTOR=1 ./bin/g0litellama-desk
 ```
 
 Keep Vite running with the fixed core origin. The inspector flag enables
-`OpenInspectorOnStartup` only when `G0LITELLAMA_DESKTOP_DEV=1`. Do not expect
-Inspect Element in the default macOS context menu. Linux uses WebKitGTK
-inspector; Windows uses WebView2 DevTools. Release shells omit
+`OpenInspectorOnStartup` only when `G0LITELLAMA_DESKTOP_DEV=1`. The default
+macOS context menu offers Reload. Windows uses WebView2 DevTools. Release shells omit
 `private_mac_apis`, use `production,webassets`, and disable developer tools.
 
 ## Native capture with Codex Computer Use
@@ -115,6 +170,25 @@ redaction must not change persisted data or conceal a defect.
 The capture path is available; availability alone does not establish a pass.
 Record completed observations and limits in `docs/desktop-acceptance.md`.
 
+## Reproduce managed probe captures
+
+Use disposable database and backend evidence paths when checking missing readiness against existing runtimes and models.
+Set `G0LITELLAMA_DB_PATH` and `RUNTIME_BACKEND_CONFIG` before starting the development shell.
+Preserve the actual model, runtime selection, and registry link.
+Verify that the registered main model resolves to the configured canonical file before probing.
+
+1. Open System and scroll to Backend probes.
+2. Capture the description and both available action buttons.
+3. Select Run probes and capture the running task and Cancel probe control.
+4. Wait for completion and confirm fresh CPU/GPU evidence in the readiness matrix.
+5. Select Run and mark failed and confirm the same managed checks complete.
+6. Check the inspector console and reload the authenticated service.
+7. Capture the completed task and CPU/GPU readiness.
+
+Use stable state names `wails-system-managed-probes-idle`, `wails-system-managed-probes-running`, and `wails-system-managed-probes-completed`.
+Record inline captures separately from exported PNG files.
+The [November 7 receipt](managed-probe-button-20261107.md) records the actual completed observations.
+
 ## Automated checks
 
 ```bash
@@ -127,11 +201,10 @@ bun run web:e2e
 ```
 
 The desktop module check runs vet, race tests, and a production build without
-generated frontend assets. It reports a skip when native libraries are absent.
-The lifecycle script builds the shell, uses a temporary application home, and
-asserts one process, one listener, and clean SIGTERM shutdown. It does not
-verify window, tray, dialog, or Cmd+Q behavior. Native Linux requires `gtk4` and
-`webkitgtk-6.0`; a prerequisite skip is not acceptance.
+generated frontend assets on a supported host. The macOS lifecycle script
+builds the shell and uses a temporary application home. It checks one process,
+one listener, and clean SIGTERM shutdown. Use native inspection for the window,
+tray, dialog, and Cmd+Q behavior.
 
 ## Security and cleanup
 

@@ -14,6 +14,165 @@ Unprefixed desktop files remain historical Tauri captures.
 `wails-dashboard.png` is the October 29 native Wails capture described below.
 Signing, notarization, updater, store, telemetry, and autostart claims are absent.
 
+## November 19 Recommended setup
+
+The macOS arm64 Wails app showed the first-install `uv` state, five missing items, and the enabled Install recommended button.
+Resources marked both Apple Silicon candidates as recommended.
+Separate Chromium fixtures exercised the batch and individual retry. [Guided setup capture provenance](../g0litellama_ui_analysis_report.md#november-19-recommended-setup)
+
+## November 19 Setup flow
+
+On macOS arm64, the Wails development app opened Setup after account creation.
+With a runtime present and no models or runners, only the runtime step was done.
+After saving a model folder, the native restart control quit the shell. A restart applied the saved folder.
+With an installed runtime, a catalog model, and a saved runner, Wails opened Dashboard. Setup showed all three steps done.
+The UI report records the inline captures, display, viewport estimate, and separate Linux browser evidence. [Setup capture provenance](../g0litellama_ui_analysis_report.md#november-19-setup-flow)
+
+## November 19 password policy
+
+The macOS arm64 Wails development app used Vite on port 5173 and a disposable core on port 9379.
+Create account showed the eight-character requirement and kept the form open after a short submission.
+Creating the disposable account with a valid password opened the connected Dashboard.
+System showed the requirement beside New password. The Current password field had no minimum-length hint.
+
+Computer Use captured both empty forms inline. The API key stayed hidden. No native PNGs were exported.
+The detached WebKit inspector measured a 1279×820 CSS viewport on a 2560×1440 logical display at 2× scale.
+The usable screen area measured 2479×1410 logical pixels. The native window measured 1279×851.
+
+## November 18 account setup and restart
+
+The macOS arm64 Wails development shell ran with `private_mac_apis`, Vite on port 5173, and the core on port 9379.
+It used a disposable application home and database. The first window showed only Create account.
+Submitting the form opened the connected Dashboard. The next launch opened the Dashboard directly.
+System showed the username and OpenAI API address. It offered Change password and key controls with the key hidden.
+Change password opened an empty form with two secure fields. The native Account section had no Sign out control.
+
+Computer Use captured first launch, Account, and the empty password form inline. No native PNG was exported.
+The display was 2560×1440 logical pixels at 2× scale. Native usable bounds were `(81,0,2479,1410)`.
+The native window measured 1279×851. The detached WebKit inspector measured the content viewport at 1279×820 CSS pixels.
+Both app runs exited through Cmd+Q. The account file had mode `0600`.
+
+## November 18 single web UI
+
+The macOS arm64 Wails development build used `private_mac_apis`, Vite at
+`http://127.0.0.1:5173`, and the fixed loopback core on port 9379.
+The session used a disposable application home and database.
+The native inspector reported a 1279×820 CSS viewport at 2× with the
+inspector detached. The logical display was 2560×1440 with usable bounds
+`(81,0,2479,1410)`. The window measured 1279×851 including its title bar.
+The console showed the Vite connection and viewport evaluation.
+
+In Resources, Computer Use captured the native window inline with both Browse
+buttons visible. Model folder Browse opened the native folder picker. Cancel
+returned to Resources. View > Reload restored the connected UI and both
+Browse buttons. The macOS application menu exposed Quit. Selecting Quit
+closed the app and removed its core listener. These observations cover the
+macOS application menu and webview. This run produced no native PNG export.
+
+## November 18 LiteRT GPU embedding launch
+
+The macOS arm64 Wails development shell used Vite on port 5173 and an isolated core on port 9379.
+Computer Use captured the 740M GPU launch with both CPU checkboxes cleared.
+It also captured the vision-only CPU override after Save profile confirmed the change.
+The WebKit console showed Vite connection and hot reload messages.
+The native log recorded a 2560×1440 logical display, usable bounds `(78,0,2482,1410)`, and 2× scale.
+The window measured 1279×851, native content 1279×819, and webview bounds 1280×820.
+The [screenshot manifest](screenshots/current/README.md#november-18-litert-gpu-embedding-launch) records the capture steps.
+
+Separate managed API tests used LiteRT-LM 0.19.2 and the pinned 740M artifact on Apple M2 Pro.
+The tests passed GPU defaults, each CPU override independently, both CPU overrides together, and an explicit CPU launch.
+Each configuration accepted text, PNG, WAV, and a joint text, image, and audio request.
+The 25 vectors contained 768 finite values and had unit norms.
+The private runtime configurations matched the plans, and the saved profile survived a core restart.
+The 440M GPU launch also returned text and PNG vectors and created a GPU vision cache.
+The local managed verification receipts are under `dist/litert-media-launch-20261118/physical/`.
+Windows and Linux GPU media inference remains unverified.
+
+## November 18 EmbeddingGemma 2 variants
+
+The macOS arm64 Wails development shell used Vite on port 5173 and the fixed core on port 9379.
+The disposable home held LiteRT-LM 0.19.2 and both verified model files.
+Resources listed both new models and the 740M catalog entry.
+The launch form started both new runners on CPU.
+The 270M runner disabled file selection and returned a text vector with 768 dimensions.
+The 440M runner advertised PNG and JPEG and returned a vector with 768 dimensions for text and a PNG.
+Computer Use captured both results inline.
+
+The native log recorded a 2560×1440 logical display, usable bounds `(78,0,2482,1410)`, and 2× scale.
+The window measured 1279×851, native content 1279×819, and webview bounds 1280×820.
+The startup inspector showed Vite connection messages.
+Explicit Quit closed the isolated shell and stopped both runners.
+
+Separate managed API tests exercised both models on CPU and GPU.
+They covered text batches, PNG, JPEG, mixed text and image, and unsupported inputs.
+The local receipts are under `dist/embeddinggemma2-variants-20261118/`.
+The [screenshot manifest](screenshots/current/README.md#november-18-embeddinggemma-2-variants) records the native capture steps.
+
+## November 18 Dependency Upgrade
+
+The development shell used Go 1.27.4 and Wails 3.1.0 on macOS arm64.
+Vite 8.3.8 served port 5173. The shell used a disposable home and the fixed core port 9379.
+The logical display measured 2560×1440 at 2× scale.
+The native usable bounds were `(81,0,2479,1410)`.
+The native window measured 1279×851 and its content measured 1279×819.
+The detached WebKit inspector measured a 1279×820 viewport with no horizontal overflow.
+The console showed Vite connection messages and no application errors.
+
+Follow [the desktop debugging guide](desktop-debugging.md#inspect-the-native-shell).
+Detach the inspector and reload the webview.
+Check that Dashboard shows Service connected.
+Capture Dashboard with Codex Computer Use.
+Open Resources and confirm the 0.19.2 and b12359 candidates.
+Open the model-folder dialog and cancel it.
+Use explicit Quit and confirm the owned listener disappears.
+
+The Dashboard capture is inline Computer Use evidence.
+The existing tracked PNGs retain their original capture provenance.
+The runtime verification used a separate home as recorded in [the runtime receipt](runtime-upgrade-20261118.md).
+
+The validator, type checks, 88 web unit tests, and 65 Chromium tests passed.
+The packaged smoke and native lifecycle scripts passed.
+The first rendered TUI run timed out waiting for the maintenance reset dialog.
+The unchanged candidate passed that test three times and passed all 47 tests on a full rerun.
+
+## November 7 Managed Probe Repair
+
+The [repair receipt](managed-probe-button-20261107.md) records the System button correction and decision audit.
+The existing managed API performs CPU and GPU inference through the selected LiteRT generation and configured main model.
+Native Wails development controls recovered missing CPU/GPU readiness using the actual LiteRT-LM 0.19.1 installation.
+Both backends returned the required success sentinel and wrote sealed evidence.
+The task changed from running to completed, and both action buttons became available again.
+The native inspector measured a 2560×1440 display and usable bounds `(81,30,2479,1410)`.
+The content viewport measured 1279×820 at 2× scale without horizontal overflow.
+Inline captures establish native behavior; no new PNG export is claimed.
+The installed repeat used clean source `411049c88bb5cc05f1eddef4585087c3ffa9d57f` through LaunchServices without environment overrides.
+Both native actions refreshed real CPU/GPU evidence, and the post-Quit model, registry, and semantic state comparisons passed.
+The final app remains open with both preserved embedding runners healthy.
+
+## November 7 Maintenance Candidate
+
+The [maintenance receipt](maintenance-execution-20261107.md) binds the reviewed working-tree source and exact package hashes.
+The [runtime upgrade receipt](runtime-upgrade-20261107.md) records package provenance and the Python compatibility decision.
+The [physical receipt](runtime-physical-20261107.md) records supported macOS inference combinations and preservation checks.
+The September WU-16 and October Wails receipts remain historical.
+
+The current shell selects Wails 3.1.0 and uses the existing cgo build path.
+Native development inspection verified Chat, palette actions, dialogs, draft retention, authenticated reload, and scoped icons.
+The logical display measured 2560×1440 pixels at 2× scale.
+Its usable area measured (81,30,2479,1410), and its content viewport measured 1280×820 without document overflow.
+The screenshot manifest records current native exports, inline captures, TUI renders, and reproduction steps.
+
+The final package rendered connected Chat and the palette with the same disposable draft.
+The builder used `production,webassets`; packaged smoke and native lifecycle checks passed without skips.
+A native Quit exposed an inherited request-lifetime defect that delayed active SSE shutdown.
+The shared HTTP `BaseContext` repair passed a real authenticated embedded-stream regression and race checks.
+A rebuilt package then exited zero through native Cmd+Q without a shutdown deadline error or remaining listener.
+A deliberately stalled replay reader retains the existing five-second forced-close fallback.
+That stress result remains separate from clean native and draining-client shutdown.
+
+Final source review and cleanup disposition are recorded in the maintenance receipt.
+This receipt does not activate WU-17, publish artifacts, or claim Windows/Linux native acceptance.
+
 ## October 29 Wails Migration Verification
 
 The source migration is committed on `wails_to_go`.
@@ -482,7 +641,8 @@ guardrail.
 
 ## Release checklist
 
-Follow the October 28 Wails port entry and WU-17 distribution in [the roadmap](roadmap.md).
+Follow the [October 29 Wails migration receipt](#october-29-wails-migration-verification) and WU-17 distribution in [the roadmap](roadmap.md).
+Use the [November maintenance receipt](maintenance-execution-20261107.md) for the current candidate and remaining gates.
 Record the exact candidate, artifact hashes, platform, commands, results, and exclusions.
 Do not carry the historical platform results forward as a current pass.
 Re-capture the UI evidence through a current shell path before claiming desktop screenshots.
@@ -490,3 +650,54 @@ Verify native tray/window behavior, OS warnings, and VoiceOver/Narrator order on
 Use the supported landscape boundary and record logical dimensions and device scale.
 Preserve deliberate receipts.
 Remove only task-created temporary artifacts and processes after verification.
+
+## November 7 WU-19 Native Observation
+
+The new Embeddings tool passed live Wails development inspection on macOS arm64.
+The shell used Vite on port 5173 and the fixed core on port 9379.
+Its disposable home held the real managed LiteRT runtime and verified EmbeddingGemma 2 model.
+Native controls launched a CPU embedding runner and selected real PNG and WAV fixtures.
+Both returned one 768-dimensional vector.
+Copy JSON, empty-input validation, authenticated reload, and Quit passed.
+The platform console showed no errors after reload.
+
+The display measured 2560×1440 logical pixels at 2× scale.
+WebKit reported usable bounds (81,30,2479,1410) and a 1280×820 viewport without horizontal overflow.
+The native window measured 1279×851 logical pixels, including chrome.
+Computer Use captured significant states inline.
+No new native PNG export succeeded during this run.
+The screenshot manifest records reproducible steps and the separate TUI artifact.
+
+The broader physical receipt proves both runtimes' media API paths separately from this native LiteRT observation.
+It labels GPU text with CPU media encoders as hybrid.
+The two-frame video fixture proves visual ingestion without temporal or soundtrack acceptance.
+
+A post-Quit application inspection automatically relaunched the task bundle without its isolated environment.
+The coordinator stopped that process after it opened the normal database.
+A read-only audit found no November 7 durable actions or events.
+The latest event, snapshot, and database modification time remain October 29.
+The execution receipt records this incident and its metadata-only audit.
+
+## November 7 installed runtime upgrade
+
+The [installation receipt](desktop-runtime-upgrade-20261107.md) records a separate live macOS arm64 installation.
+The installed application launched through macOS Launch Services without environment overrides.
+Resources reported LiteRT-LM 0.19.1 and llama.cpp b12110 selected and current.
+Real managed inference refreshed the LiteRT CPU/GPU evidence; both then appeared available in the native Dashboard.
+Native Embeddings submissions returned 768 finite values for LiteRT PNG/WAV and llama.cpp MP4 input.
+Computer Use captured the significant states inline; no new PNG export is claimed.
+The data comparison after graceful Quit preserved existing models, settings, chats, profiles, and runner definitions.
+Only generated inference caches changed; the receipt distinguishes them from model and settings files.
+
+The separate isolated development shell used Vite on port 5173 and the fixed core on port 9379.
+Its native log recorded a 2560×1440 logical display, usable area `(83,0,2477,1410)`, and 2× scale.
+The window measured 1279×851, native content 1279×819, and WebKit viewport 1280×820.
+After unlock, the committed `83e61e3` build passed the post-commit native PNG/WAV/MP4 repeat.
+Each displayed vector contained 768 finite values.
+The isolated Wails development shell also completed interactive inspector checks against that commit.
+WebKit reported a 1279×820 viewport at 2× scale, usable area `(81,30,2479,1410)`, and no horizontal overflow.
+The native console showed only Vite connection messages, with no application errors observed.
+Reload reconnected the authenticated service, and the native folder chooser opened and cancelled successfully.
+The installed app remains open with both embedding runners healthy and the test files cleared.
+The isolated development resources are stopped.
+The documentation follow-up preserves the installed executable's binding to `83e61e3`.

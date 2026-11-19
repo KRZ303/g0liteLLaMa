@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
-  import { Check, Clipboard, RefreshCw, Rocket, RotateCcw, Save, SlidersHorizontal } from 'lucide-svelte';
+  import { Check, Clipboard, RefreshCw, Rocket, RotateCcw, Save, SlidersHorizontal } from '@lucide/svelte';
 
   import { ApiError, type ApiClient } from '../../lib/api';
   import type { Task, WorkspaceSnapshot } from '../../lib/workspace';
@@ -80,7 +80,7 @@
   const devices = () => variant()?.devices ?? [];
   const options = () => selection === undefined || discovery === undefined
     ? []
-    : applicableLaunchOptions(discovery.options, selection);
+    : applicableLaunchOptions(discovery.options, selection, discovery.models.find((model) => model.id === selection?.modelId));
   const filteredOptions = () => {
     const all = options();
     if (optionFilter.trim() === '') return all;
@@ -539,13 +539,17 @@
             {#each filteredOptions() as option (option.id)}
               <article>
                 <header><strong>{option.long || option.short || option.id}</strong><small>{option.defaultText ? `Default: ${option.defaultText}` : 'No default'}</small></header>
-                <p>{option.description}</p>
-                {#if option.kind === 'bool'}
-				  <label><span class="sr-only">{option.id}</span><select aria-label={option.id} value={selection.optionOverrides[option.id] ?? ''} onchange={(event) => setOption(option, event.currentTarget.value)}><option value="">Use default</option><option value="true">On</option><option value="false">Off</option></select></label>
+                {#if option.id === 'vision-on-cpu' || option.id === 'audio-on-cpu'}
+                  <label class="launch-checkbox"><input type="checkbox" checked={['true', 'on', '1'].includes((selection.optionOverrides[option.id] ?? '').trim().toLowerCase())} onchange={(event) => setOption(option, event.currentTarget.checked)} />{option.description}</label>
+                {:else}
+                  <p>{option.description}</p>
+                  {#if option.kind === 'bool'}
+                    <label><span class="sr-only">{option.id}</span><select aria-label={option.id} value={selection.optionOverrides[option.id] ?? ''} onchange={(event) => setOption(option, event.currentTarget.value)}><option value="">Use default</option><option value="true">On</option><option value="false">Off</option></select></label>
                   {:else if option.kind === 'enum'}
                     <label><span class="sr-only">{option.id}</span><select aria-label={option.id} value={selection.optionOverrides[option.id] ?? ''} onchange={(event) => setOption(option, event.currentTarget.value)}><option value="">Use default</option>{#each option.enums as value}<option value={value}>{value}</option>{/each}</select></label>
                   {:else}
                     <label><span class="sr-only">{option.id}</span><input aria-label={option.id} type={option.kind === 'int' ? 'number' : 'text'} value={selection.optionOverrides[option.id] ?? ''} placeholder={option.defaultText || 'Use default'} oninput={(event) => setOption(option, event.currentTarget.value)} /></label>
+                  {/if}
                 {/if}
 				{#if option.defaultText && selection.runtime === 'llamacpp'}<label class="launch-checkbox"><input type="checkbox" checked={selection.removedDefaults.includes(option.id)} onchange={(event) => setDefaultRemoved(option, event.currentTarget.checked)} />Remove catalog default</label>{/if}
               </article>

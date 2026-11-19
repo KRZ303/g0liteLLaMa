@@ -544,7 +544,7 @@ func TestStatusMultimodalCapabilityRequiresEligibleRunnerAndLiveBackend(t *testi
 		ManagedRuntime: &runtimeconfig.ManagedRuntimeIdentity{
 			Candidate: candidate, Generation: generation,
 			GenerationReceipt: fileIdentity(receiptPath), PatchedEngine: fileIdentity(enginePath), CompatibilityReceipt: fileIdentity(compatibilityPath),
-			RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1",
+			RuntimeVersion: "0.19.2", APIVersion: "0.19.2", BuilderVersion: "0.19.2",
 		},
 	}
 	textOnlyProof := proof
@@ -670,16 +670,20 @@ func TestModelsEndpointListsCatalog(t *testing.T) {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
 	var body struct {
-		Models []catalog.Entry `json:"models"`
+		Models               []catalog.Entry `json:"models"`
+		DefaultSetupModelIDs []string        `json:"defaultSetupModelIDs"`
 	}
 	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
 		t.Fatalf("decode models: %v", err)
 	}
-	if len(body.Models) != 9 {
-		t.Fatalf("models = %d, want 9", len(body.Models))
+	if len(body.Models) != 11 {
+		t.Fatalf("models = %d, want 11", len(body.Models))
 	}
 	if body.Models[0].ID == "" || body.Models[0].TargetPath == "" {
 		t.Fatalf("first model is incomplete: %#v", body.Models[0])
+	}
+	if !reflect.DeepEqual(body.DefaultSetupModelIDs, catalog.DefaultSetupModelIDs()) {
+		t.Fatalf("default setup model IDs = %#v", body.DefaultSetupModelIDs)
 	}
 }
 
@@ -1661,6 +1665,36 @@ func TestCORSTrailingSlashConfiguredOrigin(t *testing.T) {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
 	}
 	assertCORSAllowed(t, rec, "http://127.0.0.1:5173")
+}
+
+func TestCORSOriginMatchesRequestHost(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		host, origin string
+		want         int
+	}{
+		{"[::1]", "http://[::1]", http.StatusOK},
+		{"localhost:9379", "http://localhost:9379", http.StatusOK},
+		{"127.0.0.1:9379", "http://localhost:9379", http.StatusForbidden},
+		{"127.0.0.1:9379", "http://localhost:9380", http.StatusForbidden},
+		{"127.0.0.1:9379", "http://localhost.evil.example:9379", http.StatusForbidden},
+		{"workbench.example:8443", "https://workbench.example:8443", http.StatusOK},
+		{"workbench.example:8443", "https://workbench.example", http.StatusForbidden},
+		{"workbench.example", "https://workbench.example?", http.StatusForbidden},
+		{"workbench.example", "https://workbench.example/path", http.StatusForbidden},
+		{"workbench.example", "https://foreign.example", http.StatusForbidden},
+		{"workbench.example", "http://localhost:5173", http.StatusOK},
+	} {
+		handler := New(Options{ListenerAddr: "127.0.0.1:9379"}).Handler()
+		req := httptest.NewRequest(http.MethodGet, healthPath, nil)
+		req.Host = test.host
+		req.Header.Set("Origin", test.origin)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != test.want {
+			t.Errorf("Host %s with Origin %s returned %d, want %d", test.host, test.origin, rec.Code, test.want)
+		}
+	}
 }
 
 func TestCORSTrailingSlashRequestOriginEchoesNormalizedOrigin(t *testing.T) {

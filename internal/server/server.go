@@ -1,19 +1,24 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
 
+	"g0litellama/internal/account"
 	"g0litellama/internal/backendreadiness"
 	"g0litellama/internal/benchmark"
 	"g0litellama/internal/catalog"
@@ -79,6 +84,7 @@ type Options struct {
 	CommandBus         *store.CommandBus
 	Maintenance        control.MaintenanceService
 	WebSocketKeepalive *WebSocketKeepaliveConfig
+	Account            *account.Store
 	DesktopSession     *DesktopSession
 	NativeHost         NativeHost
 	ServeUI            bool
@@ -121,6 +127,9 @@ type Server struct {
 	webSocketConns     map[net.Conn]struct{}
 	webSocketWG        sync.WaitGroup
 	webSocketsClosed   bool
+	account            *account.Store
+	loginMu            sync.Mutex
+	logins             map[[sha256.Size]byte]*loginSession
 	desktopSession     *DesktopSession
 	nativeHost         NativeHost
 	serveUI            bool
@@ -136,7 +145,7 @@ type Server struct {
 
 func New(options Options) *Server {
 	allowedOrigins := options.AllowedOrigins
-	if len(allowedOrigins) == 0 && options.DesktopSession == nil {
+	if len(allowedOrigins) == 0 && options.DesktopSession == nil && options.UIAssets == nil {
 		allowedOrigins = []string{
 			"http://127.0.0.1:5173",
 			"http://localhost:5173",
@@ -149,7 +158,6 @@ func New(options Options) *Server {
 			originSet[normalized] = struct{}{}
 		}
 	}
-
 	logs := options.Logs
 	if logs == nil {
 		logs = NewLogBroadcaster(256)
@@ -200,6 +208,7 @@ func New(options Options) *Server {
 		lifecycleCtx:      lifecycleCtx,
 		lifecycleCancel:   lifecycleCancel,
 		webSocketConns:    make(map[net.Conn]struct{}),
+		account:           options.Account,
 		desktopSession:    options.DesktopSession,
 		nativeHost:        options.NativeHost,
 		serveUI:           options.ServeUI || options.UIAssets != nil,
@@ -211,6 +220,10 @@ func New(options Options) *Server {
 		hostConfiguration: options.HostConfiguration,
 		backendOverrides:  options.BackendOverrides,
 		listenerAddr:      strings.TrimSpace(options.ListenerAddr),
+	}
+	if s.account != nil {
+		s.logins = make(map[[sha256.Size]byte]*loginSession)
+		go s.watchLoginSessions()
 	}
 	if s.operations == nil {
 		s.operations = control.NewOperations(control.OperationsOptions{
@@ -257,17 +270,20 @@ func (s *Server) Handler() http.Handler {
 	if s.desktopSession != nil {
 		mux.HandleFunc(DesktopSessionPath, s.desktopSession.handleExchange)
 	}
+	if s.account != nil {
+		mux.HandleFunc(accountPath, s.handleAccount)
+		mux.HandleFunc(accountLoginPath, s.handleAccountLogin)
+		mux.HandleFunc(accountLogoutPath, s.handleAccountLogout)
+		mux.HandleFunc(accountPasswordPath, s.handleAccountPassword)
+		mux.HandleFunc(accountAPIKeyPath, s.handleAccountAPIKey)
+	}
 	mux.HandleFunc("/v1/", s.handleProxy)
 	mux.HandleFunc("/v1", s.handleProxy)
 	if s.serveUI {
 		mux.Handle("/", spaHandler{assets: s.uiAssets, allowDevScripts: s.allowDevScripts})
 	}
 
-	var handler http.Handler = mux
-	if s.desktopSession != nil {
-		handler = s.desktopSession.middleware(handler)
-	}
-	return s.withCORS(handler)
+	return s.withCORS(s.authenticate(mux))
 }
 
 func (s *Server) handleHardware(w http.ResponseWriter, r *http.Request) {
@@ -304,23 +320,28 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		WriteActionAPIError(w, ErrActionMethodNotAllowed)
 		return
 	}
-	if s.modelCatalog == nil && s.commandBus != nil {
-		s.handleGetStateModels(w, r)
-		return
-	}
-	if s.modelCatalog == nil {
+	var models []catalog.Entry
+	switch {
+	case s.modelCatalog != nil:
+		models = s.modelCatalog.Entries()
+	case s.commandBus != nil:
+		state, err := s.stateWithFreshProjections(r.Context())
+		if err != nil {
+			WriteActionAPIError(w, fmt.Errorf("refresh state projections: %w", &ActionAPIError{Status: http.StatusInternalServerError, Message: err.Error(), Code: ErrCodeInternal}))
+			return
+		}
+		models = state.Models.Models
+	default:
 		WriteActionAPIError(w, actionAPIError(http.StatusServiceUnavailable, "model catalog is not configured"))
 		return
 	}
-
-	w.Header().Set("content-type", "application/json")
-	if err := json.NewEncoder(w).Encode(struct {
-		Models []catalog.Entry `json:"models"`
+	WriteActionJSON(w, struct {
+		Models               []catalog.Entry `json:"models"`
+		DefaultSetupModelIDs []string        `json:"defaultSetupModelIDs"`
 	}{
-		Models: s.modelCatalog.Entries(),
-	}); err != nil {
-		WriteActionAPIError(w, actionAPIError(http.StatusInternalServerError, "encode model catalog"))
-	}
+		Models:               models,
+		DefaultSetupModelIDs: catalog.DefaultSetupModelIDs(),
+	})
 }
 
 func (s *Server) handleRunners(w http.ResponseWriter, r *http.Request) {
@@ -635,6 +656,9 @@ func openAIErrorAPIResponse(status int, message string) rawAPIResponse {
 }
 
 func openAIErrorType(status int) string {
+	if status == http.StatusUnauthorized {
+		return "authentication_error"
+	}
 	if status >= 500 {
 		return "api_error"
 	}
@@ -807,6 +831,10 @@ func (s *Server) runtimeStatus() (control.RuntimeStatus, bool) {
 }
 
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
+	if !isOpenAIPath(path.Clean(r.URL.Path)) {
+		http.Error(w, "invalid OpenAI proxy path", http.StatusBadRequest)
+		return
+	}
 	if r.URL.Path == "/v1/models" && (s.runnerController != nil || s.proxy == nil) {
 		writeRawAPIResponse(w, s.openAIModelsAPIResponse(r.Method))
 		return
@@ -818,7 +846,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upstream proxy is not configured", http.StatusBadGateway)
 		return
 	}
-	target, available, err := s.proxy.ResolveTarget(r)
+	target, identity, available, err := s.proxy.ResolveRunnerTarget(r)
 	if !available {
 		http.Error(w, "no routed runner for "+r.URL.Path, http.StatusNotImplemented)
 		return
@@ -832,7 +860,23 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/embeddings" {
+		body, bodyErr := readEmbeddingRequestBody(w, r)
+		if bodyErr == nil {
+			body, bodyErr = normalizeEmbeddingRequest(body, r.Header.Get("Content-Type"), identity)
+		}
+		if bodyErr != nil {
+			writeRawAPIResponse(w, openAIErrorAPIResponse(bodyErr.Status, bodyErr.Message))
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+	}
 	s.proxy.ServeResolvedTarget(w, r, target)
+}
+
+func isOpenAIPath(requestPath string) bool {
+	return requestPath == "/v1" || strings.HasPrefix(requestPath, "/v1/")
 }
 
 func (s *Server) handleModelDownload(w http.ResponseWriter, r *http.Request) {
@@ -902,7 +946,7 @@ func (s *Server) handleModelDownload(w http.ResponseWriter, r *http.Request) {
 func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		allowed := s.isAllowedOrigin(origin)
+		allowed := s.isAllowedOrigin(origin, r.Host)
 		if origin != "" && !allowed {
 			http.Error(w, "origin is not allowed", http.StatusForbidden)
 			return
@@ -910,7 +954,7 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 		if allowed {
 			w.Header().Set("Access-Control-Allow-Origin", normalizeOrigin(origin))
 			w.Header().Set("Vary", "Origin")
-			if s.desktopSession != nil {
+			if s.account != nil || s.desktopSession != nil {
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
 				w.Header().Set("Access-Control-Allow-Headers", "authorization,content-type")
 			} else {
@@ -928,16 +972,25 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) isAllowedOrigin(origin string) bool {
+func (s *Server) isAllowedOrigin(origin, host string) bool {
 	normalized := normalizeOrigin(origin)
 	if normalized == "" {
 		return false
 	}
 
-	_, ok := s.allowedOrigins[normalized]
-	return ok
+	if _, ok := s.allowedOrigins[normalized]; ok {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") &&
+		parsed.Host != "" && strings.EqualFold(parsed.Host, host) && parsed.User == nil &&
+		parsed.EscapedPath() == "" && parsed.RawQuery == "" && !parsed.ForceQuery && !strings.Contains(origin, "#")
 }
 
 func normalizeOrigin(origin string) string {
-	return strings.TrimRight(strings.TrimSpace(origin), "/")
+	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
+	if strings.HasPrefix(origin, "http://") {
+		origin = strings.TrimSuffix(origin, ":80")
+	}
+	return origin
 }

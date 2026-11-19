@@ -9,6 +9,10 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$root"
+[[ "$(uname -s)" == Darwin ]] || {
+  printf 'Use desktop.sh on macOS or desktop.ps1 on Windows. On Linux, run ./launch-g0litellama.sh.\n' >&2
+  exit 1
+}
 
 dev_origin="http://127.0.0.1:5173"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/g0litellama-desktop-dev.XXXXXX")"

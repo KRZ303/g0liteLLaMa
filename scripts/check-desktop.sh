@@ -10,14 +10,8 @@ case "$(uname -s)" in
       exit 0
     fi
     ;;
-  Linux)
-    if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk4 webkitgtk-6.0; then
-      echo "desktop checks skipped: GTK4 and WebKitGTK 6 development libraries are unavailable"
-      exit 0
-    fi
-    ;;
   MINGW*|MSYS*|CYGWIN*) ;;
-  *) echo "desktop checks skipped: unsupported native host"; exit 0 ;;
+  *) echo "desktop checks skipped: the shell supports macOS and Windows"; exit 0 ;;
 esac
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/g0litellama-desktop-check.XXXXXX")"

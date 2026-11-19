@@ -1,4 +1,4 @@
-//go:build !darwin || !private_mac_apis || production
+//go:build windows || (darwin && (!private_mac_apis || production))
 
 package main
 

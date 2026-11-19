@@ -379,14 +379,11 @@ func TestDesktopReadinessIsOneBoundedRecord(t *testing.T) {
 func TestDesktopServiceModeRequiresAnInjectedSession(t *testing.T) {
 	root := isolatedBootRoot(t)
 	artifacts := desktopTestArtifacts(t, root)
-	var address string
-	err := runApplication(context.Background(), "127.0.0.1:0", func(ctx context.Context, listener net.Listener) error {
-		address = listener.Addr().String()
-		return runConfiguredApplication(ctx, listener, applicationOptions{
-			mode:      ModeDesktopService,
-			artifacts: artifacts,
-			upstream:  platform.DefaultUpstreamURL,
-		})
+	address := localTestAddress(t)
+	err := runConfiguredApplication(context.Background(), address, applicationOptions{
+		mode:      ModeDesktopService,
+		artifacts: artifacts,
+		upstream:  platform.DefaultUpstreamURL,
 	})
 	if err == nil || !strings.Contains(err.Error(), "requires a desktop session") {
 		t.Fatalf("desktop service without a session = %v", err)
@@ -395,9 +392,7 @@ func TestDesktopServiceModeRequiresAnInjectedSession(t *testing.T) {
 }
 
 func TestEmbeddedDesktopServiceRestoresStateAndClosesOnParentCancel(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", root)
-	t.Setenv("USERPROFILE", root)
+	root := isolatedBootRoot(t)
 	dbPath := filepath.Join(root, "g0litellama.db")
 	t.Setenv("G0LITELLAMA_DB_PATH", dbPath)
 	t.Setenv("LLAMA_RUNTIME_ROOT", "")
@@ -428,22 +423,20 @@ func TestEmbeddedDesktopServiceRestoresStateAndClosesOnParentCancel(t *testing.T
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
-		result <- runApplication(ctx, "127.0.0.1:0", func(ctx context.Context, listener net.Listener) error {
-			return runConfiguredApplication(ctx, listener, applicationOptions{
-				mode:           ModeDesktopService,
-				artifacts:      artifacts,
-				upstream:       platform.DefaultUpstreamURL,
-				launchRuntime:  false,
-				runtimeHost:    litert.DefaultRuntimeHost,
-				runtimePort:    litert.DefaultRuntimePort,
-				modelFile:      artifacts.defaultModelFile,
-				modelID:        litert.DefaultModelID,
-				embedded:       true,
-				desktopSession: session,
-				onListening: func(baseURL string) {
-					listening <- baseURL
-				},
-			})
+		result <- runConfiguredApplication(ctx, "127.0.0.1:0", applicationOptions{
+			mode:           ModeDesktopService,
+			artifacts:      artifacts,
+			upstream:       platform.DefaultUpstreamURL,
+			launchRuntime:  false,
+			runtimeHost:    litert.DefaultRuntimeHost,
+			runtimePort:    litert.DefaultRuntimePort,
+			modelFile:      artifacts.defaultModelFile,
+			modelID:        litert.DefaultModelID,
+			embedded:       true,
+			desktopSession: session,
+			onListening: func(baseURL string) {
+				listening <- baseURL
+			},
 		})
 	}()
 
@@ -526,20 +519,17 @@ func TestDesktopServicePersistenceFailuresAreFatalBeforeReadiness(t *testing.T) 
 			previousLogOutput := log.Writer()
 			log.SetOutput(&capturedLogs)
 			defer log.SetOutput(previousLogOutput)
-			var address string
-			err := runApplication(context.Background(), "127.0.0.1:0", func(ctx context.Context, listener net.Listener) error {
-				address = listener.Addr().String()
-				return runConfiguredApplication(ctx, listener, applicationOptions{
-					mode:            ModeDesktopService,
-					artifacts:       artifacts,
-					upstream:        platform.DefaultUpstreamURL,
-					launchRuntime:   false,
-					emitReadiness:   true,
-					readinessWriter: &readiness,
-					desktopSession:  newDesktopTestSession(t),
-				})
+			address := localTestAddress(t)
+			err := runConfiguredApplication(context.Background(), address, applicationOptions{
+				mode:            ModeDesktopService,
+				artifacts:       artifacts,
+				upstream:        platform.DefaultUpstreamURL,
+				launchRuntime:   false,
+				emitReadiness:   true,
+				readinessWriter: &readiness,
+				desktopSession:  newDesktopTestSession(t),
 			})
-			if err == nil || !strings.Contains(err.Error(), "open desktop persistence") {
+			if err == nil || !strings.Contains(err.Error(), "open desktop-service persistence") {
 				t.Fatalf("desktop persistence error = %v", err)
 			}
 			if readiness.Len() != 0 || capturedLogs.String() != "" {
@@ -564,19 +554,16 @@ func TestDesktopServiceReadinessFailureClosesResources(t *testing.T) {
 	previousLogOutput := log.Writer()
 	log.SetOutput(&capturedLogs)
 	defer log.SetOutput(previousLogOutput)
-	var address string
+	address := localTestAddress(t)
 	wantErr := errors.New("readiness writer failed")
-	err := runApplication(context.Background(), "127.0.0.1:0", func(ctx context.Context, listener net.Listener) error {
-		address = listener.Addr().String()
-		return runConfiguredApplication(ctx, listener, applicationOptions{
-			mode:            ModeDesktopService,
-			artifacts:       artifacts,
-			upstream:        platform.DefaultUpstreamURL,
-			launchRuntime:   false,
-			emitReadiness:   true,
-			readinessWriter: errorWriter{err: wantErr},
-			desktopSession:  newDesktopTestSession(t),
-		})
+	err := runConfiguredApplication(context.Background(), address, applicationOptions{
+		mode:            ModeDesktopService,
+		artifacts:       artifacts,
+		upstream:        platform.DefaultUpstreamURL,
+		launchRuntime:   false,
+		emitReadiness:   true,
+		readinessWriter: errorWriter{err: wantErr},
+		desktopSession:  newDesktopTestSession(t),
 	})
 	if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "write desktop readiness") {
 		t.Fatalf("readiness failure = %v", err)
@@ -592,9 +579,9 @@ func TestDesktopServiceReadinessFailureClosesResources(t *testing.T) {
 
 func persistDesktopFixture(t *testing.T, root string, executable string, model string) {
 	t.Helper()
-	bus, closer := newSharedCommandBus(root)
-	if closer == nil {
-		t.Fatal("desktop fixture persistence unavailable")
+	bus, closer, err := newSharedCommandBus(root)
+	if err != nil {
+		t.Fatalf("create desktop fixture persistence: %v", err)
 	}
 	ctx := context.Background()
 	profiles := []store.WizardState{{Runtime: "llamacpp", Backend: "cpu", Role: "main"}}

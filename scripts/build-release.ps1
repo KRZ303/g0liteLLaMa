@@ -7,17 +7,16 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root = Resolve-Path (Join-Path $ScriptDir "..")
 if ($OutDir -eq "") {
-  $RepoRoot = $Root
-  $OutDir = Join-Path $RepoRoot "dist"
+  $OutDir = Join-Path $Root "dist"
 }
 
 $Targets = @(
-  @{ GOOS = "darwin"; GOARCH = "arm64"; Suffix = "darwin-arm64"; Binary = "g0litellama"; TuiBinary = "g0litellama-tui" },
-  @{ GOOS = "darwin"; GOARCH = "amd64"; Suffix = "darwin-amd64"; Binary = "g0litellama"; TuiBinary = "g0litellama-tui" },
-  @{ GOOS = "linux"; GOARCH = "amd64"; Suffix = "linux-amd64"; Binary = "g0litellama"; TuiBinary = "g0litellama-tui" },
-  @{ GOOS = "linux"; GOARCH = "arm64"; Suffix = "linux-arm64"; Binary = "g0litellama"; TuiBinary = "g0litellama-tui" },
-  @{ GOOS = "windows"; GOARCH = "amd64"; Suffix = "windows-amd64"; Binary = "g0litellama.exe"; TuiBinary = "g0litellama-tui.exe" },
-  @{ GOOS = "windows"; GOARCH = "arm64"; Suffix = "windows-arm64"; Binary = "g0litellama.exe"; TuiBinary = "g0litellama-tui.exe" }
+  @{ GOOS = "darwin"; GOARCH = "arm64"; Suffix = "darwin-arm64"; Binary = "g0litellama" },
+  @{ GOOS = "darwin"; GOARCH = "amd64"; Suffix = "darwin-amd64"; Binary = "g0litellama" },
+  @{ GOOS = "linux"; GOARCH = "amd64"; Suffix = "linux-amd64"; Binary = "g0litellama" },
+  @{ GOOS = "linux"; GOARCH = "arm64"; Suffix = "linux-arm64"; Binary = "g0litellama" },
+  @{ GOOS = "windows"; GOARCH = "amd64"; Suffix = "windows-amd64"; Binary = "g0litellama.exe" },
+  @{ GOOS = "windows"; GOARCH = "arm64"; Suffix = "windows-arm64"; Binary = "g0litellama.exe" }
 )
 
 # Version comes from the tag when the tree is tagged, from the commit when it
@@ -60,9 +59,17 @@ function Restore-GoEnv {
 }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-# Each target builds from two module directories, so a relative output path
-# would resolve differently per module and scatter binaries. Pin it once.
 $OutDir = (Resolve-Path $OutDir).Path
+
+Push-Location $Root
+try {
+  bun install --frozen-lockfile
+  if ($LASTEXITCODE -ne 0) { throw "bun install failed" }
+  bun run web:build
+  if ($LASTEXITCODE -ne 0) { throw "web build failed" }
+} finally {
+  Pop-Location
+}
 
 foreach ($Target in $Targets) {
   $Dir = Join-Path $OutDir ("g0litellama-" + $Target.Suffix)
@@ -82,20 +89,8 @@ foreach ($Target in $Targets) {
     Set-GoEnv -Name "CGO_ENABLED" -Value "0"
     Set-GoEnv -Name "GOOS" -Value $Target.GOOS
     Set-GoEnv -Name "GOARCH" -Value $Target.GOARCH
-    go build -trimpath -ldflags $LdFlags -o (Join-Path $Dir $Target.Binary) .\cmd\g0litellama
-  } finally {
-    Pop-Location
-    Restore-GoEnv -PreviousGoEnv $PreviousGoEnv
-  }
-
-  # The TUI is a separate Go module (see tui/go.mod); build its combined
-  # binary (TUI + embedded core via pkg/coreboot) from that module.
-  Push-Location (Join-Path $Root "tui")
-  try {
-    Set-GoEnv -Name "CGO_ENABLED" -Value "0"
-    Set-GoEnv -Name "GOOS" -Value $Target.GOOS
-    Set-GoEnv -Name "GOARCH" -Value $Target.GOARCH
-    go build -trimpath -ldflags $LdFlags -o (Join-Path $Dir $Target.TuiBinary) .\cmd\g0litellama-tui
+    go build -tags webassets -trimpath -ldflags $LdFlags -o (Join-Path $Dir $Target.Binary) ./cmd/g0litellama
+    if ($LASTEXITCODE -ne 0) { throw "core build failed for $($Target.Suffix)" }
   } finally {
     Pop-Location
     Restore-GoEnv -PreviousGoEnv $PreviousGoEnv

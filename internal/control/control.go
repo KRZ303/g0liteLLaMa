@@ -1,5 +1,4 @@
-// Package control defines transport-free application contracts shared by the
-// local TUI and HTTP transports.
+// Package control defines transport-independent application contracts.
 package control
 
 import (
@@ -146,6 +145,7 @@ type RunnerSnapshot struct {
 	Host            string
 	Port            int
 	Launch          bool
+	Implicit        bool
 	Verbose         bool
 	State           string
 	PID             int
@@ -188,6 +188,7 @@ type RunnerController interface {
 
 type RuntimeInstaller interface {
 	List(context.Context) ([]runtimeinstaller.Candidate, error)
+	UVState() string
 	Install(context.Context, string) (runtimeinstaller.Candidate, error)
 	Select(context.Context, string) (runtimeinstaller.Candidate, error)
 	Delete(context.Context, string) error

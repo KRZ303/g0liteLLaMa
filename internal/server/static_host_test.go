@@ -133,7 +133,7 @@ func TestStaticSPAHostMissingAssetsDoesNotBreakAPI(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "not installed") {
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "web UI is not embedded") {
 		t.Fatalf("missing UI = %d %q", rec.Code, rec.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodGet, "/g0litellama/v1/health", nil)

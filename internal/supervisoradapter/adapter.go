@@ -513,6 +513,7 @@ func toControlRunnerSnapshot(snapshot supervisor.RunnerSnapshot) control.RunnerS
 		Host:            snapshot.Host,
 		Port:            snapshot.Port,
 		Launch:          snapshot.Launch,
+		Implicit:        snapshot.Implicit,
 		Verbose:         snapshot.Verbose,
 		State:           string(snapshot.State),
 		PID:             snapshot.PID,

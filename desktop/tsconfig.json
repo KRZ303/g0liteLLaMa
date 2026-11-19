@@ -1,8 +1,0 @@
-{
-  "extends": "../web/tsconfig.json",
-  "compilerOptions": {
-    "allowImportingTsExtensions": true,
-    "noEmit": true
-  },
-  "include": ["../web/src/lib/native.ts", "../web/src/vite-env.d.ts"]
-}

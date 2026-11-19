@@ -132,7 +132,7 @@ func TestDiscoverWithGatesLiteRTEmbeddingRoleOnModelAvailability(t *testing.T) {
 	missing := DiscoverWith(DiscoveryInput{
 		Models: []catalog.Entry{
 			{ID: "main", Runtime: RuntimeLiteRT, Role: RoleMain, State: catalog.StatePresent},
-			{ID: "embeddinggemma-litert", Runtime: RuntimeLiteRT, Role: RoleEmbedding, State: catalog.StateMissing},
+			{ID: "embeddinggemma2-270m-litert", Runtime: RuntimeLiteRT, Role: RoleEmbedding, State: catalog.StateMissing},
 		},
 		LiteRTExecutable: "litert-lm",
 	})

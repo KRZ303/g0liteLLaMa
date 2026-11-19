@@ -42,6 +42,8 @@ export default defineConfig(({ command }) => {
     build: {
       outDir: 'dist',
       emptyOutDir: true,
+      // The embedded UI serves fonts from its own origin under its CSP.
+      assetsInlineLimit: 0,
       target: 'es2022',
     },
     server: {

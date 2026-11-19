@@ -39,6 +39,7 @@ func ValidateCacheBackend(cache, backend string) error {
 }
 
 type RunRequest struct {
+	CacheDir                        CacheDir
 	ModelID                         string
 	Backend                         string
 	VisionBackend                   string
@@ -98,6 +99,23 @@ func EnsureModelImportedWithHuggingFaceToken(
 	modelID string,
 	huggingFaceToken string,
 ) error {
+	return CacheDir("").EnsureModelImported(ctx, exe, modelFile, modelID, huggingFaceToken)
+}
+
+// CacheDir is a saved LiteRT-LM registry and cache location for child processes.
+type CacheDir string
+
+func (dir CacheDir) apply(cmd *exec.Cmd) *exec.Cmd {
+	return platform.SetCommandEnv(cmd, platform.LiteRTCacheEnv, string(dir))
+}
+
+func (dir CacheDir) EnsureModelImported(
+	ctx context.Context,
+	exe string,
+	modelFile string,
+	modelID string,
+	huggingFaceToken string,
+) error {
 	if modelID == "" {
 		modelID = DefaultModelID
 	}
@@ -113,7 +131,7 @@ func EnsureModelImportedWithHuggingFaceToken(
 		}
 	}
 
-	imported, listOutput, listErr := ModelInRegistry(ctx, exe, modelID)
+	imported, listOutput, listErr := dir.modelInRegistry(ctx, exe, modelID)
 	if imported {
 		if modelFile == "" {
 			return nil
@@ -135,7 +153,7 @@ func EnsureModelImportedWithHuggingFaceToken(
 	}
 
 	cmd := BuildImportCommandContextWithHuggingFaceToken(ctx, exe, modelFile, modelID, huggingFaceToken)
-	output, err := boundedCombinedOutput(cmd)
+	output, err := boundedCombinedOutput(dir.apply(cmd))
 	if err != nil {
 		detail := redactSensitiveText(output, huggingFaceToken)
 		if listOutput != "" {
@@ -149,7 +167,7 @@ func EnsureModelImportedWithHuggingFaceToken(
 		return fmt.Errorf("import LiteRT-LM model %q: %w", modelID, err)
 	}
 
-	imported, listOutput, err = ModelInRegistry(ctx, exe, modelID)
+	imported, listOutput, err = dir.modelInRegistry(ctx, exe, modelID)
 	if err != nil {
 		return fmt.Errorf("verify imported LiteRT-LM model %q: %w", modelID, err)
 	}
@@ -266,8 +284,8 @@ func (o *limitedCommandOutput) Text() string {
 	return text
 }
 
-func ModelInRegistry(ctx context.Context, exe string, modelID string) (bool, string, error) {
-	cmd := exec.CommandContext(ctx, exe, "list")
+func (dir CacheDir) modelInRegistry(ctx context.Context, exe string, modelID string) (bool, string, error) {
+	cmd := dir.apply(exec.CommandContext(ctx, exe, "list"))
 	outputText, err := boundedCombinedOutput(cmd)
 	if err != nil {
 		return false, outputText, err
@@ -411,7 +429,7 @@ func BuildRunCommandContext(ctx context.Context, exe string, request RunRequest)
 		args = append(args, "--prompt="+request.Prompt)
 	}
 
-	return withHuggingFaceTokenEnv(exec.CommandContext(ctx, exe, args...), request.HuggingFaceToken)
+	return request.CacheDir.apply(withHuggingFaceTokenEnv(exec.CommandContext(ctx, exe, args...), request.HuggingFaceToken))
 }
 
 func withHuggingFaceTokenEnv(cmd *exec.Cmd, huggingFaceToken string) *exec.Cmd {
@@ -475,11 +493,11 @@ func redactSensitiveText(text string, secrets ...string) string {
 	return text
 }
 
-func DetectVersion(exe string) string {
+func (dir CacheDir) DetectVersion(exe string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	output, err := exec.CommandContext(ctx, exe, "--version").CombinedOutput()
+	output, err := dir.apply(exec.CommandContext(ctx, exe, "--version")).CombinedOutput()
 	if err != nil {
 		return "unknown"
 	}

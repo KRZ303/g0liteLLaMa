@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import Embeddings from '../embeddings/Embeddings.svelte';
   import type { ApiClient } from '../../lib/api';
   import type { Task, WorkspaceSnapshot } from '../../lib/workspace';
   import {
@@ -31,6 +32,7 @@
     onAnnounce: (message: string) => void;
   } = $props();
 
+  let tool = $state<'retrieval' | 'embeddings'>('retrieval');
   let role = $state<BenchmarkRole>('main');
   let runnerId = $state('');
   let current = $state<BenchmarkRead>({});
@@ -116,6 +118,13 @@
   }
 </script>
 
+<div class="benchmark-tools" role="group" aria-label="Benchmark tools">
+  <button type="button" aria-pressed={tool === 'retrieval'} onclick={() => tool = 'retrieval'}>Retrieval benchmark</button>
+  <button type="button" aria-pressed={tool === 'embeddings'} onclick={() => tool = 'embeddings'}>Embeddings</button>
+</div>
+{#if tool === 'embeddings'}
+  <Embeddings {api} {snapshot} {onAnnounce} {onActivity} />
+{:else}
 <section class="benchmark-layout" aria-label="Benchmarks workspace" aria-busy={loading || starting}>
   <section class="benchmark-card target-card" aria-labelledby="benchmark-target-title">
     <header><div><p class="eyebrow">Built-in evidence</p><h2 id="benchmark-target-title">Retrieval benchmark</h2></div><span>24 docs · 12 queries</span></header>
@@ -178,7 +187,10 @@
   {/if}
 </section>
 
+{/if}
+
 <style>
+  .benchmark-tools{display:flex;gap:.5rem;margin-bottom:.75rem}.benchmark-tools button[aria-pressed="true"]{background:var(--raised);box-shadow:var(--edge);color:var(--accent)}
   .benchmark-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(20rem,.72fr);gap:.75rem;align-items:start}.benchmark-card{background:color-mix(in srgb,var(--surface) 92%,transparent);border-radius:var(--radius-surface);padding:.9rem;box-shadow:var(--edge);animation:rise 380ms cubic-bezier(.16,1,.3,1) both}.benchmark-card:nth-child(2){animation-delay:50ms}.benchmark-card:nth-child(3){animation-delay:100ms}.benchmark-card header{display:flex;justify-content:space-between;gap:1rem;align-items:start;padding-bottom:.55rem;border-bottom:1px solid var(--hairline);margin-bottom:.75rem}.benchmark-card h2{margin:.1rem 0;font-size:15px}.target-card,.rank-card{grid-column:1}.metric-card{grid-column:2;grid-row:1/3}.benchmark-copy,.metric-help{color:var(--muted);line-height:1.5}.benchmark-controls{display:grid;grid-template-columns:10rem minmax(12rem,1fr) auto;gap:.65rem;align-items:end}.benchmark-controls label,.rank-card label{display:grid;gap:.25rem;font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}.benchmark-controls select,.rank-card input{min-height:34px;padding:0 .6rem;border:1px solid transparent;border-radius:var(--radius-control);color:var(--primary-text);background:var(--raised);box-shadow:var(--edge);font-size:12px;letter-spacing:0;text-transform:none}.benchmark-controls button{min-height:34px}.benchmark-notice,.benchmark-task{margin:.75rem 0 0;padding:.7rem;border-radius:9px;background:var(--raised);box-shadow:var(--edge)}.benchmark-task div{display:flex;justify-content:space-between;gap:1rem}.benchmark-task progress{width:100%;margin-top:.5rem}.metric-grid{display:grid;grid-template-columns:1fr 1fr;gap:.55rem;margin-bottom:0}.metric-grid article{padding:.7rem;border-radius:9px;background:var(--raised);box-shadow:var(--edge)}.metric-grid span{display:block;color:var(--muted);font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}.metric-grid strong{font-size:1.3rem;font-weight:600}.metric-bar{height:3px;background:var(--border);margin-top:.45rem;overflow:hidden;border-radius:1rem}.metric-bar i{display:block;height:100%;background:var(--accent);transition:width 320ms cubic-bezier(.2,.8,.2,1)}.performance-list{display:grid;gap:.3rem}.performance-list div{display:flex;justify-content:space-between;gap:1rem;border-bottom:1px solid var(--hairline);padding:.4rem 0}.performance-list dd{margin:0;font-variant-numeric:tabular-nums;font-weight:600}.rank-card header label{min-width:13rem}.benchmark-table-wrap{overflow:auto;max-height:28rem;border-radius:9px;background:var(--raised);box-shadow:var(--edge)}.benchmark-table-wrap table{width:100%;border-collapse:collapse;font-size:12px}.benchmark-table-wrap th,.benchmark-table-wrap td{text-align:left;padding:.5rem .65rem;border-bottom:1px solid var(--hairline)}.benchmark-table-wrap th{position:sticky;top:0;background:var(--raised);color:var(--muted);font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase}.benchmark-table-wrap tbody tr{transition:background 160ms ease}.benchmark-table-wrap tbody tr:hover{background:var(--hover)}.benchmark-table-wrap th:nth-child(n+2),.benchmark-table-wrap td:nth-child(n+2){white-space:nowrap;text-align:right}.benchmark-table-wrap th button{min-height:0;font:inherit;color:inherit;background:none;border:0;box-shadow:none;padding:0}.benchmark-table-wrap th button:hover{border:0;color:var(--secondary-text)}.guide-card{grid-column:1/-1}.guide-metric-grid{grid-template-columns:repeat(4,1fr);margin-top:.75rem}.guide-metric-grid article p{margin:.4rem 0 0;color:var(--muted);font-size:11px;line-height:1.45}.guide-metric-grid article strong{font-size:12px;font-weight:600;color:var(--primary-text);display:block;margin-top:2px}.guide-details{display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin-top:.75rem}.guide-details article{padding:.75rem;border-radius:9px;background:var(--raised);box-shadow:var(--edge)}.guide-details h3{margin:0 0 .35rem;font-size:12px;font-weight:600;color:var(--primary-text)}.guide-details p{margin:0;font-size:11px;color:var(--muted);line-height:1.5}.danger{color:var(--danger)}@media(max-width:900px){.benchmark-layout{grid-template-columns:1fr}.target-card,.metric-card,.rank-card,.guide-card{grid-column:1;grid-row:auto}.guide-metric-grid,.guide-details{grid-template-columns:1fr}.benchmark-controls{grid-template-columns:1fr}.benchmark-card header{align-items:stretch;flex-direction:column}.rank-card header label{min-width:0}.metric-grid{grid-template-columns:1fr 1fr}}
 .guide-metric-grid p,.guide-details p{color:var(--secondary-text)}
 </style>

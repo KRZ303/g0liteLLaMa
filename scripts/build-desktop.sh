@@ -17,6 +17,8 @@ die() {
   exit 1
 }
 
+[[ "$host_os" != Linux ]] || die "Linux uses the headless core. Run ./launch-g0litellama.sh and open http://127.0.0.1:9379/"
+
 host_target() {
   local goos goarch
   goos="$(go env GOOS)"
@@ -24,8 +26,6 @@ host_target() {
   case "$goos/$goarch" in
     darwin/arm64) echo aarch64-apple-darwin ;;
     darwin/amd64) echo x86_64-apple-darwin ;;
-    linux/arm64) echo aarch64-unknown-linux-gnu ;;
-    linux/amd64) echo x86_64-unknown-linux-gnu ;;
     windows/arm64) echo aarch64-pc-windows-msvc ;;
     windows/amd64) echo x86_64-pc-windows-msvc ;;
     *) die "unsupported host platform: $goos/$goarch" ;;
@@ -78,7 +78,6 @@ target="${2:-$(host_target)}"
 case "$target" in
   aarch64-apple-darwin|x86_64-apple-darwin) [[ "$host_os" == Darwin ]] || die "macOS bundles must be built on macOS" ;;
   aarch64-pc-windows-msvc|x86_64-pc-windows-msvc) [[ "$host_os" == MINGW* || "$host_os" == MSYS* || "$host_os" == CYGWIN* ]] || die "use scripts/build-desktop.ps1 on native Windows" ;;
-  aarch64-unknown-linux-gnu|x86_64-unknown-linux-gnu) [[ "$host_os" == Linux ]] || die "Linux bundles must be built on Linux" ;;
   *) die "unsupported desktop target: $target" ;;
 esac
 
@@ -137,6 +136,11 @@ case "$target" in
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>11.0</string>
+	<key>LSEnvironment</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>
@@ -150,17 +154,11 @@ PLIST
     [[ -x "$app/Contents/MacOS/g0litellama" ]] || die "the core binary is missing from the app bundle"
     [[ -s "$resources/icon.icns" ]] || die "the app icon is missing from the app bundle"
     ;;
-  *)
+  *-pc-windows-msvc)
     bundle="$stage/g0liteLLaMa"
     mkdir -p "$bundle"
-    extension=""
-    shell_ldflags=""
-    if [[ "$target" == *-pc-windows-msvc ]]; then
-      extension=".exe"
-      shell_ldflags="-H windowsgui"
-    fi
-    GOWORK=off go build -tags webassets -trimpath -o "$bundle/g0litellama$extension" ./cmd/g0litellama
-    (cd "$root/desktop/wails" && GOWORK=off go build -tags production,webassets -ldflags "$shell_ldflags" -trimpath -o "$bundle/g0litellama-desktop$extension" .)
+    GOWORK=off go build -tags webassets -trimpath -o "$bundle/g0litellama.exe" ./cmd/g0litellama
+    (cd "$root/desktop/wails" && GOWORK=off go build -tags production,webassets -ldflags "-H windowsgui" -trimpath -o "$bundle/g0litellama-desktop.exe" .)
     if [[ -f "$root/desktop/wails/assets/icon.png" ]]; then
       cp "$root/desktop/wails/assets/icon.png" "$bundle/icon.png"
     elif [[ -f "$root/desktop/wails/assets/tray-icon.png" ]]; then

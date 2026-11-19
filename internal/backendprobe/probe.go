@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"g0litellama/internal/litert"
+	"g0litellama/internal/platform"
 	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/runtimeinstaller"
 )
@@ -37,6 +38,8 @@ type Config struct {
 	BackendConfigPath string
 	RuntimeLister     RuntimeLister
 	ManagedLiteRT     func(context.Context) (ManagedRuntime, error)
+	LiteRTCacheDir    string
+	LlamaCacheDir     string
 	RunCommand        CommandRunner
 	CommandTimeout    time.Duration
 	Now               func() time.Time
@@ -47,6 +50,8 @@ type Prober struct {
 	backendConfigPath string
 	runtimeLister     RuntimeLister
 	managedLiteRT     func(context.Context) (ManagedRuntime, error)
+	liteRTCacheDir    string
+	llamaCacheDir     string
 	runCommand        CommandRunner
 	commandTimeout    time.Duration
 	now               func() time.Time
@@ -96,10 +101,6 @@ func New(config Config) *Prober {
 	if path == "" {
 		path = runtimeconfig.DefaultPath(root)
 	}
-	runCommand := config.RunCommand
-	if runCommand == nil {
-		runCommand = defaultRunCommand
-	}
 	now := config.Now
 	if now == nil {
 		now = time.Now
@@ -113,7 +114,9 @@ func New(config Config) *Prober {
 		backendConfigPath: path,
 		runtimeLister:     config.RuntimeLister,
 		managedLiteRT:     config.ManagedLiteRT,
-		runCommand:        runCommand,
+		liteRTCacheDir:    config.LiteRTCacheDir,
+		llamaCacheDir:     config.LlamaCacheDir,
+		runCommand:        config.RunCommand,
 		commandTimeout:    commandTimeout,
 		now:               now,
 	}
@@ -207,14 +210,14 @@ func (p *Prober) runManaged(ctx context.Context, probe ManagedProbe, markFailed 
 			return fail(fmt.Errorf("verify managed LiteRT registry model: %w", err))
 		}
 		if !modelMatches {
-			output, deleteErr := p.runCommand(commandCtx, executable, []string{"delete", modelID})
+			output, deleteErr := p.runRuntimeCommand(commandCtx, runtimeinstaller.KindLiteRT, executable, []string{"delete", modelID})
 			if deleteErr != nil {
 				return fail(fmt.Errorf("remove stale managed LiteRT model: %w: %s", deleteErr, strings.TrimSpace(output)))
 			}
 		}
 	}
 	if !modelMatches {
-		importOutput, importErr := p.runCommand(commandCtx, executable, []string{"import", model, modelID})
+		importOutput, importErr := p.runRuntimeCommand(commandCtx, runtimeinstaller.KindLiteRT, executable, []string{"import", model, modelID})
 		if importErr != nil {
 			cleanupErr := p.cleanupProbeModel(executable, modelID)
 			if ctxErr := commandCtx.Err(); ctxErr != nil {
@@ -274,12 +277,12 @@ func (p *Prober) runManaged(ctx context.Context, probe ManagedProbe, markFailed 
 // runManagedCommand retries a managed-runtime command when it fails, so a
 // single transient error does not clear authoritative evidence.
 func (p *Prober) runManagedCommand(ctx context.Context, executable string, args []string) (string, error) {
-	output, err := p.runCommand(ctx, executable, args)
+	output, err := p.runRuntimeCommand(ctx, runtimeinstaller.KindLiteRT, executable, args)
 	for attempt := 1; err != nil && attempt < managedProbeAttempts; attempt++ {
 		if ctx.Err() != nil {
 			return output, err
 		}
-		output, err = p.runCommand(ctx, executable, args)
+		output, err = p.runRuntimeCommand(ctx, runtimeinstaller.KindLiteRT, executable, args)
 	}
 	return output, err
 }
@@ -293,7 +296,7 @@ func (p *Prober) runManagedInference(ctx context.Context, executable string, arg
 		if attempt > 0 && ctx.Err() != nil {
 			break
 		}
-		output, err = p.runCommand(ctx, executable, args)
+		output, err = p.runRuntimeCommand(ctx, runtimeinstaller.KindLiteRT, executable, args)
 		if err == nil && strings.TrimSpace(output) == managedProbeSentinel {
 			return output, nil
 		}
@@ -311,7 +314,7 @@ func (p *Prober) cleanupProbeModel(executable, modelID string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	output, err := p.runCommand(ctx, executable, []string{"delete", modelID})
+	output, err := p.runRuntimeCommand(ctx, runtimeinstaller.KindLiteRT, executable, []string{"delete", modelID})
 	if err != nil {
 		return fmt.Errorf("clean managed LiteRT probe model: %w: %s", err, strings.TrimSpace(output))
 	}
@@ -380,7 +383,7 @@ func (p *Prober) runOne(ctx context.Context, probe Probe, markFailed bool) error
 	}
 	ctx, cancel := p.commandContext(ctx)
 	defer cancel()
-	output, err := p.runCommand(ctx, probe.Command[0], probe.Command[1:])
+	output, err := p.runRuntimeCommand(ctx, runtimeinstaller.Kind(strings.ToLower(strings.TrimSpace(probe.Runtime))), probe.Command[0], probe.Command[1:])
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -444,8 +447,17 @@ func rejectSetupScript(command []string) error {
 	}
 }
 
-func defaultRunCommand(ctx context.Context, exe string, args []string) (string, error) {
+func (p *Prober) runRuntimeCommand(ctx context.Context, kind runtimeinstaller.Kind, exe string, args []string) (string, error) {
+	if p.runCommand != nil {
+		return p.runCommand(ctx, exe, args)
+	}
 	cmd := exec.CommandContext(ctx, exe, args...)
+	switch kind {
+	case runtimeinstaller.KindLiteRT:
+		platform.SetCommandEnv(cmd, platform.LiteRTCacheEnv, p.liteRTCacheDir)
+	case runtimeinstaller.KindLlamaCPP:
+		platform.SetCommandEnv(cmd, platform.LlamaCacheEnv, p.llamaCacheDir)
+	}
 	output, err := cmd.CombinedOutput()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return string(output), ctxErr

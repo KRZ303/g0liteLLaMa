@@ -194,7 +194,7 @@ func (s *Service) Consume(ctx context.Context, id string) (Plan, error) {
 	return s.consumeValidated(id, stored, input, true)
 }
 
-// ConsumeWith is the deterministic adapter seam used by the TUI and fixtures.
+// ConsumeWith consumes a plan against an explicit launch input.
 func (s *Service) ConsumeWith(id string, current PlanInput) (Plan, error) {
 	stored, err := s.beginConsume(id)
 	if err != nil {
@@ -371,6 +371,15 @@ func BuildPlan(input PlanInput) (Plan, error) {
 		}
 		if selection.Role == RoleEmbedding {
 			settings.VisionBackend, settings.AudioBackend = "cpu", "cpu"
+			if selection.Backend == "gpu" {
+				visionOverride, audioOverride := selection.OptionOverrides["vision-on-cpu"], selection.OptionOverrides["audio-on-cpu"]
+				if slices.Contains(entry.InputModalities, "image") && (visionOverride == "" || !boolEnabled(visionOverride)) {
+					settings.VisionBackend = "gpu"
+				}
+				if slices.Contains(entry.InputModalities, "audio") && (audioOverride == "" || !boolEnabled(audioOverride)) {
+					settings.AudioBackend = "gpu"
+				}
+			}
 			settings.UpstreamDefaults = removeString(removeString(settings.UpstreamDefaults, "visionBackend"), "audioBackend")
 		}
 		spec.LiteRT = &settings
@@ -379,6 +388,17 @@ func BuildPlan(input PlanInput) (Plan, error) {
 		spec.Verbose = boolEnabled(value)
 	}
 	argv := BuildArgv(spec, selection, deviceID)
+	if selection.Runtime == RuntimeLlamaCPP && entry.ID == "embeddinggemma2-gguf" {
+		const projector = "mmproj-embeddinggemma-2-Q8_0.gguf"
+		if len(entry.Companions) != 1 || entry.Companions[0].Filename != projector || entry.Companions[0].TargetPath != filepath.Join(filepath.Dir(entry.TargetPath), projector) {
+			return Plan{}, fmt.Errorf("EmbeddingGemma 2 model %q has no valid projector", entry.ID)
+		}
+		argv = append(argv, "--mmproj", entry.Companions[0].TargetPath, "--video-fps", "1")
+		if selection.Backend == "cpu" {
+			argv = append(argv, "--n-gpu-layers", "0", "--no-mmproj-offload")
+		}
+	}
+
 	if selection.Runtime == RuntimeLiteRT && selection.Role == RoleEmbedding && !litert.IsNativeEmbeddingModel(entry.TargetPath) {
 		if len(entry.Companions) != 1 {
 			return Plan{}, fmt.Errorf("LiteRT embedding model %q has no tokenizer", entry.ID)
@@ -421,7 +441,11 @@ func BuildArgv(spec control.RunnerSpec, selection Selection, deviceID string) []
 				args = append(args, "--embedding")
 			}
 			if !removed["pooling"] {
-				args = append(args, "--pooling", "last")
+				pooling := "last"
+				if spec.ModelID == "embeddinggemma2-gguf" {
+					pooling = "mean"
+				}
+				args = append(args, "--pooling", pooling)
 			}
 		case RoleReranking:
 			if !removed["embedding"] {
@@ -648,7 +672,7 @@ func (s *Service) cachedVariants() []RuntimeVariant {
 	}
 	s.variantRoot = root
 	s.variantStat = stat
-	s.variants = DiscoverLlamaRuntimeVariants(root)
+	s.variants = discoverLlamaRuntimeVariants(root, s.config.LlamaCacheDir)
 	return CloneRuntimeVariants(s.variants)
 }
 
@@ -908,12 +932,18 @@ func clonePlan(plan Plan) Plan {
 	plan.Argv = append([]string(nil), plan.Argv...)
 	plan.Warnings = append([]string(nil), plan.Warnings...)
 	plan.Blockers = append([]string(nil), plan.Blockers...)
+	plan.Model.InputModalities = append([]string(nil), plan.Model.InputModalities...)
+	plan.Model.Companions = append([]catalog.Companion(nil), plan.Model.Companions...)
 	return plan
 }
 
 func clonePlanInput(input PlanInput) PlanInput {
 	input.Selection = NormalizeSelection(input.Selection)
 	input.Models = append([]catalog.Entry(nil), input.Models...)
+	for i := range input.Models {
+		input.Models[i].InputModalities = append([]string(nil), input.Models[i].InputModalities...)
+		input.Models[i].Companions = append([]catalog.Companion(nil), input.Models[i].Companions...)
+	}
 	input.Variants = CloneRuntimeVariants(input.Variants)
 	input.RuntimeCandidates = append([]runtimeinstaller.Candidate(nil), input.RuntimeCandidates...)
 	input.ExistingRunners = append([]control.RunnerSnapshot(nil), input.ExistingRunners...)

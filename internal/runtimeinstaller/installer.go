@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -34,8 +35,9 @@ const (
 )
 
 var (
-	ErrNoSelectedLiteRT             = errors.New("no managed LiteRT runtime is selected")
-	errLegacyMutableLiteRTSelection = errors.New("legacy mutable managed LiteRT selection is unsupported; reinstall or select an immutable generation")
+	ErrNoSelectedLiteRT               = errors.New("no managed LiteRT runtime is selected")
+	errLegacyMutableLiteRTSelection   = errors.New("legacy mutable managed LiteRT selection is unsupported; reinstall or select an immutable generation")
+	errInvalidLiteRTGenerationReceipt = errors.New("generation completion receipt is invalid")
 )
 
 // ManagedLiteRT is the validated selected runtime. Callers do not need to
@@ -76,6 +78,7 @@ type Candidate struct {
 	SHA256               string   `json:"sha256,omitempty"`
 	Installed            bool     `json:"installed"`
 	Selected             bool     `json:"selected"`
+	Recommended          bool     `json:"recommended"`
 	MissingPrerequisites []string `json:"missingPrerequisites,omitempty"`
 	UnavailableReason    string   `json:"unavailableReason,omitempty"`
 	Diagnostic           string   `json:"diagnostic,omitempty"`
@@ -110,6 +113,7 @@ type Archive struct {
 
 type Config struct {
 	Root               string
+	LiteRTCacheDir     string
 	GOOS               string
 	GOARCH             string
 	HTTPClient         *http.Client
@@ -126,6 +130,7 @@ type Config struct {
 
 type Installer struct {
 	root                string
+	liteRTCacheDir      string
 	goos                string
 	goarch              string
 	httpClient          *http.Client
@@ -149,13 +154,14 @@ type Installer struct {
 
 const (
 	defaultOpenVINOPackageURL = "https://pypi.org/pypi/openvino"
-	managedLlamaRelease       = "b11669"
+	managedLlamaRelease       = "b12359"
 	llamaReleaseMarker        = ".g0litellama-llama-release"
-	managedLiteRTVersion      = "0.18.1"
-	managedLiteRTCommit       = "bda624851d74be34d4e1f7fac1fc4155939539c7"
-	managedLiteRTPackage      = "litert-lm==" + managedLiteRTVersion
-	managedLiteRTAPIPackage   = "litert-lm-api==" + managedLiteRTVersion
-	managedLiteRTBuilder      = "litert-lm-builder==" + managedLiteRTVersion
+	managedLiteRTVersion      = "0.19.2"
+	// managedLiteRTCommit identifies the checked Python sources.
+	managedLiteRTCommit     = "7a03724cece417f1724c923b3d527b4319730841"
+	managedLiteRTPackage    = "litert-lm==" + managedLiteRTVersion
+	managedLiteRTAPIPackage = "litert-lm-api==" + managedLiteRTVersion
+	managedLiteRTBuilder    = "litert-lm-builder==" + managedLiteRTVersion
 	// Core LiteRT and SentencePiece run the single-graph EmbeddingGemma server.
 	managedLiteRTCoreVersion             = "2.2.0"
 	managedSentencePieceVersion          = "0.2.2"
@@ -259,12 +265,17 @@ func managedFileIdentity(path string) (ManagedFileIdentity, error) {
 // FindLlamaServerExecutable resolves official llama.cpp archives regardless of
 // whether the release puts the executable at the archive root or under bin/.
 func FindLlamaServerExecutable(root string) string {
+	return findLlamaServerExecutable(root, runtime.GOOS)
+}
+
+func findLlamaServerExecutable(root, goos string) string {
 	var found string
+	name := executableNameForOS("llama-server", goos)
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || found != "" || entry.IsDir() {
+		if err != nil || entry.IsDir() || !strings.EqualFold(entry.Name(), name) {
 			return nil
 		}
-		if strings.EqualFold(entry.Name(), "llama-server") || strings.EqualFold(entry.Name(), "llama-server.exe") {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && (goos == "windows" || platform.ExecutableModeOK(info.Mode())) {
 			found = path
 			return filepath.SkipAll
 		}
@@ -320,6 +331,7 @@ func New(config Config) *Installer {
 	}
 	return &Installer{
 		root:                root,
+		liteRTCacheDir:      config.LiteRTCacheDir,
 		goos:                goos,
 		goarch:              goarch,
 		httpClient:          client,
@@ -473,9 +485,12 @@ func (i *Installer) Delete(ctx context.Context, key string) error {
 }
 
 func (i *Installer) installLiteRT(ctx context.Context, def Definition) (diagnostic string, err error) {
-	uv, err := i.lookupPath("uv")
+	if err := i.checkLiteRTLinux(ctx); err != nil {
+		return "", err
+	}
+	uv, err := i.uvForInstall(ctx)
 	if err != nil {
-		return "", fmt.Errorf("missing prerequisite uv: %w", err)
+		return "", err
 	}
 	root := i.runtimeRoot(def.Kind)
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -507,8 +522,9 @@ func (i *Installer) installLiteRT(ctx context.Context, def Definition) (diagnost
 		"UV_TOOL_DIR=" + toolDir,
 		"UV_TOOL_BIN_DIR=" + binDir,
 	}
+	// Core LiteRT 2.2.0 has no Python 3.15 wheel.
 	args := []string{
-		"tool", "install", "--force",
+		"tool", "install", "--force", "--python", "3.14.10",
 		"--with", managedLiteRTAPIPackage,
 		"--with", managedLiteRTBuilder,
 		"--with", "ai-edge-litert==" + managedLiteRTCoreVersion,
@@ -580,7 +596,11 @@ func (i *Installer) validateLiteRT(ctx context.Context, target string, recordInt
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	executable := filepath.Join(target, "bin", executableNameForOS("litert-lm", i.goos))
-	output, err := i.inspectCommand(ctx, executable, []string{"--version"}, nil)
+	var env []string
+	if i.liteRTCacheDir != "" {
+		env = []string{platform.LiteRTCacheEnv + "=" + i.liteRTCacheDir}
+	}
+	output, err := i.inspectCommand(ctx, executable, []string{"--version"}, env)
 	if err != nil {
 		return fmt.Errorf("validate litert-lm executable: %w", err)
 	}
@@ -591,7 +611,7 @@ func (i *Installer) validateLiteRT(ctx context.Context, target string, recordInt
 
 	python := liteRTPython(target, i.goos)
 	const script = "import importlib.metadata as m; print('\\n'.join(n + '=' + m.version(n) for n in ('litert-lm-api','litert-lm-builder','ai-edge-litert','sentencepiece')))"
-	output, err = i.inspectCommand(ctx, python, []string{"-c", script}, nil)
+	output, err = i.inspectCommand(ctx, python, []string{"-c", script}, env)
 	if err != nil {
 		return fmt.Errorf("validate LiteRT-LM components: %w", err)
 	}
@@ -703,7 +723,7 @@ func (i *Installer) installLlama(ctx context.Context, def Definition) (string, e
 
 	archives := append([]Archive{{URL: def.URL, SHA256: def.SHA256, Archive: def.Archive}}, def.Extras...)
 	for _, archive := range archives {
-		path, err := i.download(ctx, tmp, archive)
+		path, err := download(ctx, i.httpClient, tmp, archive)
 		if err != nil {
 			return "", err
 		}
@@ -720,16 +740,16 @@ func (i *Installer) installLlama(ctx context.Context, def Definition) (string, e
 			return "", err
 		}
 		if archive.Flatten {
-			if err := flattenIntoServerDir(destination, tmp); err != nil {
+			if err := flattenIntoServerDir(destination, tmp, i.goos); err != nil {
 				return "", err
 			}
 		}
 	}
+	executable := findLlamaServerExecutable(tmp, i.goos)
+	if executable == "" {
+		return "", errors.New("llama.cpp archive has no llama-server executable")
+	}
 	if def.OpenVINORuntime {
-		executable := FindLlamaServerExecutable(tmp)
-		if executable == "" {
-			return "", fmt.Errorf("OpenVINO llama.cpp archive has no llama-server executable")
-		}
 		if err := i.installOpenVINORuntime(ctx, filepath.Dir(executable), path.Base(def.URL)); err != nil {
 			return "", err
 		}
@@ -750,7 +770,7 @@ func (i *Installer) installLlama(ctx context.Context, def Definition) (string, e
 
 // flattenIntoServerDir moves the single top-level directory of an extracted
 // companion archive next to llama-server, so its shared libraries resolve.
-func flattenIntoServerDir(extracted string, root string) error {
+func flattenIntoServerDir(extracted, root, goos string) error {
 	entries, err := os.ReadDir(extracted)
 	if err != nil {
 		return err
@@ -758,7 +778,7 @@ func flattenIntoServerDir(extracted string, root string) error {
 	if len(entries) != 1 || !entries[0].IsDir() {
 		return fmt.Errorf("companion archive must contain one top-level directory, found %d entries", len(entries))
 	}
-	executable := FindLlamaServerExecutable(root)
+	executable := findLlamaServerExecutable(root, goos)
 	if executable == "" {
 		return errors.New("llama.cpp archive has no llama-server executable for companion libraries")
 	}
@@ -789,7 +809,7 @@ func (i *Installer) installOpenVINORuntime(ctx context.Context, target string, l
 		return err
 	}
 	defer os.RemoveAll(payload)
-	archivePath, err := i.download(ctx, payload, archive)
+	archivePath, err := download(ctx, i.httpClient, payload, archive)
 	if err != nil {
 		return err
 	}
@@ -904,21 +924,26 @@ func (i *Installer) replaceRuntimeDir(root string, target string, tmp string) (s
 	return "", nil
 }
 
-func (i *Installer) download(ctx context.Context, dir string, archive Archive) (string, error) {
+func download(ctx context.Context, client *http.Client, dir string, archive Archive) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archive.URL, nil)
 	if err != nil {
 		return "", err
 	}
-	resp, err := i.httpClient.Do(req)
+	name := path.Base(req.URL.Path)
+	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		var urlError *url.Error
+		if errors.As(err, &urlError) {
+			err = urlError.Err
+		}
+		return "", fmt.Errorf("download %s: %w", name, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("download %s: HTTP %d", archive.URL, resp.StatusCode)
+		return "", fmt.Errorf("download %s: HTTP %d", name, resp.StatusCode)
 	}
 	if resp.ContentLength > maxManagedArchiveBytes {
-		return "", fmt.Errorf("download %s exceeds the %d-byte archive limit", archive.URL, maxManagedArchiveBytes)
+		return "", fmt.Errorf("download %s exceeds the %d-byte archive limit", name, maxManagedArchiveBytes)
 	}
 
 	out, err := os.CreateTemp(dir, "archive-*")
@@ -932,39 +957,45 @@ func (i *Installer) download(ctx context.Context, dir string, archive Archive) (
 		return "", err
 	}
 	if written > maxManagedArchiveBytes {
-		return "", fmt.Errorf("download %s exceeds the %d-byte archive limit", archive.URL, maxManagedArchiveBytes)
+		return "", fmt.Errorf("download %s exceeds the %d-byte archive limit", name, maxManagedArchiveBytes)
 	}
 	got := hex.EncodeToString(hash.Sum(nil))
 	want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(archive.SHA256)), "sha256:")
 	if want == "" {
-		return "", fmt.Errorf("missing sha256 for %s", archive.URL)
+		return "", fmt.Errorf("missing sha256 for %s", name)
 	}
 	if got != want {
-		return "", fmt.Errorf("checksum mismatch for %s: got sha256:%s want sha256:%s", archive.URL, got, want)
+		return "", fmt.Errorf("checksum mismatch for %s", name)
 	}
 	return out.Name(), nil
 }
 
 func (i *Installer) candidate(ctx context.Context, def Definition, validatedLiteRT bool) (Candidate, error) {
-	missing := []string{}
-	if def.Kind == KindLiteRT {
-		if _, err := i.lookupPath("uv"); err != nil {
-			missing = append(missing, "uv")
-		}
+	if err := ctx.Err(); err != nil {
+		return Candidate{}, err
 	}
+	missing := []string{}
 	sourceURL := def.URL
 	target := i.targetFolder(def)
 	selected := i.selectedFolder(def.Kind) == def.Folder
+	selectionDiagnostic := ""
 	if def.Kind == KindLiteRT {
 		var targetErr error
 		target, selected, targetErr = i.liteRTCandidateTarget(def)
 		if targetErr != nil {
-			return Candidate{}, targetErr
+			if !errors.Is(targetErr, errInvalidLiteRTGenerationReceipt) {
+				return Candidate{}, targetErr
+			}
+			selectionDiagnostic = targetErr.Error()
 		}
 	}
-	installed, present, diagnostic, err := i.installationState(ctx, def, target, validatedLiteRT)
-	if err != nil {
-		return Candidate{}, err
+	installed, present, diagnostic := false, selectionDiagnostic != "", selectionDiagnostic
+	if selectionDiagnostic == "" {
+		var err error
+		installed, present, diagnostic, err = i.installationState(ctx, def, target, validatedLiteRT)
+		if err != nil {
+			return Candidate{}, err
+		}
 	}
 	if diagnostic == "" {
 		diagnostic = i.diagnostic(def.Key)
@@ -973,6 +1004,14 @@ func (i *Installer) candidate(ctx context.Context, def Definition, validatedLite
 		diagnostic = i.backupDiagnostic(def)
 	}
 	unavailableReason := def.UnavailableReason
+	if unavailableReason == "" && def.Kind == KindLiteRT {
+		if err := i.checkLiteRTLinux(ctx); err != nil {
+			if ctx.Err() != nil {
+				return Candidate{}, ctx.Err()
+			}
+			unavailableReason = err.Error()
+		}
+	}
 	if installed {
 		unavailableReason = ""
 	} else if unavailableReason != "" {
@@ -1067,6 +1106,9 @@ func (i *Installer) installationState(ctx context.Context, def Definition, targe
 		}
 		return true, true, "", nil
 	}
+	if findLlamaServerExecutable(target, i.goos) == "" {
+		return false, true, "llama-server executable is missing", nil
+	}
 	return true, true, "", nil
 }
 
@@ -1129,7 +1171,7 @@ func (i *Installer) selectedLiteRTTarget() (Definition, string, error) {
 			return Definition{}, "", errors.New("managed LiteRT selection escapes its generation root")
 		}
 		if err := i.validateGenerationComplete(def, target); err != nil {
-			return Definition{}, "", fmt.Errorf("selected managed LiteRT generation is incomplete: %w", err)
+			return def, target, fmt.Errorf("selected managed LiteRT generation is incomplete: %w", err)
 		}
 		return def, target, nil
 	}
@@ -1167,7 +1209,9 @@ func (i *Installer) liteRTCandidateTarget(def Definition) (string, bool, error) 
 		return selectedTarget, true, nil
 	}
 	if err != nil && !errors.Is(err, ErrNoSelectedLiteRT) && !errors.Is(err, errLegacyMutableLiteRTSelection) {
-		return "", false, err
+		if !errors.Is(err, errInvalidLiteRTGenerationReceipt) || selectedDef.Folder == def.Folder {
+			return selectedTarget, false, err
+		}
 	}
 	if target := i.latestCompleteGeneration(def); target != "" {
 		return target, false, nil
@@ -1235,7 +1279,7 @@ func (i *Installer) validateGenerationComplete(def Definition, target string) er
 		Candidate:     def.Folder,
 		Version:       managedLiteRTVersion,
 	}) {
-		return errors.New("generation completion receipt is invalid")
+		return errInvalidLiteRTGenerationReceipt
 	}
 	return nil
 }
@@ -1603,191 +1647,191 @@ func defaultDefinitions() []Definition {
 	return []Definition{
 		{
 			Key: "litert-macos-arm64", Kind: KindLiteRT, Backend: "cpu", Label: "LiteRT-LM macOS Apple Silicon",
-			Folder: "litert-macos-arm64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.18.1/",
+			Folder: "litert-macos-arm64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/" + managedLiteRTVersion + "/",
 			PlatformOS: "darwin", PlatformArch: "arm64",
 		},
 		{
 			Key: "litert-linux-x64", Kind: KindLiteRT, Backend: "cpu", Label: "LiteRT-LM Linux x64",
-			Folder: "litert-linux-x64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.18.1/",
+			Folder: "litert-linux-x64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/" + managedLiteRTVersion + "/",
 			PlatformOS: "linux", PlatformArch: "amd64",
 		},
 		{
 			Key: "litert-linux-arm64", Kind: KindLiteRT, Backend: "cpu", Label: "LiteRT-LM Linux arm64",
-			Folder: "litert-linux-arm64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.18.1/",
+			Folder: "litert-linux-arm64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/" + managedLiteRTVersion + "/",
 			PlatformOS: "linux", PlatformArch: "arm64",
 		},
 		{
 			Key: "litert-win-x64", Kind: KindLiteRT, Backend: "cpu", Label: "LiteRT-LM Windows x64",
-			Folder: "litert-win-x64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/0.18.1/",
+			Folder: "litert-win-x64", Package: managedLiteRTPackage, URL: "https://pypi.org/project/litert-lm/" + managedLiteRTVersion + "/",
 			PlatformOS: "windows", PlatformArch: "amd64",
 		},
 		{
 			Key: "macos-arm64", Kind: KindLlamaCPP, Backend: "metal", Label: "llama.cpp macOS Apple Silicon",
 			Folder: "llama-macos-arm64", Archive: "tar.gz", PlatformOS: "darwin", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-macos-arm64.tar.gz",
-			SHA256: "dbed55493d72bc1ba2babc8770d669c2289b5bc4ee9fb2a4dfc158d45b7d13fd",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-macos-arm64.tar.gz",
+			SHA256: "82b00abc740160e1b9980e6cc79c117345fa34af058c80e6c0a69aa8ddccde75",
 		},
 		{
 			Key: "macos-x64", Kind: KindLlamaCPP, Backend: "metal", Label: "llama.cpp macOS Intel",
 			Folder: "llama-macos-x64", Archive: "tar.gz", PlatformOS: "darwin", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-macos-x64.tar.gz",
-			SHA256: "cab28238d78158109b48deb27b05d50e0dcef56275d2e76da9ca8281526c7532",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-macos-x64.tar.gz",
+			SHA256: "25320d529077ef5a3d16e7b5da26438f221d88c8c0930a32b0c79457f5eede56",
 		},
 		{
 			Key: "win-cpu-x64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Windows x64 CPU",
 			Folder: "llama-win-cpu-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-cpu-x64.zip",
-			SHA256: "37b3efcf962847ca869745fd4ccf7f5e7e8dacfeff9fa3523b4ca8cdc66d632b",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-cpu-x64.zip",
+			SHA256: "837c1655e87df3b66989f4be33a792a1399c785bf259038dc75c900096683e69",
 		},
 		{
 			Key: "win-cpu-arm64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Windows arm64 CPU",
 			Folder: "llama-win-cpu-arm64", Archive: "zip", PlatformOS: "windows", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-cpu-arm64.zip",
-			SHA256: "9cff39ffed17edcd03a7d876073f74d7b48cd43a1e5eafdd59ee094185ad871b",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-cpu-arm64.zip",
+			SHA256: "d27564c754478d2832789dfcebfc5ace018e36a224c41d810b7cbc1ba8243ec0",
 		},
 		{
-			Key: "win-cuda13-x64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Windows x64 CUDA 13.4",
-			Folder: "llama-win-cuda-13.4-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-cuda-13.4-x64.zip",
-			SHA256: "3b92d5c064f5032e603e531d3ec8961f3bd6613e5dfad047399a92dec8e95dbc",
+			Key: "win-cuda13-x64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Windows x64 CUDA 13.5",
+			Folder: "llama-win-cuda-13.5-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-cuda-13.5-x64.zip",
+			SHA256: "1de9ca1ff408d6e348ea0007c6880ad2393311a02e7799bcde26dc16daef03dd",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-bin-win-cuda-13.4-x64.zip",
-				SHA256: "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668", Archive: "zip",
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-bin-win-cuda-13.5-x64.zip",
+				SHA256: "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba", Archive: "zip",
 			}},
 		},
 		{
-			Key: "win-cuda13-arm64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Windows arm64 CUDA 13.4",
-			Folder: "llama-win-cuda-13.4-arm64", Archive: "zip", PlatformOS: "windows", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-cuda-13.4-arm64.zip",
-			SHA256: "6759d52197bef2955807c53778dc045110ac4e8677c4f113edad9fe5f8e9e97f",
+			Key: "win-cuda13-arm64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Windows arm64 CUDA 13.5",
+			Folder: "llama-win-cuda-13.5-arm64", Archive: "zip", PlatformOS: "windows", PlatformArch: "arm64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-cuda-13.5-arm64.zip",
+			SHA256: "f40398808e74b88c3ccee904824667ef9825692843533e7fc22881ab2e4de9da",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-bin-win-cuda-13.4-arm64.zip",
-				SHA256: "642dcde8805b3e3165ca710a5443b3b4044b27d96bd3ee3132473988c9bcb774", Archive: "zip",
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-bin-win-cuda-13.5-arm64.zip",
+				SHA256: "f89e7b2457f627d052dd99f42205ddfd01964454809754cdc649cffc74320dca", Archive: "zip",
 			}},
 		},
 		{
 			Key: "win-cuda12-x64", Kind: KindLlamaCPP, Backend: "cuda12", Label: "llama.cpp Windows x64 CUDA 12.4",
 			Folder: "llama-win-cuda-12.4-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-cuda-12.4-x64.zip",
-			SHA256: "c2da1f73ed176ae093ac5aceb978a7b167a16113f6d74c6789eeaee2135cb8dc",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-cuda-12.4-x64.zip",
+			SHA256: "e9c0abf442e8339c06728366c1ad2c711332f9939c0c00603fb75d85fd44c914",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-bin-win-cuda-12.4-x64.zip",
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-bin-win-cuda-12.4-x64.zip",
 				SHA256: "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6", Archive: "zip",
 			}},
 		},
 		{
 			Key: "win-vulkan-x64", Kind: KindLlamaCPP, Backend: "vulkan", Label: "llama.cpp Windows x64 Vulkan",
 			Folder: "llama-win-vulkan-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-vulkan-x64.zip",
-			SHA256: "2c07574e7bde71321cb785282b20cc821e951132149eeceeea32ddebdbf0598e",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-vulkan-x64.zip",
+			SHA256: "e8d18c6e4210cca87e7307c2ea78363ac8d158e4e1397358ec96ab70b53a0d5e",
 		},
 		{
 			Key: "win-openvino-x64", Kind: KindLlamaCPP, Backend: "openvino", Label: "llama.cpp Windows x64 OpenVINO",
 			Folder: "llama-win-openvino-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64", OpenVINORuntime: true,
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-openvino-2026.4.1-x64.zip",
-			SHA256: "0d15abbc63ea3810144dca7f77a6791d67800a55aaf4d724f514c62eec039a49",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-openvino-2026.4.1-x64.zip",
+			SHA256: "80b3b44928f43f95ea0f2b21ab9e6caaa6c719ddff697cb51f5f7f044d712820",
 		},
 		{
 			Key: "win-sycl-x64", Kind: KindLlamaCPP, Backend: "sycl", Label: "llama.cpp Windows x64 SYCL",
 			Folder: "llama-win-sycl-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-sycl-x64.zip",
-			SHA256: "a6fa46b20c5161ad71e5b8ec4a52f2dcf713573ce25cefde86aeff4ff0e56cf1",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-sycl-x64.zip",
+			SHA256: "4c12f53ee6ea14eb95c4fc493f0b8fb819fa1238b469e6b386a4aad33a20b588",
 		},
 		{
 			Key: "win-rocm-x64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Windows x64 ROCm 10.0",
 			Folder: "llama-win-rocm-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-rocm-10.0-x64.zip",
-			SHA256: "940aa2c42450500f73ddbbcf40c5101ce44062d8a9775e9cffc23804433f17ca",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-rocm-10.0-x64.zip",
+			SHA256: "d5021cebbd3bd50a7cab3b9f121a887e45df76c360ecfa927940aac3bb64a982",
 		},
 		{
 			Key: "win-opencl-adreno-arm64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Windows arm64 OpenCL Adreno",
 			Folder: "llama-win-opencl-adreno-arm64", Archive: "zip", PlatformOS: "windows", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-opencl-adreno-arm64.zip",
-			SHA256: "3b10da78b5d7129bbafd302a95199233d2485536cc438eeb3d8ed1f904852ac0",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-opencl-adreno-arm64.zip",
+			SHA256: "0bb97f5716d24b5c4257594f1a8f1d75b26beb967eac0d3a9b66caae5fe0bb13",
 		},
 		{
 			Key: "linux-cpu-x64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Linux x64 CPU",
 			Folder: "llama-linux-cpu-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-x64.tar.gz",
-			SHA256: "cf07c1c112d709bd67e522017471de57ed0ec8bea031d732c5422351c07f65ac",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-x64.tar.gz",
+			SHA256: "0bc1f091e8916102b6d8f2cf944233a620e90a0f856c72d0ce41150c65c2e72e",
 		},
 		{
 			Key: "linux-cpu-arm64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Linux arm64 CPU",
 			Folder: "llama-linux-cpu-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-arm64.tar.gz",
-			SHA256: "9ac6fda2058d35677608a06f751a50122ddfa4ce0ddb7f084466b8e79b6d4a99",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-arm64.tar.gz",
+			SHA256: "dc7aa17a67884619b7223870aca9fd6addbc01717713b04a714add1c31137359",
 		},
 		{
 			Key: "linux-vulkan-x64", Kind: KindLlamaCPP, Backend: "vulkan", Label: "llama.cpp Linux x64 Vulkan",
 			Folder: "llama-linux-vulkan-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-vulkan-x64.tar.gz",
-			SHA256: "e8709e5ba6c1b093dea7f3de57f4aba842f9a188fba6b465782d65d6fcfa4d9f",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-vulkan-x64.tar.gz",
+			SHA256: "19b60f00395a3f4954e46a5037695bc1d843404fc9d3124f82a612ecd8fbe9f0",
 		},
 		{
 			Key: "linux-vulkan-arm64", Kind: KindLlamaCPP, Backend: "vulkan", Label: "llama.cpp Linux arm64 Vulkan",
 			Folder: "llama-linux-vulkan-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-vulkan-arm64.tar.gz",
-			SHA256: "d283522e479c0d532e3a04d715dd852ffb2d95925caa6d41ef2ba53a65e46a51",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-vulkan-arm64.tar.gz",
+			SHA256: "3f8ae812a58ac92e5a596ca9fbc988f52854d147c5a7fe1264dddc90c1d085b4",
 		},
 		{
-			Key: "linux-cuda13-x64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Linux x64 CUDA 13.4",
-			Folder: "llama-linux-cuda-13.4-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-cuda-13.4-x64.tar.gz",
-			SHA256: "80878473d27278dbe9c38fb7e704f292a51e889d3c28a1e863137cdee1e2ba4e",
+			Key: "linux-cuda13-x64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Linux x64 CUDA 13.5",
+			Folder: "llama-linux-cuda-13.5-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-cuda-13.5-x64.tar.gz",
+			SHA256: "9440f417615bed0e191acef03bff0249117d2be74335358265a6d28475a9baf0",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-b11669-bin-ubuntu-cuda-13.4-x64.tar.gz",
-				SHA256: "1108bd9300a281e8eabb18d3fa028d4240ecd983f9f90dbbbc3297671016d697", Archive: "tar.gz", Flatten: true,
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-b12359-bin-ubuntu-cuda-13.5-x64.tar.gz",
+				SHA256: "976a9146bb8a487a6ea701224d7fb14b05e494ab3c8f5c1799ffc4e5805d640c", Archive: "tar.gz", Flatten: true,
 			}},
 		},
 		{
-			Key: "linux-cuda13-arm64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Linux arm64 CUDA 13.4",
-			Folder: "llama-linux-cuda-13.4-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-cuda-13.4-arm64.tar.gz",
-			SHA256: "19902edd0c02942ac736c2dea5e104ff219a196a5cd07f125a7adcd44c103e6b",
+			Key: "linux-cuda13-arm64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Linux arm64 CUDA 13.5",
+			Folder: "llama-linux-cuda-13.5-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+			SHA256: "e12fd3ca9a599349cac5ec767825e17f8cab9dc2dab8d8e5b85d50ce21ef6d7d",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-b11669-bin-ubuntu-cuda-13.4-arm64.tar.gz",
-				SHA256: "6c81453d16a574eef3273662a7a8ceafa3537699a5b2ffec3fc853eb1a08f67c", Archive: "tar.gz", Flatten: true,
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-b12359-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+				SHA256: "998f62318999710d398dad40821d1d037731f360791e41628d9dfcde207909d1", Archive: "tar.gz", Flatten: true,
 			}},
 		},
 		{
 			Key: "linux-cuda12-x64", Kind: KindLlamaCPP, Backend: "cuda12", Label: "llama.cpp Linux x64 CUDA 12.8",
 			Folder: "llama-linux-cuda-12.8-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-cuda-12.8-x64.tar.gz",
-			SHA256: "4703ed1a3cd6e8504affb6cb9866f501e96d634d68a002dc9a8251c9e2819b49",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-cuda-12.8-x64.tar.gz",
+			SHA256: "50c937bec5bbd9f74c99138034f7403283ee21f1943f2429d7b1e4c079eafc11",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/cudart-llama-b11669-bin-ubuntu-cuda-12.8-x64.tar.gz",
-				SHA256: "ab3eda89a82096bcba00b6448218c3c11eec2016b0f38d64884dc29736549f26", Archive: "tar.gz", Flatten: true,
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-b12359-bin-ubuntu-cuda-12.8-x64.tar.gz",
+				SHA256: "75a12d227f44a391608992329241765343bd143ee9445b90dc62e154ee726e5d", Archive: "tar.gz", Flatten: true,
 			}},
 		},
 		{
 			Key: "linux-rocm-x64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Linux x64 ROCm 10.0",
 			Folder: "llama-linux-rocm-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-rocm-10.0-x64.tar.gz",
-			SHA256: "02d36f06accd8fdcb2d41078361b21fb2df5d139f169bf4efcb8424a7dbbef01",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-rocm-10.0-x64.tar.gz",
+			SHA256: "2d934c367e613ec67a5f78dffa450ee30bc3a6024f559b70c207896ee4bc9108",
 		},
 		{
 			Key: "linux-sycl-fp16-x64", Kind: KindLlamaCPP, Backend: "sycl", Label: "llama.cpp Linux x64 SYCL FP16",
 			Folder: "llama-linux-sycl-fp16-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-sycl-fp16-x64.tar.gz",
-			SHA256: "d139fc5a236ffba7de799607ede79f68942620a88f18dd16d90596b7f9a08b4a",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-sycl-fp16-x64.tar.gz",
+			SHA256: "d99294800f95a9d65440a067a04ca89fe4eb35966a69243c176b8a4392fef18c",
 		},
 		{
 			Key: "linux-sycl-fp32-x64", Kind: KindLlamaCPP, Backend: "sycl", Label: "llama.cpp Linux x64 SYCL FP32",
 			Folder: "llama-linux-sycl-fp32-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-sycl-fp32-x64.tar.gz",
-			SHA256: "bb18befb7a5c0ecbc01d334d5e671046e27d29275eec4fb3e44491e2faeef251",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-sycl-fp32-x64.tar.gz",
+			SHA256: "d5238b1af1314322206048559a6101d07527771d4cdaa78136c851f3e1e840ad",
 		},
 		{
 			Key: "linux-openvino-x64", Kind: KindLlamaCPP, Backend: "openvino", Label: "llama.cpp Linux x64 OpenVINO",
 			Folder: "llama-linux-openvino-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-ubuntu-openvino-2026.4.1-x64.tar.gz",
-			SHA256: "923c021ca9f6d29dee1bd6737d3b3909a6ea916f5af65c34f19f47c161a6709a",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-openvino-2026.4.1-x64.tar.gz",
+			SHA256: "1db62f87b293588eb34724e074bd298819ea0a176d96c9af4f5b4e3129cf40e6",
 		},
 		{
 			Key: "linux-snapdragon-arm64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Linux arm64 Snapdragon",
 			Folder: "llama-linux-snapdragon-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-linux-arm64-snapdragon.tar.gz",
-			SHA256: "66f1daab79bc43a13f9206129a876cb906880ba1230e7ac3d197cd5c9fea9a4a",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-linux-arm64-snapdragon.tar.gz",
+			SHA256: "25f36ea95af148be0b431285a6a5c7eea61eeef0393154d907eb8abbb3461d0b",
 		},
 	}
 }

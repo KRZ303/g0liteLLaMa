@@ -124,6 +124,7 @@ describe('refresh coordinator coalescing', () => {
   });
 
   test('a failing targeted load does not reject a full refresh merged into the same batch', async () => {
+    /** @type {(value?: unknown) => void} */
     let releaseFirst = () => {};
     const gate = new Promise((resolve) => {
       releaseFirst = resolve;
@@ -183,6 +184,7 @@ describe('refresh planning', () => {
 });
 
 describe('targetsForCause', () => {
+  /** @type {import('./api').CommittedEvent} */
   const probeCause = {
     kind: 'event',
     revision: 3,
@@ -202,8 +204,8 @@ describe('targetsForCause', () => {
 
   test('unrelated tasks and non-event causes leave targets untouched', () => {
     const targets = ['/g0litellama/v1/state'];
-    expect(targetsForCause(targets, probeCause, [{ id: 'probe-1', kind: 'launch' }])).toBe(targets);
-    expect(targetsForCause(targets, { kind: 'gap', revision: 4 }, [])).toBe(targets);
+    expect(targetsForCause(targets, probeCause, [{ id: 'probe-1', kind: 'launch', status: 'succeeded' }])).toBe(targets);
+    expect(targetsForCause(targets, { kind: 'gap', revision: 4, after: 2 }, [])).toBe(targets);
     expect(targetsForCause(targets, undefined, [])).toBe(targets);
   });
 });
@@ -214,7 +216,7 @@ describe('applyTargetedUpdates', () => {
       status: { state: 'available' },
       state: {},
       hardware: {},
-      readiness: { backends: [], doctorMessages: [] },
+      readiness: { backends: [], doctorMessages: [], revision: 0 },
       runners: [],
       routes: {},
       tasks: [{ id: 'old', kind: 'launch', status: 'running' }],
@@ -225,6 +227,7 @@ describe('applyTargetedUpdates', () => {
   test('only the named slices are refetched', async () => {
     const requested = [];
     const client = {
+      /** @returns {Promise<any>} */
       request: async (path) => {
         requested.push(path);
         if (path === '/g0litellama/v1/status') return { state: 'degraded' };
@@ -264,6 +267,7 @@ describe('applyTargetedUpdates', () => {
   test('a readiness target refreshes only the readiness projection', async () => {
     const requested = [];
     const client = {
+      /** @returns {Promise<any>} */
       request: async (path) => {
         requested.push(path);
         if (path === '/g0litellama/v1/backend-readiness') {

@@ -29,10 +29,12 @@ $DesktopPath = (Resolve-Path $DesktopPath).Path
 
 $Log = Join-Path $Scratch "desktop.log"
 $PreviousHome = [Environment]::GetEnvironmentVariable("G0LITELLAMA_HOME")
+$PreviousDB = [Environment]::GetEnvironmentVariable("G0LITELLAMA_DB_PATH")
 $PreviousTest = [Environment]::GetEnvironmentVariable("G0LITELLAMA_BACKGROUND_TEST")
 $App = $null
 try {
   $env:G0LITELLAMA_HOME = Join-Path $Scratch "home"
+  $env:G0LITELLAMA_DB_PATH = Join-Path $env:G0LITELLAMA_HOME "state.db"
   $env:G0LITELLAMA_BACKGROUND_TEST = "1"
   $App = Start-Process -FilePath $DesktopPath -RedirectStandardOutput $Log -RedirectStandardError "$Log.err" -PassThru
 
@@ -48,7 +50,7 @@ try {
     }
   } until ($null -ne $Url -or (Get-Date) -ge $Deadline)
   if ($null -eq $Url) { throw "the desktop core did not report a loopback listener" }
-  if ($Url -notmatch '^http://127\.0\.0\.1:\d+$') { throw "the core reported a non-loopback origin: $Url" }
+  if ($Url -ne "http://127.0.0.1:9379") { throw "the core reported an unexpected origin: $Url" }
   $Port = [int]($Url.Split(':')[-1])
 
   $Processes = @(Get-Process -Name "g0litellama-desktop" -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $DesktopPath })
@@ -81,6 +83,7 @@ try {
 } finally {
   if ($null -ne $App -and -not $App.HasExited) { Stop-Process -Id $App.Id -Force -ErrorAction SilentlyContinue }
   if ($null -eq $PreviousHome) { Remove-Item Env:G0LITELLAMA_HOME -ErrorAction SilentlyContinue } else { $env:G0LITELLAMA_HOME = $PreviousHome }
+  if ($null -eq $PreviousDB) { Remove-Item Env:G0LITELLAMA_DB_PATH -ErrorAction SilentlyContinue } else { $env:G0LITELLAMA_DB_PATH = $PreviousDB }
   if ($null -eq $PreviousTest) { Remove-Item Env:G0LITELLAMA_BACKGROUND_TEST -ErrorAction SilentlyContinue } else { $env:G0LITELLAMA_BACKGROUND_TEST = $PreviousTest }
   Remove-Item -Recurse -Force $Scratch -ErrorAction SilentlyContinue
 }

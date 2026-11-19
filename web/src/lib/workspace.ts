@@ -11,6 +11,7 @@ export interface Runner {
   host?: string;
   state: string;
   launch: boolean;
+  implicit?: boolean;
   port?: number;
   pid?: number;
   health?: string;
@@ -39,12 +40,15 @@ export interface Task {
   updatedAt?: string;
 }
 
+export type InputModality = 'text' | 'image' | 'audio' | 'video';
+
 export interface Model {
   id: string;
   role: string;
   runtime: string;
   state: string;
   required: boolean;
+  inputModalities?: InputModality[];
 }
 
 export type BackendReadinessState = 'available' | 'likely' | 'missing' | 'unsupported' | 'unknown' | 'degraded' | 'blocked';
@@ -139,6 +143,10 @@ export function modelsProjection(modelState: Record<string, unknown>): Model[] {
       runtime: string(model?.runtime),
       state: string(model?.state) || 'unknown',
       required: model?.required === true,
+      ...(Array.isArray(model?.inputModalities) ? {
+        inputModalities: model.inputModalities.filter((value): value is InputModality =>
+          value === 'text' || value === 'image' || value === 'audio' || value === 'video'),
+      } : {}),
     }];
   });
 }
@@ -247,6 +255,7 @@ function asRunner(value: unknown): Runner | undefined {
     host: string(runner.host) || undefined,
     state: string(runner.state) || 'unknown',
     launch: runner.launch !== false,
+    ...(runner.implicit === true ? { implicit: true } : {}),
     port: typeof runner.port === 'number' ? runner.port : undefined,
     pid: number(runner.pid),
     health: string(runner.health) || undefined,

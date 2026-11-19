@@ -15,6 +15,7 @@ import (
 	"g0litellama/internal/backendreadiness"
 	"g0litellama/internal/catalog"
 	"g0litellama/internal/hardware"
+	"g0litellama/internal/platform"
 	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/runtimeinstaller"
 )
@@ -220,6 +221,10 @@ func ResolveSelectionDefaults(selection Selection, variants []RuntimeVariant, mo
 }
 
 func DiscoverLlamaRuntimeVariants(root string) []RuntimeVariant {
+	return discoverLlamaRuntimeVariants(root, "")
+}
+
+func discoverLlamaRuntimeVariants(root, cacheDir string) []RuntimeVariant {
 	root = ResolveLlamaRuntimeRoot(root)
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -236,7 +241,7 @@ func DiscoverLlamaRuntimeVariants(root string) []RuntimeVariant {
 		}
 		backend := RuntimeBackend(entry.Name())
 		devices, deviceErr := DiscoverDevices(backend, entry.Name(), func(environment map[string]string) (string, error) {
-			return runDeviceList(executable, environment)
+			return runDeviceList(executable, cacheDir, environment)
 		})
 		variant := RuntimeVariant{Name: entry.Name(), Backend: backend, Executable: executable, Devices: devices, Ready: deviceErr == nil}
 		if deviceErr != nil {
@@ -512,12 +517,12 @@ func FindRepoRoot() string {
 	}
 }
 
-func runDeviceList(executable string, environment map[string]string) (string, error) {
+func runDeviceList(executable, cacheDir string, environment map[string]string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), deviceProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, executable, "--list-devices")
+	cmd := platform.SetCommandEnv(exec.CommandContext(ctx, executable, "--list-devices"), platform.LlamaCacheEnv, cacheDir)
 	if len(environment) > 0 {
-		cmd.Env = os.Environ()
+		cmd.Env = cmd.Environ()
 		for key, value := range environment {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}

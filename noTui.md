@@ -10,7 +10,7 @@
 > Status: historical research, superseded by the October 2026 Wails v3 port.
 > The current desktop contract is [docs/desktop.md](docs/desktop.md).
 > The Tauri recommendation below describes the July decision, not current authority.
-> The Svelte frontend and HTTP API remain; the TUI is still supported.
+> The [README](README.md) describes the current Svelte and core targets.
 
 ## Decision
 

@@ -2,6 +2,7 @@ package appboot
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"log"
 	"net"
@@ -15,7 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"g0litellama/internal/store"
+	"g0litellama/internal/account"
+	"g0litellama/internal/platform"
 	"g0litellama/internal/supervisor"
 )
 
@@ -43,7 +45,20 @@ func isolatedBootRoot(t *testing.T) string {
 	t.Setenv("HOME", root)
 	t.Setenv("USERPROFILE", root)
 	t.Setenv("G0LITELLAMA_DB_PATH", filepath.Join(root, "g0litellama.db"))
+	createBootAccount(t, root)
 	return root
+}
+
+func createBootAccount(t *testing.T, root string) {
+	t.Helper()
+	if err := account.NewStore(root).Create("operator", rand.Text()); err != nil {
+		t.Fatalf("create disposable account: %v", err)
+	}
+}
+
+func localTestAddress(t *testing.T) string {
+	t.Helper()
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(reserveEphemeralPort(t)))
 }
 
 func waitForBootText(read func() string, want string, timeout time.Duration) (string, bool) {
@@ -150,17 +165,14 @@ func TestUpstreamProxyFailureIsFatalAndReleasesStartupResources(t *testing.T) {
 	artifacts := desktopTestArtifacts(t, root)
 	readiness := &lockedBuffer{}
 
-	var address string
-	err := runApplication(context.Background(), "127.0.0.1:0", func(ctx context.Context, listener net.Listener) error {
-		address = listener.Addr().String()
-		return runConfiguredApplication(ctx, listener, applicationOptions{
-			mode:            ModeHeadless,
-			artifacts:       artifacts,
-			upstream:        "http://127.0.0.1:99999",
-			launchRuntime:   false,
-			emitReadiness:   true,
-			readinessWriter: readiness,
-		})
+	address := localTestAddress(t)
+	err := runConfiguredApplication(context.Background(), address, applicationOptions{
+		mode:            ModeHeadless,
+		artifacts:       artifacts,
+		upstream:        "http://127.0.0.1:99999",
+		launchRuntime:   false,
+		emitReadiness:   true,
+		readinessWriter: readiness,
 	})
 	if err == nil || !strings.Contains(err.Error(), "create upstream proxy") {
 		t.Fatalf("upstream proxy failure = %v", err)
@@ -176,63 +188,102 @@ func TestUpstreamProxyFailureIsFatalAndReleasesStartupResources(t *testing.T) {
 	}
 }
 
-// TestSharedPersistenceFailureIsLoggedAndBootContinues pins the other half of
-// the boot-step contract: shared-mode persistence is best effort. The core
-// still boots with an in-memory command bus and says so.
-func TestSharedPersistenceFailureIsLoggedAndBootContinues(t *testing.T) {
-	for _, testCase := range []struct {
-		name    string
-		dbPath  func(t *testing.T, root string) string
-		wantLog string
-	}{
-		{
-			name: "unresolvable db path",
-			dbPath: func(t *testing.T, root string) string {
-				blocker := filepath.Join(root, "blocker")
-				if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
-					t.Fatalf("write blocker: %v", err)
-				}
-				return filepath.Join(blocker, "nested", "g0litellama.db")
-			},
-			wantLog: "persistence: resolve db path",
-		},
-		{
-			name: "unopenable db file",
-			dbPath: func(t *testing.T, root string) string {
-				dir := filepath.Join(root, "g0litellama.db")
-				if err := os.MkdirAll(dir, 0o700); err != nil {
-					t.Fatalf("make db directory: %v", err)
-				}
-				return dir
-			},
-			wantLog: "persistence: open db",
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("G0LITELLAMA_DB_PATH", testCase.dbPath(t, root))
-			captured := captureBootLogs(t)
+func TestHeadlessWithoutAccountFailsBeforeRuntimeOrDatabase(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("G0LITELLAMA_DB_PATH", filepath.Join(root, "state.db"))
+	address := localTestAddress(t)
+	readiness := &lockedBuffer{}
+	err := Boot(context.Background(), Config{
+		Addr: address, AppRoot: root, LaunchRuntime: true,
+		EmitReadiness: true, ReadinessWriter: readiness,
+	})
+	if err == nil || !strings.Contains(err.Error(), "g0litellama set-password") {
+		t.Fatalf("boot without an account error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "state.db.lock")); !os.IsNotExist(err) {
+		t.Fatal("boot without an account attempted to open the database")
+	}
+	if readiness.String() != "" {
+		t.Fatal("boot without an account wrote readiness")
+	}
+	assertListenerClosed(t, address)
+}
 
-			bus, closer := newSharedCommandBus(root)
-			if bus == nil {
-				t.Fatal("shared boot lost its command bus when persistence failed")
-			}
-			if closer != nil {
-				t.Fatal("shared boot reported a persistence closer it cannot close")
-			}
-			envelope := store.ActionEnvelope{
-				Type:    store.ActionTypeNewChatSession,
-				Source:  store.SourceSystem,
-				Payload: store.MustPayload(store.NewChatSessionPayload{Label: "no persistence"}),
-			}
-			if _, err := bus.Dispatch(context.Background(), envelope); err != nil {
-				t.Fatalf("command bus unusable without persistence: %v", err)
-			}
-			logs := captured.String()
-			if !strings.Contains(logs, testCase.wantLog) || !strings.Contains(logs, "continuing without persistence") {
-				t.Fatalf("persistence failure logs = %q, want %q and a continue notice", logs, testCase.wantLog)
-			}
-		})
+func TestHeadlessPersistenceFailureIsFatal(t *testing.T) {
+	root := isolatedBootRoot(t)
+	dbPath := os.Getenv("G0LITELLAMA_DB_PATH")
+	if err := os.WriteFile(dbPath, []byte("invalid SQLite database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	address := localTestAddress(t)
+	readiness := &lockedBuffer{}
+	err := Boot(context.Background(), Config{
+		Addr: address, AppRoot: root, EmitReadiness: true, ReadinessWriter: readiness,
+	})
+	if err == nil || !strings.Contains(err.Error(), "open headless persistence") || !strings.Contains(err.Error(), filepath.Base(dbPath)) {
+		t.Fatalf("boot error = %v, want database open failure", err)
+	}
+	if readiness.String() != "" {
+		t.Fatal("boot wrote readiness after a database open failure")
+	}
+	assertListenerClosed(t, address)
+}
+
+func TestDatabaseLockUsesResolvedPathBeforeListen(t *testing.T) {
+	root := isolatedBootRoot(t)
+	dbPath := os.Getenv("G0LITELLAMA_DB_PATH")
+	_, closer, err := newSharedCommandBus(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+	resolved, err := filepath.EvalSymlinks(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	alias := filepath.Join(t.TempDir(), "alias.db")
+	if err := os.Symlink(dbPath, alias); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("creating a symlink is unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	t.Setenv("G0LITELLAMA_DB_PATH", alias)
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	for _, mode := range []Mode{ModeHeadless, ModeDesktopService} {
+		cfg := Config{Mode: mode, Addr: occupied.Addr().String(), AppRoot: root, Upstream: platform.DefaultUpstreamURL}
+		if mode == ModeDesktopService {
+			cfg.DesktopSession = newDesktopTestSession(t)
+		}
+		if err := Boot(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), resolved+".lock") {
+			t.Fatalf("%s boot error = %v, want the resolved database lock file", mode, err)
+		}
+	}
+	if _, err := os.Stat(alias + ".lock"); !os.IsNotExist(err) {
+		t.Fatal("boot locked the alias instead of the resolved database")
+	}
+}
+
+func TestDatabasePathRejectsSQLiteQuerySeparator(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows filenames cannot contain a question mark")
+	}
+	root := t.TempDir()
+	base := filepath.Join(root, "state.db")
+	t.Setenv("G0LITELLAMA_DB_PATH", base+"?other")
+	if _, closer, err := newSharedCommandBus(root); err == nil || !strings.Contains(err.Error(), "SQLite query separator") {
+		if closer != nil {
+			_ = closer.Close()
+		}
+		t.Fatalf("open database error = %v, want query separator rejection", err)
+	}
+	if _, err := os.Stat(base); !os.IsNotExist(err) {
+		t.Fatal("SQLite opened a path other than the resolved database")
 	}
 }
 
@@ -245,17 +296,13 @@ func TestManagedRuntimeStartFailureIsNonFatalOnTheForegroundPath(t *testing.T) {
 	artifacts := desktopTestArtifacts(t, root)
 	captured := captureBootLogs(t)
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	address := listener.Addr().String()
+	address := localTestAddress(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- runConfiguredApplication(ctx, listener, applicationOptions{
+		done <- runConfiguredApplication(ctx, address, applicationOptions{
 			mode:          ModeHeadless,
 			artifacts:     artifacts,
 			upstream:      "http://127.0.0.1:" + strconv.Itoa(reserveEphemeralPort(t)),
@@ -293,16 +340,13 @@ func TestManagedRuntimeStartFailureIsNonFatalOnTheReadinessPath(t *testing.T) {
 	captured := captureBootLogs(t)
 	readiness := &lockedBuffer{}
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
+	address := localTestAddress(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- runConfiguredApplication(ctx, listener, applicationOptions{
+		done <- runConfiguredApplication(ctx, address, applicationOptions{
 			mode:            ModeHeadless,
 			artifacts:       artifacts,
 			upstream:        "http://127.0.0.1:" + strconv.Itoa(reserveEphemeralPort(t)),

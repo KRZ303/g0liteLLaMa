@@ -1,13 +1,11 @@
 # g0liteLLaMa
 
-Localhost-only Go TUI/API workbench for managing LiteRT-LM and llama.cpp
-runners. The repo also contains a Svelte command shell and a single-process Go
-desktop shell built on Wails v3. Workspace parity remains incremental; the
-desktop shell does not replace the TUI.
+g0liteLLaMa is a single-account workbench for managing LiteRT-LM and llama.cpp
+runners. One Svelte web UI runs in the Wails app on macOS and Windows or in a
+browser against the headless core on Linux and macOS.
 
-The repo root is the Go module. There is no nested project directory. Root
-scripts install, configure, launch, clean, test, and build the native TUI/API
-process directly.
+The repo root is the Go module. Root scripts install, configure, launch, build,
+and test the application.
 
 ## Current Status And Next Work
 
@@ -22,19 +20,31 @@ WU-13 remains blocked by external capability prerequisites.
 WU-14 request correctness and WU-15 desktop contracts are accepted.
 WU-16 accepted source candidate `a1be33b` for the declared native macOS scope.
 WU-17 distribution remains blocked pending target access and distribution authority.
+WU-18 remediation merged through PR #1 on October 29 as `b81f985`.
+Independent review accepted WU-18's recorded criteria on November 7.
+WU-18 is accepted and archived after the explicit November 7 follow-up request.
+The [maintenance receipt](docs/maintenance-execution-20261107.md) records the current execution and decisions.
+WU-19 implements EmbeddingGemma 2 media ingestion after maintenance commit `63933b9`.
+Independent review accepted its recorded macOS arm64 scope after physical and native verification.
+WU-19 is accepted and archived after the explicit November 7 follow-up request.
+The [media ingestion receipt](docs/multimodal-embeddings-20261107.md) records its design, decisions, and verification status.
+The [installed runtime upgrade](docs/desktop-runtime-upgrade-20261107.md) records the November 7 LiteRT-LM upgrade, dependency updates, and preservation checks.
+The [November 18 runtime receipt](docs/runtime-upgrade-20261118.md) records the current managed pins and isolated macOS verification.
+[WU-20](factory/specs/archive/2026-11-18-122-single-web-ui.md) is accepted and archived.
+[WU-21](factory/specs/archive/2026-11-18-123-account-and-api-key.md) is accepted and archived after independent security review.
 
 The process listens on `127.0.0.1:9379` by default, exposes native control
 routes under `/g0litellama/v1/*`, and proxies OpenAI-compatible `/v1/*`
-requests to the selected runner. It is a local operator tool, not a LAN
-service.
+requests to the selected runner. Control routes require an operator session.
+OpenAI-compatible clients use a separate API key.
 
 ## Layout
 
 - `cmd/` - Go entry points.
 - `desktop/wails/` - Wails v3 shell module: window, tray, in-process core, and native commands.
-- `internal/` - runtime, proxy, server, supervisor, TUI, and store code.
-- `web/` - Svelte 5, strict TypeScript, Vite, and Tailwind desktop/web shell.
-- `e2e/` - Go runtime/backend and TUI fixture tests.
+- `internal/` - runtime, proxy, server, supervisor, and store code.
+- `web/` - Svelte 5, strict TypeScript, Vite, and Tailwind web UI.
+- `e2e/` - Go runtime/backend end-to-end tests.
 - `scripts/` - release and real-runtime smoke helpers.
 - `API.md` - canonical HTTP, WebSocket, action bus, and proxy API map.
 - `factory/specs/` - Loop Factory inbox, active, and archive specs.
@@ -48,51 +58,50 @@ service.
 
 ## Platform Support
 
-`scripts/build-release.sh` (and its PowerShell twin `scripts/build-release.ps1`)
-builds exactly these CLI/TUI release targets:
-
-| Target | Artifact directory | Binaries |
+| Platform | Application | Interface |
 | --- | --- | --- |
-| `darwin/arm64` | `dist/g0litellama-darwin-arm64/` | `g0litellama`, `g0litellama-tui` |
-| `darwin/amd64` | `dist/g0litellama-darwin-amd64/` | `g0litellama`, `g0litellama-tui` |
-| `linux/amd64` | `dist/g0litellama-linux-amd64/` | `g0litellama`, `g0litellama-tui` |
-| `linux/arm64` | `dist/g0litellama-linux-arm64/` | `g0litellama`, `g0litellama-tui` |
-| `windows/amd64` | `dist/g0litellama-windows-amd64/` | `g0litellama.exe`, `g0litellama-tui.exe` |
-| `windows/arm64` | `dist/g0litellama-windows-arm64/` | `g0litellama.exe`, `g0litellama-tui.exe` |
+| macOS | Wails app or headless core | App window and tray, or browser |
+| Windows | Wails app | App window and tray |
+| Linux | Headless core | Browser |
 
-Every target is a pure `CGO_ENABLED=0` cross-compile, so any one host builds
-the whole matrix. `install.sh` refuses immediately, with a non-zero exit, on a
-host outside this list instead of running to a clean exit with no binary.
+`scripts/build-release.sh` and `scripts/build-release.ps1` build the core
+with the embedded web UI for these targets:
 
-Release binaries are version-stamped with `-ldflags "-X main.version=..."`.
-The version is `G0LITELLAMA_VERSION` when set, otherwise
-`git describe --tags --always --dirty`, otherwise `dev`. Both binaries report
-it:
+| Target | Artifact directory | Binary |
+| --- | --- | --- |
+| `darwin/arm64` | `dist/g0litellama-darwin-arm64/` | `g0litellama` |
+| `darwin/amd64` | `dist/g0litellama-darwin-amd64/` | `g0litellama` |
+| `linux/amd64` | `dist/g0litellama-linux-amd64/` | `g0litellama` |
+| `linux/arm64` | `dist/g0litellama-linux-arm64/` | `g0litellama` |
+| `windows/amd64` | `dist/g0litellama-windows-amd64/` | `g0litellama.exe` |
+| `windows/arm64` | `dist/g0litellama-windows-arm64/` | `g0litellama.exe` |
+
+Every core target uses `CGO_ENABLED=0`, so one host can build the entire
+matrix. The Windows core artifacts retain their cross-compile targets. Use the
+Wails app on Windows.
+
+Release builds stamp the version with `-ldflags "-X main.version=..."`.
+The version comes from `G0LITELLAMA_VERSION`, then
+`git describe --tags --always --dirty`, then `dev`.
 
 ```bash
 ./dist/g0litellama-linux-"$(go env GOARCH)"/g0litellama -version
-./dist/g0litellama-linux-"$(go env GOARCH)"/g0litellama-tui -version
 ```
 
-CLI/TUI builders create raw directories, not archives or system packages. They
-do not create checksum manifests or signatures. The desktop shell ships as one
-Go binary beside the core binary; the desktop builders stage an unsigned app
-bundle and no installer package. The previous Tauri AppImage, deb, rpm, NSIS,
-and MSI outputs were removed with the Rust shell. AUR packaging, signing, an
-updater, and store publication are not configured. Generated artifacts are
-ignored and are not part of a checkout.
+Core builds produce raw directories. Desktop builds stage unsigned bundles on
+macOS and Windows. Neither builder creates an archive, checksum manifest, or
+installer package. Generated artifacts are ignored by Git.
 
-## Fresh Windows or Linux Checkout
+## Fresh Checkout
 
 No binary release is currently published in
 [GitHub Releases](https://github.com/KRZ303/g0liteLLaMa/releases). Build from
 an authenticated source checkout, or copy a trusted host artifact from another
 builder. A local `dist/` directory does not prove remote publication.
 
-The CLI/TUI path needs Git and Go 1.27.3 or newer. It does not need Bun or the
-desktop shell prerequisites. The helpers build all six raw target directories
-under `dist/`. They do not install g0liteLLaMa into `PATH` or download a runtime
-or model.
+Source builds need Git, Go 1.27.4 or newer, and Bun 1.4.4. On Linux,
+`install.sh` builds the core release artifacts under `dist/`. On macOS, it also
+stages the Wails app. On Windows, `install.ps1` stages the Wails app.
 
 Linux:
 
@@ -100,7 +109,20 @@ Linux:
 git clone https://github.com/KRZ303/g0liteLLaMa.git
 cd g0liteLLaMa
 ./install.sh
-./dist/g0litellama-linux-"$(go env GOARCH)"/g0litellama-tui
+./launch-g0litellama.sh setup
+./launch-g0litellama.sh -launch-runtime=false
+```
+
+Open the address printed by the launcher. The default is
+`http://127.0.0.1:9379/`.
+
+macOS:
+
+```bash
+git clone https://github.com/KRZ303/g0liteLLaMa.git
+cd g0liteLLaMa
+./install.sh
+./launch-g0litellama.sh
 ```
 
 Windows PowerShell:
@@ -112,64 +134,36 @@ Set-Location .\g0liteLLaMa
 .\launch-g0litellama.ps1
 ```
 
-The application ships without models or inference runtimes. Managed LiteRT-LM
-installation also requires
-[`uv`](https://docs.astral.sh/uv/getting-started/installation/). Install it
-before opening the application-managed Install flow:
-
-```bash
-# Linux
-curl -LsSf https://astral.sh/uv/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-uv --version
-```
-
-```powershell
-# Windows PowerShell
-winget install --exact --id astral-sh.uv
-uv --version
-```
+The application ships without models or inference runtimes.
+The LiteRT-LM installer uses `uv` from `PATH` first, then reuses or downloads a pinned copy.
 
 Runtime availability differs by host:
 
-| Host | Managed LiteRT-LM 0.18.1 | Managed llama.cpp | First main-model choice |
+| Host | Managed LiteRT-LM 0.19.2 | Managed llama.cpp | First main-model choice |
 | --- | --- | --- | --- |
 | Linux amd64 or arm64 with glibc 2.27+ | Yes | Yes | Use LiteRT or a GGUF model with llama.cpp. |
 | Windows amd64 | Yes | Yes | Use LiteRT or a GGUF model with llama.cpp. |
 | Windows arm64 | No | Yes | Use a GGUF model with the Windows arm64 llama.cpp runtime. |
 
 The default embedding and reranking models use llama.cpp. Managed llama.cpp
-pins release `b11669` on every host; Linux uses the official Ubuntu builds,
-which need a compatible glibc and the driver stack for the chosen GPU backend.
+pins build `b12359` from stable llama.cpp v1.0.0 on every host.
+The official Ubuntu builds need compatible glibc and GPU drivers.
 LiteRT can also serve the optional EmbeddingGemma model on every managed LiteRT
 platform; see the Benchmark section.
 
-The LiteRT-LM 0.18.1 API publishes `manylinux_2_27` wheels, but no musl wheel.
+The LiteRT-LM 0.19.2 API publishes `manylinux_2_27` wheels, but no musl wheel.
 Managed LiteRT therefore does not support Alpine or another musl-based Linux.
-This boundary does not restrict the pure-Go CLI/TUI binaries. See the
-[0.18.1 release files](https://pypi.org/project/litert-lm-api/0.18.1/#files).
+The pure-Go core can run independently of that runtime. See the
+[0.19.2 release files](https://pypi.org/project/litert-lm-api/0.19.2/#files).
 
-Complete the first inference setup inside the application:
-
-1. Open Install.
-2. Choose the application home and model folder.
-3. Install one compatible runtime.
-4. Download one compatible main model.
-5. Open Setup and run the application-managed backend probe.
-6. Open Launch and start the runner.
-
-Desktop builds use the shell toolchain described below. There are no current
-desktop installers: the Tauri packaging outputs were removed with the Rust
-shell, and native Linux and Windows shell builds have not been produced for the
-Wails port yet. A desktop installation today is a directory containing
-`g0litellama-desktop` and `g0litellama`.
+Open Setup to install the recommended runtimes and models. Open System to run
+the application-managed backend probe before you launch a runner.
 
 ## Developer Quickstart
 
-Run these commands from the repository root. The CLI/TUI needs Go 1.27.3 or
-newer. The desktop shell additionally needs Bun 1.4.4 for the frontend build,
-Xcode command line tools on macOS, GTK4 and WebKitGTK 6 development packages on
-Linux, and the WebView2 runtime on Windows. No Rust toolchain is required.
+Run these commands from the repository root. Build the web UI with Bun 1.4.4
+and compile the core with Go 1.27.4 or newer. The Wails app needs Xcode command
+line tools on macOS and the WebView2 runtime on Windows.
 
 ### Linux (Debian or Ubuntu)
 
@@ -177,9 +171,7 @@ Linux, and the WebView2 runtime on Windows. No Rust toolchain is required.
 
 ```bash
 sudo apt update
-sudo apt install -y \
-  build-essential curl wget file unzip \
-  libgtk-4-dev libwebkitgtk-6.0-dev
+sudo apt install -y curl file git unzip
 
 # Install the current stable Go toolchain from the official distribution.
 GO_VERSION="$(curl -fsSL 'https://go.dev/VERSION?m=text' | sed -n '1p')"
@@ -197,70 +189,34 @@ export PATH="$HOME/.bun/bin:$PATH"
 bun install --frozen-lockfile
 ```
 
-Persist `/usr/local/go/bin` and `$HOME/.bun/bin` in your shell `PATH`. Wails
-links GTK 4 and WebKitGTK 6 through cgo, so the development packages and a C
-toolchain are required. Other distributions use their own package names for the
-same libraries.
+Persist `/usr/local/go/bin` and `$HOME/.bun/bin` in your shell `PATH`.
 
-2. Build debug:
+2. Build the debug core:
 
 ```bash
-# CLI/TUI
 ./build-debug.sh
-
-# Desktop shell: builds from source and runs against Vite
-./desktop.sh
 ```
 
-`desktop.sh` stays attached. Stop it with `Ctrl+C`.
-
-3. Build release:
+3. Build the release core:
 
 ```bash
-# Thin CLI/TUI release artifacts
 ./build-release.sh
-
-# Unsigned desktop bundle for this Linux host
-./desktop-build.sh
 ```
 
-The desktop bundle is under `dist/desktop-<target>/g0liteLLaMa/` and holds
-`g0litellama-desktop` plus `g0litellama`. There is no package, archive, or
-checksum manifest.
-
-4. Clean:
+4. Run the release core:
 
 ```bash
-# Preview first. The real clean deletes every ignored and untracked file
-# except models/.
-git clean -ndx -e models/
-./clean.sh
+./launch-g0litellama.sh setup
+./launch-g0litellama.sh -launch-runtime=false
 ```
 
-5. Run:
+5. Open the address that the launcher prints and sign in.
+
+6. Run verification:
 
 ```bash
-# Debug CLI/TUI
-./debug-g0litellama.sh
-
-# Rebuild and run debug CLI/TUI
-./g0litellama.sh
-
-# Release CLI/TUI
-./launch-g0litellama.sh
-
-# Desktop shell
-(cd desktop/wails && GOWORK=off go run -tags production,webassets .)
-```
-
-6. Useful checks:
-
-```bash
-go version
-bun --version
 scripts/validate.sh
-bun run web:check
-(cd desktop/wails && GOWORK=off go vet ./...)
+bun run web:e2e
 ```
 
 ### Windows (PowerShell)
@@ -281,31 +237,22 @@ bun install --frozen-lockfile
 Windows 10 1803 and newer normally include WebView2, which the Wails shell
 requires. No Rust toolchain and no Visual Studio build tools are needed.
 
-2. Build debug:
+2. Start desktop development with Vite:
 
 ```powershell
-# CLI/TUI
-.\build-debug.ps1
-
-# Desktop shell: builds from source and runs against Vite
 .\desktop.ps1
 ```
 
 `desktop.ps1` stays attached. Stop it with `Ctrl+C`.
 
-3. Build release:
+3. Build the unsigned desktop bundle:
 
 ```powershell
-# Thin CLI/TUI release artifacts
-.\build-release.ps1
-
-# Unsigned desktop bundle for this host
 .\desktop-build.ps1
 ```
 
-The desktop bundle is under `dist\desktop-x86_64-pc-windows-msvc\g0liteLLaMa\`
-and holds `g0litellama-desktop.exe` plus `g0litellama.exe`. There is no NSIS
-installer, MSI package, or checksum manifest.
+The bundle is under `dist\desktop-<target>\g0liteLLaMa\`.
+Run `g0litellama-desktop.exe` from that directory.
 
 4. Clean:
 
@@ -319,20 +266,7 @@ git clean -ndx -e models/
 5. Run:
 
 ```powershell
-# Debug CLI/TUI
-.\debug-g0litellama.ps1
-
-# Rebuild and run debug CLI/TUI
-.\g0litellama.ps1
-
-# Release CLI/TUI
 .\launch-g0litellama.ps1
-
-# Desktop shell
-Push-Location desktop\wails
-$env:GOWORK = "off"
-go run -tags production,webassets .
-Pop-Location
 ```
 
 6. Useful checks:
@@ -372,7 +306,7 @@ toolchain is needed.
 2. Build debug:
 
 ```bash
-# CLI/TUI
+# Headless core
 ./build-debug.sh
 
 # Desktop shell: builds from source and runs against Vite
@@ -384,7 +318,7 @@ toolchain is needed.
 3. Build release:
 
 ```bash
-# Thin CLI/TUI release artifacts
+# Headless core release artifacts
 ./build-release.sh
 
 # Unsigned macOS app bundle
@@ -413,17 +347,12 @@ git clean -ndx -e models/
 5. Run:
 
 ```bash
-# Debug CLI/TUI
-./debug-g0litellama.sh
-
-# Rebuild and run debug CLI/TUI
-./g0litellama.sh
-
-# Release CLI/TUI
+# Desktop app
 ./launch-g0litellama.sh
 
-# Desktop shell
-(cd desktop/wails && GOWORK=off go run -tags production,webassets .)
+# Release core with browser access
+./launch-g0litellama.sh --headless setup
+./launch-g0litellama.sh --headless -launch-runtime=false
 ```
 
 6. Useful checks:
@@ -441,32 +370,44 @@ publication are separate release-operator work.
 
 ## Run
 
+On macOS, the launcher starts the desktop app by default.
+
 ```bash
 ./launch-g0litellama.sh
 ```
 
-Windows:
+On Windows, the PowerShell launcher starts the desktop app by default.
 
 ```powershell
 .\launch-g0litellama.ps1
 ```
 
-The launcher uses the interactive TUI binary from `dist/` when present. It
-falls back to the TUI source module:
+On Linux, the launcher starts the headless core and prints the web UI address.
+On macOS, pass `--headless` to start the same core. Open the printed address in
+a browser and sign in. The default is `http://127.0.0.1:9379/`.
+You can also open `http://localhost:9379/` on the default loopback listener.
+
+The desktop app prompts you to create the account on first start.
+Before the first headless start, run `g0litellama setup` in a terminal.
 
 ```bash
-cd tui
-go run ./cmd/g0litellama-tui
+# Linux
+./launch-g0litellama.sh setup
+./launch-g0litellama.sh -launch-runtime=false
+
+# macOS
+./launch-g0litellama.sh --headless setup
+./launch-g0litellama.sh --headless -launch-runtime=false
 ```
 
-Use `--headless` or `-Headless` for scripts, CI, or any process without a TTY.
-These modes select the standalone core binary. `--desktop` starts the companion
-binary and exits.
-Interactive TUI starts lazy: it does not start a default runtime runner until
-one is launched from the wizard. Headless mode preserves default LiteRT runner
-startup for automation.
+The headless core starts the default LiteRT runner unless you pass
+`-launch-runtime=false`. Use that flag for setup before you have a runtime and
+model. Stop the headless core with `Ctrl+C`.
 
-Useful flags:
+Use `--desktop` on macOS or `-Desktop` in PowerShell to select the desktop app.
+On Linux, that option reports how to start the headless core and open the UI.
+
+Useful core flags:
 
 ```text
 -addr 127.0.0.1:9379
@@ -477,36 +418,84 @@ Useful flags:
 -launch-runtime=false
 -import-model=false
 -runtime-verbose
---headless
---desktop           # launch the installed desktop companion and exit
--allow-unsafe-bind  # unsafe: do not expose this project to LAN clients
+-allow-unsafe-bind  # traffic is unencrypted without a TLS proxy or a tunnel
 ```
-
-The `g0litellama-tui` binary starts the interactive TUI without a mode flag.
-Its `--headless` mode runs the embedded core. The standalone `g0litellama`
-binary runs headless by default and preserves default-runner startup for
-automation. `--desktop` finds `g0litellama-desktop` beside the core executable,
-in its release directory, in the macOS bundle, or on `PATH`, starts it, and
-exits. The companion then boots the core in its own process; there is no
-internal service mode, no child executable, and no readiness record.
 
 The desktop shell mints one session token in-process. It hands the token to the
 page as `#g0token=<token>`, and the page strips the fragment before its first
 request. The page exchanges that bearer token through
 `POST /g0litellama/v1/desktop/session` for an `HttpOnly`, `SameSite=Strict`
-session cookie. A separate `g0litellama_desktop=1` cookie selects native controls
-after reload; it contains no secret and grants no access. HTTP accepts the
-bearer token or the session cookie. WebSocket accepts `g0session.<token>` as a
-subprotocol or the session cookie. Reload preserves authentication and native
-controls. TUI/headless API compatibility is unchanged. Never log the token or
-place it in a query string or browser storage.
+session cookie. The desktop webview stores its core origin in session storage
+to keep native controls visible after reload. HTTP accepts the bearer token or
+session cookie. WebSocket accepts `g0session.<token>` as a subprotocol or the
+session cookie. Keep the token out of logs, query strings, and browser storage.
 
-Registered production UI assets are served from the same Go listener. A Go-only
-build has no compiled SPA and returns a clear `503` for UI routes while API
-routes remain available, so production shells use `-tags production,webassets`.
-Vite access is development-only: `G0LITELLAMA_DESKTOP_DEV=1` loads
-`http://127.0.0.1:5173` and boots the core with that exact loopback origin
-allowed. HTTPS, wildcards, remote hosts, and arbitrary origins are rejected.
+The embedded web UI uses the same origin as the API. After `bun run web:build`,
+build the headless core with `-tags webassets`. A build without that tag keeps
+the API available and returns `503` with an explanation at the root path.
+Native production shells use `-tags production,webassets`.
+
+A core with embedded UI assets accepts an Origin matching the request Host or an explicitly configured origin.
+The default Vite origins on port 5173 apply only to headless builds without embedded UI assets and without explicit origins.
+With `G0LITELLAMA_DESKTOP_DEV=1`, the desktop shell explicitly allows and loads `http://127.0.0.1:5173`.
+
+### Manage the account and API key
+
+On macOS and Linux, run these commands with the same application home as the core.
+Set `G0LITELLAMA_HOME` or pass `-app-root` before the command to select a different home.
+
+| Command | Result |
+| --- | --- |
+| `g0litellama account` | Print the username. |
+| `g0litellama set-password` | Set the username and password. Create the initial API key when needed. |
+| `g0litellama api-key` | Print the current API key. |
+| `g0litellama api-key --new` | Replace the API key and print the new value. |
+
+Use at least eight characters for a new password. Existing shorter passwords still work for sign-in and as the current password.
+The terminal prompts hide the password. With redirected input, supply the username on line one and the password on line two.
+The commands work while the core is stopped. A running core applies changes without a restart.
+The System page shows the username and OpenAI API address. Use its Account section to change the password or manage the key.
+
+A password change ends all browser login sessions. Key replacement invalidates the previous key immediately.
+Use `Authorization: Bearer <api-key>` on the OpenAI-compatible `/v1` routes.
+Only a session can use control routes. Sign out from the System page in a browser.
+
+The application home contains an owner-only `account.json`. Factory Reset keeps it.
+To recover a lost account, stop the core and delete `account.json` from its application home.
+Create a new account through the desktop app or `g0litellama set-password`. Update API clients with the new key.
+
+Each core locks the resolved database before opening SQLite. A second core on that database exits with a lock error.
+
+### Run the headless core as a Linux service
+
+Create a dedicated `g0litellama` service user. Install the binary at `/usr/local/bin/g0litellama`.
+Create `/var/lib/g0litellama` with that user as the owner, then create its account.
+
+```bash
+sudo -u g0litellama -H env G0LITELLAMA_HOME=/var/lib/g0litellama /usr/local/bin/g0litellama set-password
+```
+
+Save this example as `/etc/systemd/system/g0litellama.service`.
+
+```ini
+[Unit]
+Description=g0liteLLaMa headless core
+After=network.target
+
+[Service]
+User=g0litellama
+Environment=G0LITELLAMA_HOME=/var/lib/g0litellama
+WorkingDirectory=/var/lib/g0litellama
+ExecStart=/usr/local/bin/g0litellama -addr=127.0.0.1:9379 -launch-runtime=false
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Run `sudo systemctl daemon-reload`. Run `sudo systemctl enable --now g0litellama` to start the service.
+For remote browser access, terminate TLS in your reverse proxy and preserve the incoming Host header.
+Proxy WebSocket upgrades and stream SSE responses without buffering.
 
 ### Web command-shell foundation
 
@@ -537,8 +526,8 @@ VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379 bun run web:dev
 Production builds omit the development session form and reject the development
 origin sentinel. The desktop shell owns the token handoff.
 
-The release builders run a fresh `web:build` and compile Go with the
-`production,webassets` build tags for the shell. Development uses Vite and
+The release builders run `web:build`. They compile the core with `webassets`
+and the Wails shell with `production,webassets`. Development uses Vite and
 omits `webassets`, so a fresh checkout needs no pre-existing `web/dist`.
 Plain `go test` and Go-only development builds use no
 generated frontend, so stale `web/dist` output cannot enter them.
@@ -626,63 +615,43 @@ this shell.
 
 ## Install And Setup
 
-CLI release users run `g0litellama-tui` for the interactive application or
-`g0litellama` for the headless API. A desktop bundle contains the Wails shell
-plus the core binary. Use Install for the application home, runtime
-installs/updates, runtime selection, and model downloads. Use Setup for hardware
-readiness, backend probes, and maintenance. These flows do not call
-source-checkout scripts.
+Setup opens after sign-in or account creation while any setup step is open.
+It shows the storage folders, setup checks, and links to Resources and Launch.
+With an installed runtime, a catalog model on disk, and a runner, the app opens the Dashboard.
+Setup stays available in the navigation.
 
-Application home defaults to `~/.g0liteLLaMa` on every platform and contains
-`g0litellama.db`, `litert-runtimes/`, `llama-runtimes/`, runtime selection
-markers, and `runtime-config/backends.json`. The model folder defaults to
-`<application-home>/models` but can be selected independently. Resolution
-precedence is
-`-app-root`, `G0LITELLAMA_HOME`, the Install-page choice saved in
-`~/.g0liteLLaMa/config.json`, then the default home. Relative flag/environment
-paths resolve from the launch directory; `~` expands to the user home.
+Choose **Install recommended** on Setup to start each missing runtime and model task.
+Retry any failed item on its own. Open Launch to start a runner.
 
-The desktop Resources workspace uses the same Go services as Install. It shows
-effective and saved-next-start storage paths, active overrides, derived
-database/runtime paths, platform runtime candidates, catalog integrity, and
-shared task progress. Browser users enter absolute writable directories; the
-desktop shell adds only its folder picker and submits the selected path to the
-same typed host-configuration API. Saving paths never moves existing data.
-Runtime/model downloads continue across renderer navigation, reload, and window
-hide, then converge from task/SSE state; full application Quit cancels them.
+| Command | Result |
+| --- | --- |
+| `g0litellama setup` | Create the account if needed, choose folders, and print the checks and start command. |
+| `g0litellama paths` | Print all five effective folders and their sources. |
+| `g0litellama paths --home DIR --models DIR --runtimes DIR --litert-cache DIR --llama-cache DIR` | Save the named folders. Each option is optional. |
+| `g0litellama check` | Print the `uv` state, hardware, runtime candidates, and recommended set. |
+
+Use Resources to install and select runtimes and download models.
+Downloads continue after navigation, reload, or window hide. Quitting the app cancels them.
 Nextcloud public-share URLs remain renderer-memory/per-download values, and
 Hugging Face credentials remain environment-only.
 
-The desktop System workspace uses the same hardware inventory, backend probe,
-Launch recovery, maintenance, and backend-override services as Setup. Its
-readiness matrix keeps detected hardware, probe evidence, operator override,
-and effective Launch state separate. Manual enable is always warned and is not
-proof that a backend works. Factory Reset clears database state and backend
-probe configuration only, then rebases browser event streams after the reset.
+The System readiness matrix shows detected hardware, probe evidence, operator
+overrides, and effective Launch state separately. System displays a warning
+when you manually enable a backend. Factory Reset clears database state and
+backend probe configuration, then rebases browser event streams.
 
-Install offers Home, App/repo, Next to repo, and Custom locations separately
-for the application home and model folder. Custom opens an in-TUI path popup.
-Changes apply after restart and never move existing files. A flag or
-environment override remains active until removed, though Install can save the
-future default. Specific
-`G0LITELLAMA_DB_PATH`, `LLAMA_RUNTIME_ROOT`, and `RUNTIME_BACKEND_CONFIG`
-overrides remain authoritative. Runtime selection changes made in Install apply
-to subsequently created managed LiteRT runners unless `-runtime-exe` was
-supplied explicitly.
+Runtime selection changes in Resources apply to new managed LiteRT runners
+unless you pass `-runtime-exe`.
 
-For installed llama.cpp GPU runtimes, Launch Wizard runs that executable's
+For installed llama.cpp GPU runtimes, Launch runs that executable's
 `--list-devices` command and offers the reported CUDA, SYCL, Vulkan, Metal, or
 OpenVINO devices. OpenVINO targets are verified separately so an unavailable
 GPU/NPU target that silently falls back to CPU is not shown as usable.
 
-Each interactive launch clears transient live runner/model/runtime projections
-and tasks, but preserves persisted chat, settings, and durable runner intent.
-Managed runners still require an explicit start after restore.
-Wizard settings persist independently for each runtime/backend/device profile,
-and `Reset Profile` resets only the selected combination. Setup lists devices
-detected for every ready backend. Bracketed paste works in focused editors;
-multiline editors keep newlines while single-line editors collapse them. Use
-the terminal-native `Shift+drag` gesture to select TUI text for copying.
+Starting the core clears transient live projections and tasks. Persisted
+chat, settings, and runner configuration survive restart. Start restored
+managed runners from the UI. Launch settings persist per runtime, backend, and
+device. Reset Profile changes the selected profile.
 LiteRT boolean launch controls preserve three states: upstream default, on,
 and off. Explicit off values survive profile saves and enter the frozen plan.
 
@@ -692,46 +661,85 @@ It reports Hit@1, Recall@3, MRR, nDCG@10, throughput, p50/p95 latency, and every
 query's relevant-document rank. Embedding runs use the documented asymmetric
 retrieval prefixes; main runners use the `/v1/rerank` chat adapter.
 The default embedding model remains Qwen3 Embedding IQ4 on llama.cpp.
-The optional `embeddinggemma2-litert` model runs EmbeddingGemma 2 through
-unmodified LiteRT-LM 0.18.1 on CPU or GPU. It uses a distinct model ID;
-existing embedding indexes require re-embedding before switching models.
+LiteRT-LM 0.19.2 serves three optional EmbeddingGemma 2 models.
+Use 270M for text, 440M for text and images, or 740M for text, images, and WAV audio.
+Each has a separate model ID. Re-embed existing indexes before switching models.
+GPU embedding launches also use GPU for the media encoders included in the model.
+Open Advanced options to keep either encoder on CPU if your GPU has trouble with it.
+Save the launch profile to keep your choices.
+CPU embedding launches run the backbone and media encoders on CPU.
 Native embedding token usage is currently reported as zero by upstream.
 Treat that value as unavailable, not a measurement.
 
-The existing `embeddinggemma-litert` model retains its EmbeddingGemma 300M
-seq512 path through core LiteRT and the project's server script.
-Its gated model download still requires accepted terms and `HF_TOKEN`.
-Neither model enables dedicated LiteRT reranking.
+The optional `embeddinggemma2-gguf` model uses llama.cpp b12359 with a verified Q8 projector and mean pooling.
+The GGUF entry supports text, PNG/JPEG, WAV, and MP4 through installed FFmpeg and FFprobe for video.
+The macOS bundle exposes standard Homebrew tool locations through its app-scoped PATH.
+Video embeddings represent sampled visual frames; they do not automatically include the soundtrack.
+Runtime context limits can reject files below the transport limit.
 
-Managed LiteRT-LM 0.18.1 installs preserve official source bytes.
+To embed local media in the desktop application:
+
+1. Open Resources and install an EmbeddingGemma 2 model and its runtime.
+2. Launch that model with the embedding role.
+3. Open Benchmarks and select Embeddings.
+4. Select the running embedding runner.
+5. Enter text or choose a supported media file for the selected runner.
+6. Run the request and copy the returned vector JSON.
+
+The panel combines ordered files and optional text into one embedding.
+It holds files in memory and supports request cancellation.
+Combined text and files must fit within 20 MiB and 16 parts.
+The API additionally supports ordered batches; see [the media contract](API.md#embeddinggemma-2-media-inputs).
+This workflow adds no persistent search index or media store.
+
+The catalog retires the first-generation EmbeddingGemma 300M model.
+Saved runners that reference its existing files can still use the legacy core LiteRT server.
+Dedicated reranking uses llama.cpp.
+
+Managed LiteRT-LM 0.19.2 installs select Python 3.14.10 and preserve official source bytes.
 The installer verifies pinned module hashes and component versions before
 atomically selecting an immutable generation. Failure preserves the previous
 runtime and selection. No upstream files are patched.
-Disk caches use upstream locations beside imported models; cache modes remain
-available. GPU decode synchronization tuning is no longer exposed because
-the unmodified runtime does not forward that override.
-The desktop Benchmarks workspace uses the same Go benchmark service and task
-engine as the TUI. Results survive renderer hide, reload, and reconnect for the
-life of the Go service, but are intentionally cleared by a full service restart.
+LiteRT-LM keeps the registry and its default disk caches under the LiteRT-LM
+cache folder. Cache modes remain available. GPU decode synchronization tuning
+is no longer exposed because the unmodified runtime does not forward that override.
+Benchmark results survive navigation, reload, and reconnect for the life of
+the core. Restarting the core clears the results.
 
-Source checkouts can use the [fresh-checkout helpers](#fresh-windows-or-linux-checkout):
+## Storage
 
-```bash
-./install.sh
-```
+The core checks the flag first, then the environment variable, saved choice, and default.
+Save absolute, writable paths in Setup, Resources, or `g0litellama paths`.
+The runtime folder must also allow file execution. The Wails app offers Browse.
+Restart to apply saved folders. Saving moves no files.
 
-Windows:
+| Item | Default | Override |
+| --- | --- | --- |
+| Application home | `~/.g0liteLLaMa` | `-app-root`, `G0LITELLAMA_HOME`, Setup, or `paths --home` |
+| Saved path choices | `~/.g0liteLLaMa/config.json` | None |
+| Account | `<home>/account.json` | Follows the home |
+| Database | `<home>/g0litellama.db` | `G0LITELLAMA_DB_PATH` |
+| Probe results | `<home>/runtime-config/backends.json` | `RUNTIME_BACKEND_CONFIG` |
+| Models | `<home>/models` | Setup or `paths --models` |
+| Runtimes | `<runtime folder>/litert-runtimes`, `<runtime folder>/llama-runtimes`. The runtime folder defaults to `<home>`. | Setup or `paths --runtimes`. `LLAMA_RUNTIME_ROOT` overrides llama.cpp discovery and launch. |
+| Managed `uv` | `<runtime folder>/uv/<version>/` | Follows the runtime folder |
+| LiteRT-LM registry and model caches | `~/.litert-lm` | `LITERT_LM_DIR`, Setup, or `paths --litert-cache` |
+| llama.cpp draft model download cache | `~/.cache/huggingface/hub` | `LLAMA_CACHE`, Setup, or `paths --llama-cache` |
+| Runtime install cache and Python | [uv defaults](https://docs.astral.sh/uv/reference/storage/), such as `~/.cache/uv` and `~/.local/share/uv/python` | uv settings, including `UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR` |
+| Runner work files | `<home>/runtime/runners` | Follows the home |
+| UI preferences | Browser or webview local storage | None |
 
-```powershell
-.\install.ps1
-```
+The uv cache, uv-managed Python, and UI preferences lie outside the five selectable folders.
+The saved path choices stay at the default application home path when you change the application home.
 
-The helper offers Go installation when needed and builds release artifacts.
-Install `uv` separately before installing a managed LiteRT-LM runtime.
-Runtime/model downloads, backend probes, and tests remain separate application
-or developer actions.
+The app loads llama.cpp catalog models by path. Launch uses the download cache for `--spec-draft-hf`.
+With neither an app setting nor `LLAMA_CACHE`, llama.cpp checks `HF_HUB_CACHE`,
+`HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, and `XDG_CACHE_HOME/huggingface/hub` in order.
+[llama.cpp cache resolution](https://github.com/ggml-org/llama.cpp/blob/b12359/common/hf-cache.cpp#L31-L55)
 
-Source-checkout backend probes can still be run directly:
+## Verification
+
+Run the developer probes to prepare results for the real-runtime E2E suite.
 
 ```bash
 ./configure.sh
@@ -743,21 +751,17 @@ Windows:
 .\configure.ps1
 ```
 
-Probe results are written to `runtime-config/backends.json` and ignored by Git.
-Source-checkout commands are diagnostics and never prove backend readiness.
-Only the application-managed probe API can write sealed capability evidence.
-Version, alias, executable, and runtime presence checks do not prove readiness.
+The scripts write `runtime-config/backends.json` in the checkout by default.
+The app uses its own probe results unless `RUNTIME_BACKEND_CONFIG` points to another file.
+Only the application-managed probe writes sealed capability evidence.
 LiteRT commands launched by `configure.ps1` default to 180 seconds; set
 `LITERT_TEST_COMMAND_TIMEOUT_SECONDS` to override them.
-
-## Verification
 
 ```bash
 scripts/validate.sh
 go test ./...
 scripts/runtime-backend-e2e.sh
-bun run e2e:tui
-bun run web:check
+bun run typecheck
 bun run web:test
 bun run web:build
 bun run web:e2e
@@ -766,10 +770,21 @@ scripts/desktop-lifecycle-e2e.sh
 (cd desktop/wails && GOWORK=off go vet ./...)
 ```
 
+The first run of `bun run web:e2e` after a Playwright update downloads Chromium.
+
 Run `scripts/validate.sh` before archiving or committing non-trivial server,
-supervisor, store, TUI, API, or architecture changes. It runs full Go tests,
+supervisor, store, API, or architecture changes. It runs full Go tests,
 targeted race tests, OpenAPI drift checks, the server architecture guard, and
 whitespace checks.
+
+`bun run typecheck` combines Svelte diagnostics with explicit native TypeScript 7 checks.
+`bun run tooling:check` checks Vite/Playwright configurations, browser E2E, maintenance scripts, and TypeScript tests.
+It also checks every JavaScript unit test through `tsconfig.tests.json`.
+The JavaScript test configuration permits implicit types and nulls in existing partial test doubles.
+The application and TypeScript tooling configurations remain strict.
+The application preserves browser types and the `$lib` alias.
+TypeScript 6.0.3 supplies Svelte compiler APIs; the explicit native alias selects TypeScript 7.0.2 diagnostics.
+Runtime tests remain separate from semantic checks.
 
 Windows release build:
 
@@ -783,12 +798,9 @@ Root script syntax check:
 bash -n configure.sh install.sh build-release.sh build-debug.sh g0litellama.sh launch-g0litellama.sh debug-g0litellama.sh desktop.sh desktop-build.sh desktop-install.sh desktop-release.sh clean.sh
 ```
 
-Rendered terminal E2E uses Bun and `@microsoft/tui-test`:
-
-```bash
-bun install
-bun run e2e:tui
-```
+Playwright checks browser mode against a release-built headless core and
+disposable data. Use native Wails inspection for macOS and Windows app behavior.
+Follow [the debugging guide](docs/desktop-debugging.md).
 
 ## API
 
@@ -796,18 +808,18 @@ See `API.md`. API changes must update `API.md` in the same change, including
 HTTP routes, WebSocket messages, action types, proxy routing, request/response
 schemas, and API error behavior.
 
-Chat uses one versioned persisted session schema across the TUI and desktop
-web UI. Legacy TUI and API-observed sessions migrate without dropping history.
+Chat uses one versioned session schema. Legacy sessions and API-observed
+history migrate without dropping messages.
 Mutations use per-session revisions so stale writes return `409` instead of
 silently replacing newer messages. Partial assistant output survives cancel,
 disconnect, or restart as `interrupted` and is not reused as completed model
 context.
 
-Desktop and TUI Chat offer managed main runners with Chat capability.
+Chat offers managed main runners with Chat capability.
 Legacy embedding or reranking sessions retain their history and draft until
 the user explicitly selects a main runner. Embedding and reranking remain in
 their dedicated workflows.
-The desktop sends Chat through the typed concrete-runner route.
+The web UI sends Chat through the typed concrete-runner route.
 A selected session runner does not change global role routes,
 and the renderer cannot supply an upstream URL or arbitrary path. Streaming
 chat remains renderer-owned: fetch carries OpenAI-compatible SSE tokens,
@@ -818,26 +830,12 @@ field to request the persisted default.
 
 ## Security / Trust Boundary
 
-g0liteLLaMa is a localhost-only project. Do not expose it to your LAN, a
-reverse proxy, a VPN, or the public internet. The API is intentionally a
-trusted local operator surface, not a multi-user or remotely administered
-service.
+The control API is a single-operator surface. A session can run caller-supplied commands with the core user's privileges.
+The OpenAI API key grants access to inference routes only.
 
-The runner control API executes caller-supplied commands directly. `POST
-/g0litellama/v1/runners` and the `.../start` / `.../restart` actions take
-`executable`, `command`, and `commandLine` fields and run them as-is — there is
-no allow-list. TUI/headless compatibility mode has no authentication; the
-desktop shell requires its in-process bearer session. Any authorized client, or
-any client that can reach a legacy-mode port, can launch arbitrary local
-commands with the privileges of the server process.
-
-The default startup enforces a loopback bind (`127.0.0.1:9379`, `localhost`, or
-`[::1]`) plus strict Origin rejection. Treat the port as a fully trusted,
-operator-only surface:
-do not bind it to a non-loopback address and do not expose it through a proxy.
-If you intentionally accept that risk for local testing, pass
-`-allow-unsafe-bind` with the non-loopback `-addr`. That is outside the normal
-project safety model. See `API.md` for the per-route note.
+The core binds to `127.0.0.1:9379` by default. Pass `-allow-unsafe-bind` to bind to a non-loopback address.
+Traffic is unencrypted without a TLS proxy or a tunnel.
+Keep passwords, API keys, and session tokens out of logs, URLs, and test artifacts.
 
 ## Loop Factory
 

@@ -20,6 +20,9 @@ These are dated observations, not assertions about every later checkout.
 - WU-15 aligns Chat targets, legacy recovery, native window bounds, and current UI evidence.
 - WU-16 is accepted and archived after source-bound checks, native observations, and independent review.
 - WU-16 accepts source `a1be33b` for its declared macOS arm64 and LiteRT CPU/GPU scope.
+- WU-18 is accepted and archived after November 7 independent review and the explicit archival request.
+- WU-19 is accepted and archived after November 7 media verification, independent review, and the explicit archival request.
+- The [managed probe repair](managed-probe-button-20261107.md) makes both System actions request LiteRT CPU/GPU inference explicitly.
 
 - LiteRT-LM 0.15 installation, launch controls, and managed runtime generations are implemented.
 - On October 4 the managed runtime moved to LiteRT-LM 0.17.1; see the October 4 dependency upgrade below.
@@ -30,7 +33,7 @@ These are dated observations, not assertions about every later checkout.
 - August desktop work added compact workspaces, top Chat tabs, thinking rows, and live Tauri screenshot coverage.
 - Commit `757df33` corrected fresh-checkout launchers and documented Windows/Linux setup.
 
-The product still supports the TUI and the desktop companion.
+The Svelte web UI runs in the macOS and Windows app and against the headless core on Linux and macOS.
 Production embedding and reranking defaults remain on llama.cpp.
 Historical fixture or cross-compile success does not establish production inference or native target acceptance.
 
@@ -42,12 +45,22 @@ Historical fixture or cross-compile success does not establish production infere
 | 2 | WU-15 / `desktop-contract-alignment` | archived; accepted September 26 | Supported Chat choices, Full-HD window policy, matching docs and live screenshots |
 | 3 | WU-16 / `release-candidate-acceptance` | archived; accepted September 26 | One candidate with complete evidence for its declared platform and capability scope |
 | 4 | WU-17 / `portable-distribution` | inbox; depends on WU-16; dispatch blocked | Versioned archives/checksums and native first-run evidence for claimed targets |
-| 5 | WU-18 / `review-remediation` | active; direct request October 28 | High/medium review findings fixed with package tests and contract updates |
+| 5 | WU-18 / `review-remediation` | archived; accepted November 7 | High/medium review findings fixed with package tests and contract updates |
+| 6 | WU-19 / `multimodal-embeddings` | archived; accepted November 7 | EmbeddingGemma 2 image/audio inputs on both runtimes and video on llama.cpp |
+| 7 | WU-20 / [`single-web-ui`](../factory/specs/archive/2026-11-18-122-single-web-ui.md) | archived; accepted November 18 | One Svelte web UI. Headless core on Linux and macOS, Wails app on macOS and Windows. |
+| 8 | WU-21 / [`account-and-api-key`](../factory/specs/archive/2026-11-18-123-account-and-api-key.md) | archived; accepted November 19 | One account protects the UI and control routes. A separate API key protects `/v1`. One lock admits one core per database. |
+| 9 | WU-22 / [`setup-flow`](../factory/specs/archive/2026-11-19-124-setup-flow.md) | archived; accepted November 19 | A first-run Setup page and a `setup` command. The runtime folder and both cache folders are selectable. The installer, the storage table, and the configure scripts match current behavior. |
+| 10 | WU-23 / [`guided-install`](../factory/specs/archive/2026-11-19-125-guided-install.md) | archived; accepted November 19 | The app installs `uv` itself, marks one recommended runtime per host, and installs the recommended set with one action. |
 | external | WU-13 / `litert-external-capability-acceptance` | inbox; dispatch blocked | Every recorded hardware and upstream prerequisite, then physical capability proof |
 
 Find a spec by its stable ID across `factory/specs/active`, `inbox`, and `archive`.
 Filenames 116 through 119 identify WU-14 through WU-17.
 Filename 120 identifies WU-18.
+Filename 121 identifies WU-19.
+Filename 122 identifies WU-20.
+Filename 123 identifies WU-21.
+Filename 124 identifies WU-22.
+Filename 125 identifies WU-23.
 Do not bypass WU-14 through WU-16 because WU-13 has an older filename.
 WU-13 is not a prerequisite for releasing the currently supported capabilities.
 
@@ -100,10 +113,10 @@ Do not add a scheduler, agent framework, or alternative plan directory.
 | One collision query per persisted event | WU-16 measures append/replay cost | Optimize only if measured cost is material; preserve synchronous collision rejection |
 | Model checksums delay native startup | WU-16 measured and sampled the candidate path | Optimize startup in a focused follow-up; preserve checksum verification before model use |
 | Historical archive metadata inconsistencies | Deferred maintenance | Normalize only when explicitly requested; do not rewrite old receipts in this program |
-| Linux native desktop acceptance | WU-17 after target access | Claim only targets with native package and first-run evidence |
-| Re-accept the release candidate after the October 4 upgrade | Before WU-17 activation | Accept one new candidate with WU-16-equivalent evidence; `a1be33b` no longer matches the source |
+| Linux headless first-run acceptance | WU-17 after target access | Verify the core and its embedded web UI in a browser on each claimed Linux target |
+| Re-accept the release candidate after runtime, dependency, and UI changes | Before WU-17 activation | Accept one current candidate with WU-16-equivalent evidence for the declared product targets |
 | Pinned llama.cpp targets without native runs | WU-17 or a later target pass | Claim Windows and Linux llama.cpp backends only after native inference on that target |
-| Native tray and screen-reader checks | WU-16 declared desktop candidate; WU-17 additional targets | Record actual manual results or leave the target unaccepted |
+| Native tray and screen-reader checks | WU-17 for claimed macOS and Windows app targets | Record actual manual results or leave the target unaccepted |
 | WU-13 external availability | User supplies verified prerequisites | No polling, speculative adapters, or fixture substitution |
 
 Capacity measurements do not authorize a retention migration or set a release failure threshold retrospectively.
@@ -244,4 +257,110 @@ Native macOS development and clean-candidate packaged checks passed.
 The current Wails screenshot and exact limits are recorded in `docs/desktop-acceptance.md`.
 Windows cross-compilation passed for both architectures; native Windows/Linux acceptance remains separate.
 This migration does not accept WU-18, unblock WU-17, or authorize publication.
-The branch remains unpushed.
+PR #1 merged the branch on October 29 as `b81f985`.
+WU-18 remediation is merged; its recorded criteria received independent acceptance on November 7.
+The follow-up request subsequently authorized archival; WU-18 is accepted and archived.
+The [November maintenance receipt](maintenance-execution-20261107.md) records the current work.
+
+
+### November 7 Maintenance Acceptance
+
+The [execution receipt](maintenance-execution-20261107.md) records 32 maintenance decisions and two delivery decisions, criterion mapping, final commands, and cleanup.
+The current WU-18 criteria and macOS arm64 maintenance candidate received independent acceptance after three P2 repairs and rechecks.
+The source manifest binds 506 files; the receipt records its digest and exact package hashes.
+The initial verification bound an uncommitted working tree.
+The follow-up request authorizes committing and pushing that maintenance candidate.
+WU-18 is accepted and archived after the explicit follow-up request.
+No unit remains active immediately after that closure.
+The original October 28 inventory remains unavailable; acceptance covers recorded criteria and reconstructed dispositions.
+
+SQLite, Bubble Tea, Wails, compatible frontend dependencies, LiteRT-LM 0.19.1, and llama.cpp b12110 passed their declared checks.
+Physical macOS CPU/GPU chat, native embeddings, Metal roles, cancellation, restart, caches, and failure preservation passed.
+The final package passed native inspection and active-stream Quit after the shared HTTP lifetime repair.
+Legacy seq512/tokenizer validation, TS7-only migration, Windows/Linux native inference, and distribution remain explicit separate gates.
+WU-13 and WU-17 remain blocked.
+Re-accept a committed release candidate before WU-17 activation; this maintenance receipt does not activate distribution.
+
+
+### November 7 Maintenance Delivery
+
+The follow-up request authorizes WU-18 archival and committing and pushing all reviewed maintenance changes.
+The archival update preserves the accepted source, evidence, and original-inventory limitation.
+WU-13 and WU-17 remain blocked.
+Multimodal EmbeddingGemma 2 investigation, planning, and implementation follow the maintenance push as separately authorized work.
+
+### November 7 Multimodal Embeddings
+
+Maintenance commit `63933b9` is pushed to `main`.
+WU-19 follows the separate implementation request and is accepted and archived after the explicit follow-up request.
+Independent review accepted its recorded criteria for macOS arm64 after implementation and required verification.
+The [execution receipt](multimodal-embeddings-20261107.md) records runtime contracts, decisions, and verification.
+The scope adds image/audio ingestion on both runtimes and video on llama.cpp.
+LiteRT video remains unsupported by its pinned HTTP parser.
+Keep WU-13 and WU-17 blocked.
+The primary physical matrix passed with zero skips, and all 52 reviewed vectors contain 768 finite values.
+Final checks passed, including 65 browser tests, 86 web unit tests, and 47 rendered TUI tests.
+Current native Wails observations cover real PNG/WAV input, copying, validation, reload, and Quit.
+The execution receipt preserves inline-capture limits and the post-Quit database audit.
+The exact disposable task root is removed; retained manifests bind source and evidence.
+The follow-up request authorizes committing and pushing the complete reviewed multimodal change on `main`.
+
+### November 7 Multimodal Delivery
+
+WU-19 is accepted and archived after the explicit archival, roadmap, commit, and push request.
+The lifecycle update preserves its accepted source, evidence, and declared verification limits.
+The execution receipt records 31 implementation decisions and two delivery decisions.
+No unit remains active after archival.
+WU-13 and WU-17 retain their explicit dispatch blocks.
+
+### November 7 Installed Runtime Upgrade
+
+The follow-up request authorizes upgrading live runtimes, verifying the desktop app, and committing and pushing compatible dependency changes.
+The [installation receipt](desktop-runtime-upgrade-20261107.md) records current versions, decisions, preservation, and checks.
+LiteRT-LM CLI, API, and builder are installed and selected at 0.19.1.
+The canonical llama candidate resolves stable b12110 while preserving old frozen command paths.
+Compatible SQLite, desktop library, TUI terminfo, Lucide, and Tailwind updates passed their recorded checks.
+No spec lifecycle changed; WU-13 and WU-17 remain explicitly blocked.
+
+### November 18 Direction Change
+
+The user replaced the `shared-localhost-core` spec with two specs on November 18.
+The Svelte web UI becomes the only interface. The TUI is removed.
+macOS and Windows keep the Wails app with its window and tray. macOS also keeps the headless core.
+Linux gets the headless core and a browser. It gets no Wails shell and no tray.
+WU-20 removes the TUI and the Linux shell and serves the web UI from the headless core.
+WU-21 adds one account, a separate API key, and one lock per database.
+WU-17 remains blocked. Its Linux first-run target uses the headless core and a browser.
+The November 18 request authorizes these two specs, their commit, and their push.
+It also authorizes commits and pushes as needed while WU-20 and WU-21 are implemented.
+WU-20 is accepted and archived after Claude's review and the localhost repair.
+The verification rerun used Chromium revision 1255 in the default Playwright cache.
+The archived spec records macOS Wails and kAI Linux observations. Windows Wails cross-builds cover amd64 and arm64.
+WU-20 archival cleared the WU-21 dependency. WU-21 required Claude's independent security review before acceptance.
+WU-21 verification covered the macOS Wails app and the Linux release on kAI. The archived spec records the results and platform limits.
+
+### November 19 Security Review
+
+Claude requested changes to WU-21 at `4145ee1`. The follow-up restricts default Vite origins, enforces the new-password minimum, and checks proxy paths.
+Claude re-reviewed `fa5eff0` on November 19 and accepted WU-21. The user then requested archival.
+WU-21 is accepted and archived. The archived spec records the review result and the accepted residual risks.
+
+### November 19 Setup Specs
+
+The user asked on November 19 whether setup is clear and whether the setup scripts are current.
+The review found no first-run guidance, a stale installer hint, misleading configure scripts, and an unexplained application home change.
+The user then asked for selectable model, runtime, LiteRT-LM cache, and llama.cpp cache folders on every platform, without a uv cache setting.
+Each cache folder is its own setting and defaults to that runtime's own location.
+The user also asked for a first-run Setup page after the account step and for the same setup from the terminal.
+WU-22 records the Setup page, the commands, the folders, and the script and document repairs.
+WU-23 records the managed `uv` install, the recommended runtime, and the one-action install. It depends on WU-22.
+The user authorized the commit and push of both specs on November 19.
+The user confirmed both Grill Gate designs and authorized implementation, commits, and pushes for WU-22 and WU-23 in order.
+The user authorized Codex to accept and archive WU-22 after verification and independent review pass.
+WU-23 can start after the queue clears its WU-22 dependency. Leave WU-23 active for Claude's review.
+Codex accepted and archived WU-22 after the independent re-review and required commands passed.
+The archived spec records the macOS Wails and kAI Linux observations and the Windows verification limit.
+After WU-22 was pushed, the queue reported WU-23 eligible and Codex activated it.
+WU-23 implementation and verification passed. The active spec records the real macOS LiteRT-LM install and the browser task fixtures.
+Claude reviewed `426e920` with a separate reviewer agent on November 19 and accepted WU-23. The user asked for the acceptance, the commit, and the push.
+WU-23 is accepted and archived. The archived spec records the review result, the residual risks, and one follow-up for unavailable LiteRT-LM candidates.

@@ -27,9 +27,14 @@ Follow `docs/roadmap.md`; this older filename must not preempt actionable work.
 - WU-12 must be accepted before this work unit activates.
 - Windows x64 Intel OpenVINO NPU hardware must be available.
 - A pinned LiteRT runtime and immutable NPU-compatible model must be available.
-- A licensed production embedding graph pair must satisfy the WU-03 revisit gate.
+- A licensed production embedding artifact must satisfy the pinned native LiteRT-LM contract.
 - A pinned LiteRT runtime must expose `/v1/rerank` with a compatible model.
 - A pinned LiteRT model contract must support valid audio inference.
+
+The [October 26 integration receipt](../../../docs/litert-0181-unpatched-experiment.md#application-integration-after-the-experiment) records partial native EmbeddingGemma 2 evidence.
+That evidence preserves the model identity, tokenizer contract, license, hashes, single/batch requests, restart, and application-level checks.
+It does not satisfy the remaining NPU, dedicated reranking, and semantic audio prerequisites.
+WU-13 remains blocked and unaccepted.
 
 ## Scope
 
@@ -50,8 +55,8 @@ Follow `docs/roadmap.md`; this older filename must not preempt actionable work.
 - WHEN NPU acceptance runs, THE SYSTEM SHALL use Windows x64 hardware exposing Intel OpenVINO device `NPU`.
 - WHEN NPU inference runs, THE SYSTEM SHALL prove application-level NPU execution without CPU fallback.
 - WHEN NPU evidence is captured, THE SYSTEM SHALL record runtime, model, hardware, backend, command, PID, response, sentinel, and cleanup.
-- WHEN production embedding is evaluated, THE SYSTEM SHALL pin the exact runtime, model pair, tokenizer, license, source, and hashes.
-- WHEN embedding inference runs, THE SYSTEM SHALL use the production graph pair through LiteRT-LM `EmbeddingEngine` instead of the core LiteRT fallback.
+- WHEN production embedding is evaluated, THE SYSTEM SHALL pin the exact runtime, model, tokenizer contract, license, source, and hashes.
+- WHEN embedding inference runs, THE SYSTEM SHALL use the pinned native LiteRT-LM embedding contract instead of the core LiteRT fallback.
 - WHEN embedding acceptance runs, THE SYSTEM SHALL prove single and batch requests through the application API.
 - WHEN dedicated reranking is evaluated, THE SYSTEM SHALL pin an upstream `/v1/rerank` contract and compatible model.
 - WHEN dedicated reranking runs, THE SYSTEM SHALL prove deterministic complete rankings without the main-model adapter.
@@ -65,7 +70,7 @@ Follow `docs/roadmap.md`; this older filename must not preempt actionable work.
 ## Acceptance Criteria
 
 - One Windows x64 Intel OpenVINO NPU run proves application-level execution with no fallback.
-- One licensed production graph pair proves LiteRT embeddings beyond fixture inputs.
+- One licensed production artifact proves native LiteRT embeddings beyond fixture inputs.
 - One pinned dedicated `/v1/rerank` path proves deterministic complete rankings.
 - One pinned audio-capable model proves valid semantic audio processing.
 - Every physical receipt binds one exact candidate revision and immutable runtime and model hashes.

@@ -27,9 +27,10 @@ fi
 ldflags="-s -w -X main.version=$version"
 
 mkdir -p "$out"
-# Each target builds from two module directories, so a relative output path
-# would resolve differently per module and scatter binaries. Pin it once.
 out="$(cd "$out" && pwd)"
+cd "$root"
+bun install --frozen-lockfile
+bun run web:build
 
 for target in "${targets[@]}"; do
   goos="${target%/*}"
@@ -40,27 +41,11 @@ for target in "${targets[@]}"; do
     bin="$bin.exe"
   fi
 
-  tui_bin="g0litellama-tui"
-  if [[ "$goos" == "windows" ]]; then
-    tui_bin="$tui_bin.exe"
-  fi
-
   rm -rf "$dir"
   mkdir -p "$dir"
 
-  (
-    cd "$root"
-    CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-      go build -trimpath -ldflags "$ldflags" -o "$dir/$bin" ./cmd/g0litellama
-  )
-
-  # The TUI is a separate Go module (see tui/go.mod); build its combined
-  # binary (TUI + embedded core via pkg/coreboot) from that module.
-  (
-    cd "$root/tui"
-    CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-      go build -trimpath -ldflags "$ldflags" -o "$dir/$tui_bin" ./cmd/g0litellama-tui
-  )
+  CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+    go build -tags webassets -trimpath -ldflags "$ldflags" -o "$dir/$bin" ./cmd/g0litellama
 
   cp "$root/README.md" "$dir/README.md"
 done

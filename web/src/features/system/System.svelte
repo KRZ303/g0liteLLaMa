@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import Account from '../account/Account.svelte';
   import type { ApiClient } from '../../lib/api';
   import type { Task, WorkspaceSnapshot } from '../../lib/workspace';
   import { backendProbeTask, factoryReset, readSystem, readinessCounts, recoverRunner, setOverride, startProbe, type RecoveryCandidate, type SystemState } from './system';
 
   type Tone = 'neutral' | 'success' | 'warning' | 'danger';
-  let { api, snapshot, taskBusy, onCancelTask, onRefresh, onReconnect, onNavigate, onActivity, onAnnounce }: {
+  let { api, username, apiAddress, desktop, onSignOut, snapshot, taskBusy, onCancelTask, onRefresh, onReconnect, onNavigate, onActivity, onAnnounce }: {
     api?: ApiClient; snapshot?: WorkspaceSnapshot; taskBusy: Readonly<Record<string, boolean>>;
+    username: string; apiAddress: string; desktop: boolean; onSignOut: () => void;
     onCancelTask: (id: string) => void; onRefresh: () => Promise<void>; onReconnect: () => Promise<void>;
     onNavigate: (path: '/' | '/runners' | '/launch' | '/resources' | '/system') => void; onActivity: (message: string, tone: Tone) => void; onAnnounce: (message: string) => void;
   } = $props();
@@ -100,6 +102,13 @@
   function message(error: unknown, fallback: string): string { return error instanceof Error && error.message ? error.message : fallback; }
 </script>
 
+{#if api !== undefined}
+  <section class="system-section account-section" aria-labelledby="account-title">
+    <header><h2 id="account-title">Account</h2></header>
+    <Account {api} {username} {apiAddress} {desktop} {onSignOut} />
+  </section>
+{/if}
+
 {#if loading && system === undefined}<p class="system-state" role="status">Loading System evidence…</p>
 {:else if system === undefined}<section class="system-error" role="alert"><strong>System unavailable</strong><p>{loadError}</p><button type="button" onclick={() => void load()}>Retry</button></section>
 {:else}
@@ -131,6 +140,7 @@
   </section>
 
   <section class="system-section" aria-labelledby="probe-title"><header><div><p class="eyebrow">Cancellable shared task</p><h2 id="probe-title">Backend probes</h2></div><span>{probeTask()?.status ?? 'not run'}</span></header>
+    <p>Both actions run managed LiteRT CPU and GPU probes with the selected runtime and default main model.</p>
     {#if probeTask()}{@const task = probeTask()!}<div class="probe-task"><strong>{task.status}</strong><span>{taskDetail(task)}</span>{#if task.progress?.percent !== undefined}<progress max="100" value={task.progress.percent}>{task.progress.percent}%</progress>{/if}</div>{/if}
     <div class="system-actions">{#if active(probeTask())}<button type="button" disabled={taskBusy[probeTask()!.id]} onclick={() => onCancelTask(probeTask()!.id)}>{taskBusy[probeTask()!.id] ? 'Cancelling…' : 'Cancel probe'}</button>{:else}<button type="button" disabled={busy !== ''} onclick={() => void probe(false)}>Run probes</button><button type="button" disabled={busy !== ''} onclick={() => void probe(true)}>Run and mark failed</button>{/if}</div>
     {#each snapshot?.readiness.doctorMessages ?? [] as item}<p class="doctor">Recovery: {item}</p>{/each}
@@ -153,5 +163,6 @@
 {/if}
 
 <style>
+  .account-section { margin-bottom: .8rem; }
   .system-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.65rem}.system-summary article,.system-section{background:color-mix(in srgb,var(--surface) 92%,transparent);border-radius:var(--radius-surface);box-shadow:var(--edge)}.backend-card{border:1px solid var(--border);background:var(--raised);border-radius:9px;box-shadow:var(--edge)}.system-summary article{padding:.7rem .85rem;display:grid;gap:.15rem;animation:rise 360ms cubic-bezier(.16,1,.3,1) both}.system-summary article:nth-child(2){animation-delay:40ms}.system-summary article:nth-child(3){animation-delay:80ms}.system-summary article:nth-child(4){animation-delay:120ms}.system-summary span,.system-summary small,.system-section header>span{color:var(--secondary-text)}.system-summary span{font-size:11px;font-weight:500;letter-spacing:.04em;text-transform:uppercase}.system-summary strong{font-size:1.1rem;font-weight:600}.system-summary .danger{box-shadow:var(--edge),inset 2px 0 0 var(--danger)}.system-section{margin-top:.8rem;padding:.9rem}.system-section>header,.backend-card>header,.recovery{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}.system-section>header{padding-bottom:.55rem;border-bottom:1px solid var(--hairline);margin-bottom:.7rem}.system-section h2,.system-section h3{margin:.1rem 0;font-size:15px}.inventory,.paths,.backend-card dl{display:grid;gap:.35rem}.inventory div,.paths div,.backend-card dl div{display:grid;grid-template-columns:8rem minmax(0,1fr);gap:.7rem}.inventory dt,.paths dt,.backend-card dt{color:var(--secondary-text);font-size:12px;font-weight:500}.inventory dd,.paths dd,.backend-card dd{margin:0;overflow-wrap:anywhere;font-size:12px;font-weight:400}.matrix{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;margin-top:.7rem}.backend-card{padding:.8rem}.backend-card>header{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}.backend-card[data-state="available"]{border-color:color-mix(in srgb,var(--success) 35%,transparent);box-shadow:var(--edge),inset 2px 0 0 var(--success)}.backend-card[data-state="available"] header span{color:var(--success)}.backend-card[data-state="blocked"],.backend-card[data-state="missing"],.backend-card[data-state="unsupported"]{border-color:color-mix(in srgb,var(--danger) 45%,transparent);box-shadow:var(--edge),inset 2px 0 0 var(--danger)}.backend-card[data-state="degraded"]{border-color:color-mix(in srgb,var(--warning) 45%,transparent);box-shadow:var(--edge),inset 2px 0 0 var(--warning)}.backend-card[data-state="likely"],.backend-card[data-state="unknown"]{border-color:var(--border);box-shadow:var(--edge)}.backend-card details{margin-top:.5rem}.override-warning,.doctor{color:var(--warning);font-size:11px;font-weight:500}.system-actions{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.65rem}.system-actions button{min-height:30px;font-size:12px}.probe-task{display:grid;grid-template-columns:auto 1fr;gap:.35rem .8rem;padding:.6rem;border-radius:8px;background:var(--raised);box-shadow:var(--edge)}.probe-task progress{grid-column:1/-1;width:100%}.paths code,.system-confirm code{overflow-wrap:anywhere;font-size:11px}.danger-zone{box-shadow:var(--edge),inset 2px 0 0 var(--danger)}.recovery{padding:.6rem;border-block-start:1px solid var(--hairline)}.danger,.danger-zone .danger{color:var(--danger)}.system-confirm{position:fixed;inset:auto;top:50%;left:50%;width:min(38rem,calc(100vw - 2rem));max-height:calc(100vh - 2rem);margin:0;transform:translate(-50%,-50%);overflow:auto;border:0;border-radius:14px;background:var(--raised);color:var(--primary-text);padding:1rem;box-shadow:var(--shadow),inset 2px 0 0 var(--danger);z-index:30}.system-confirm[open]{display:flex;flex-direction:column;align-items:stretch;gap:1rem;animation:dialog-in 220ms cubic-bezier(.16,1,.3,1)}.system-confirm::backdrop{background:var(--overlay);backdrop-filter:blur(4px);animation:fade-in 200ms ease}.system-confirm h2,.system-confirm p{margin:0}.system-confirm label{display:flex;flex-direction:column;gap:.5rem}.system-confirm input{box-sizing:border-box;width:100%;min-height:38px;padding:.55rem;border:1px solid var(--border);border-radius:99px;background:var(--surface);color:var(--primary-text)}.system-confirm-error{padding:.7rem;border-radius:8px;background:color-mix(in srgb,var(--danger) 9%,transparent);box-shadow:inset 2px 0 0 var(--danger);color:var(--danger)}.system-confirm-actions{display:grid;grid-template-columns:1fr;gap:.6rem}.system-confirm-actions button{width:100%;padding:.6rem;border:1px solid var(--border);border-radius:9px;background:var(--surface);white-space:normal}.system-refresh-error,.system-error{padding:.8rem;border-radius:9px;background:color-mix(in srgb,var(--danger) 9%,transparent);box-shadow:inset 2px 0 0 var(--danger);margin-top:.7rem}@media(max-width:900px){.system-summary,.matrix{grid-template-columns:1fr}.system-section{padding:.75rem}.system-section>header,.recovery{flex-direction:column}.inventory div,.paths div,.backend-card dl div{grid-template-columns:1fr}}
 </style>

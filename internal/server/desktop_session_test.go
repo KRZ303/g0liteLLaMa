@@ -53,7 +53,7 @@ func TestDesktopCapabilityIsRandomOneTimeAndHostOnly(t *testing.T) {
 		t.Fatalf("cookies = %d, want 1", len(cookies))
 	}
 	cookie := cookies[0]
-	if cookie.Name != desktopSessionCookieName || cookie.Domain != "" || cookie.Path != "/" || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
+	if cookie.Name != sessionCookieName || cookie.Domain != "" || cookie.Path != "/" || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
 		t.Fatalf("session cookie = %#v", cookie)
 	}
 
@@ -205,7 +205,7 @@ func TestDesktopSessionProtectsEveryAPITransportAndInvalidatesOnClose(t *testing
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/g0litellama/v1/health"},
+		{http.MethodGet, "/g0litellama/v1/status"},
 		{http.MethodGet, "/g0litellama/v1/events/stream"},
 		{http.MethodPost, "/v1/chat/completions"},
 		{http.MethodGet, "/g0litellama/v1/ws"},
@@ -231,13 +231,13 @@ func TestDesktopSessionProtectsEveryAPITransportAndInvalidatesOnClose(t *testing
 		req.AddCookie(cookie)
 		return req
 	}
-	response, err := http.DefaultClient.Do(requestWithCookie(http.MethodGet, "/g0litellama/v1/health"))
+	response, err := http.DefaultClient.Do(requestWithCookie(http.MethodGet, "/g0litellama/v1/status"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		t.Fatalf("authorized health = %d", response.StatusCode)
+		t.Fatalf("authorized status = %d", response.StatusCode)
 	}
 
 	for _, action := range []store.ActionEnvelope{
@@ -309,11 +309,11 @@ func TestDesktopSessionProtectsEveryAPITransportAndInvalidatesOnClose(t *testing
 	client := dialTestWebSocketWithOriginAndCookie(t, httpServer.URL, "/g0litellama/v1/ws", "http://127.0.0.1:5173", cookie.String())
 	client.WriteJSON(t, map[string]any{
 		"type":   "api.request",
-		"id":     "desktop-health",
+		"id":     "desktop-status",
 		"method": http.MethodGet,
-		"path":   "/g0litellama/v1/health",
+		"path":   "/g0litellama/v1/status",
 	})
-	if got := readAPIResponse(t, client, "desktop-health").status; got != http.StatusOK {
+	if got := readAPIResponse(t, client, "desktop-status").status; got != http.StatusOK {
 		t.Fatalf("authenticated websocket tunnel status = %d", got)
 	}
 
@@ -329,7 +329,7 @@ func TestDesktopSessionProtectsEveryAPITransportAndInvalidatesOnClose(t *testing
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		t.Fatal("authenticated websocket was not invalidated by Server.Close")
 	}
-	req := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/health", nil)
+	req := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/status", nil)
 	req.AddCookie(cookie)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)

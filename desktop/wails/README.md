@@ -1,8 +1,8 @@
 # g0liteLLaMa desktop shell (Wails v3)
 
-This module is the Go desktop shell. It links Wails, cgo, and the platform
-frameworks, so it is a separate Go module. The root module's `go test ./...`
-never compiles this code.
+This module is the Go desktop shell for macOS and Windows. It links Wails and
+platform frameworks. Run its checks separately from the root module's checks.
+On Linux, run the [headless core and web UI](../../README.md#run).
 
 Build production with `-tags production,webassets` after `bun run web:build`
 from the repository root. Development loads Vite and omits `webassets`.
@@ -12,7 +12,8 @@ The shell is one process. It boots the core in-process through
 origin. There is no sidecar or readiness parsing. The core mints a session
 token, and the shell passes it in the initial URL fragment. The page strips
 the fragment and exchanges the token for an HttpOnly SameSite=Strict session
-cookie. A nonsecret marker keeps native controls available after reload.
+cookie. The webview stores the core origin in session storage to keep native
+controls available after reload.
 
 ## Build
 

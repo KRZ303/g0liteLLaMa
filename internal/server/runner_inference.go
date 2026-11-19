@@ -48,7 +48,24 @@ func (s *Server) handleRunnerInference(w http.ResponseWriter, r *http.Request, k
 		WriteActionAPIError(w, ErrActionUnsupportedMedia)
 		return
 	}
-	body, err := readNativeRequestBody(w, r)
+	var body []byte
+	if kind == control.RunnerInferenceEmbeddings {
+		var bodyErr *ActionAPIError
+		body, bodyErr = readEmbeddingRequestBody(w, r)
+		if bodyErr != nil {
+			WriteActionAPIError(w, bodyErr)
+			return
+		}
+		body, bodyErr = normalizeEmbeddingRequest(body, r.Header.Get("Content-Type"), proxy.Target{
+			Runtime: runner.Runtime, ModelID: runner.ModelID, Managed: runner.Launch,
+		})
+		if bodyErr != nil {
+			WriteActionAPIError(w, bodyErr)
+			return
+		}
+	} else {
+		body, err = readNativeRequestBody(w, r)
+	}
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, errNativeRequestTooLarge) {

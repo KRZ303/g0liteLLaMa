@@ -313,9 +313,8 @@ Title: {spec.title}
 Path: {display_path(spec.path)}
 
 Implement only the acceptance criteria in this spec. Do not add unrelated
-improvements. Preserve user changes. Use the nearest AGENTS.md. For visible TUI
-changes, use skills/tui-model-screenshot/SKILL.md for screenshot evidence and
-keep bun rendered E2E as behavior verification.
+improvements. Preserve user changes. Follow the nearest AGENTS.md, including
+its verification rules for Web UI changes.
 
 Verification:
 {verification}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 
@@ -190,7 +191,7 @@ func (s *Server) handleWebSocketAPIRequest(
 		); err != nil {
 			_ = writer.sendAPIError(message.ID, err.Error())
 		}
-	case requestPath.Path == "/v1" || strings.HasPrefix(requestPath.Path, "/v1/"):
+	case isOpenAIPath(requestPath.Path):
 		s.proxyWebSocketAPIRequest(ctx, writer, message, method, requestPath, body)
 	default:
 		_ = writer.sendAPITextResponse(message.ID, http.StatusNotFound, "not found\n")
@@ -204,6 +205,13 @@ func (s *Server) nativeWebSocketAPIResponse(
 	headers map[string]string,
 	body []byte,
 ) rawAPIResponse {
+	if isAccountPath(path.Clean(requestPath.Path)) {
+		return jsonAPIResponse(http.StatusNotImplemented, &ActionAPIError{
+			Status:  http.StatusNotImplemented,
+			Message: "account routes are not supported through api.request",
+			Code:    ErrCodeUnsupported,
+		})
+	}
 	if requestPath.Path == "/g0litellama/v1/events/stream" {
 		return jsonAPIResponse(http.StatusNotImplemented, &ActionAPIError{
 			Status:  http.StatusNotImplemented,
@@ -326,6 +334,10 @@ func (s *Server) proxyWebSocketAPIRequest(
 	requestPath *url.URL,
 	body []byte,
 ) {
+	if !isOpenAIPath(path.Clean(requestPath.Path)) {
+		_ = writer.sendAPITextResponse(message.ID, http.StatusBadRequest, "invalid OpenAI proxy path\n")
+		return
+	}
 	if s.proxy == nil {
 		_ = writer.sendAPITextResponse(
 			message.ID,
@@ -334,7 +346,7 @@ func (s *Server) proxyWebSocketAPIRequest(
 		)
 		return
 	}
-	target, available, err := s.proxy.ResolveTarget(&http.Request{URL: requestPath})
+	target, identity, available, err := s.proxy.ResolveRunnerTarget(&http.Request{URL: requestPath})
 	if !available {
 		_ = writer.sendAPITextResponse(
 			message.ID,
@@ -354,6 +366,15 @@ func (s *Server) proxyWebSocketAPIRequest(
 		_ = writer.sendAPITextResponse(message.ID, http.StatusLoopDetected, errRunnerSelfRoute.Error()+"\n")
 		return
 	}
+	if method == http.MethodPost && requestPath.Path == "/v1/embeddings" {
+		var bodyErr *ActionAPIError
+		body, bodyErr = normalizeEmbeddingRequest(body, websocketAPIHeaders(message.Headers).Get("Content-Type"), identity)
+		if bodyErr != nil {
+			response := openAIErrorAPIResponse(bodyErr.Status, bodyErr.Message)
+			_ = writer.sendAPIResponse(message.ID, response.status, map[string]string{"content-type": response.contentType}, response.body)
+			return
+		}
+	}
 	upstreamURL, err := websocketAPIUpstreamURL(target.String(), requestPath)
 	if err != nil {
 		_ = writer.sendAPIError(message.ID, err.Error())
@@ -370,6 +391,9 @@ func (s *Server) proxyWebSocketAPIRequest(
 		return
 	}
 	request.Header = websocketAPIHeaders(message.Headers)
+	// This direct transport bypasses the reverse proxy's credential stripping.
+	request.Header.Del("Authorization")
+	request.URL.User = nil
 
 	client := &http.Client{
 		Transport:     s.proxy.Transport(),

@@ -135,7 +135,7 @@ func (s *Supervisor) checkRunnerHealth(parent context.Context, record *runnerRec
 	var restart bool
 	var restartErr error
 	s.mu.Lock()
-	if !s.isHealthMonitorEligibleLocked(record) {
+	if parent.Err() != nil || !s.isHealthMonitorEligibleLocked(record) {
 		s.mu.Unlock()
 		return
 	}

@@ -3,6 +3,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 repo_root="$root"
+source "$root/scripts/smoke-account.sh"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -58,6 +59,8 @@ fi
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/g0litellama-smoke.XXXXXX")"
 g0liteLLaMa_log="$work_dir/g0liteLLaMa.log"
 g0liteLLaMa_bin="$work_dir/g0litellama"
+g0liteLLaMa_readiness="$work_dir/readiness.json"
+app_home="$work_dir/app-home"
 g0liteLLaMa_pid=""
 g0liteLLaMa_pgid=""
 owned_pids=()
@@ -224,11 +227,16 @@ printf 'Building g0liteLLaMa...\n'
 (
   cd "$root"
   go build -o "$g0liteLLaMa_bin" ./cmd/g0litellama
+  mkdir -p "$app_home"
+  if [[ -n "${G0LITELLAMA_HOME:-}" && -d "$G0LITELLAMA_HOME/litert-runtimes" ]]; then
+    ln -s "$(cd "$G0LITELLAMA_HOME/litert-runtimes" && pwd -P)" "$app_home/litert-runtimes"
+  fi
 )
+create_smoke_account "$g0liteLLaMa_bin" "$app_home"
 
 g0liteLLaMa_args=(
   --headless
-  -app-root "${G0LITELLAMA_HOME:-"$work_dir/app-home"}"
+  -app-root "$app_home"
   -addr "$g0liteLLaMa_addr"
   -upstream "$upstream_url"
   -runtime-exe "$runtime_exe"
@@ -260,22 +268,32 @@ os.execvp(sys.argv[1], sys.argv[1:])' "$@"
 printf 'Starting g0liteLLaMa at %s with isolated registry=%s...\n' "$g0liteLLaMa_url" "$litert_home/.litert-lm"
 (
   cd "$root"
-  LITERT_LM_DIR="$litert_home/.litert-lm" start_isolated_process_group "$g0liteLLaMa_bin" "${g0liteLLaMa_args[@]}"
-) >"$g0liteLLaMa_log" 2>&1 &
+  G0LITELLAMA_HOME="$app_home" G0LITELLAMA_DB_PATH='' RUNTIME_BACKEND_CONFIG='' G0LITELLAMA_EMIT_READINESS=1 \
+    LITERT_LM_DIR="$litert_home/.litert-lm" start_isolated_process_group "$g0liteLLaMa_bin" "${g0liteLLaMa_args[@]}"
+) >"$g0liteLLaMa_readiness" 2>"$g0liteLLaMa_log" &
 g0liteLLaMa_pid="$!"
 owned_pids=("$g0liteLLaMa_pid")
 g0liteLLaMa_pgid="$(ps -o pgid= -p "$g0liteLLaMa_pid" 2>/dev/null | tr -d ' ' || true)"
+
+runtime_ready_deadline=$((SECONDS + ready_timeout))
+while [[ ! -s "$g0liteLLaMa_readiness" ]]; do
+  if ! kill -0 "$g0liteLLaMa_pid" >/dev/null 2>&1 || (( SECONDS >= runtime_ready_deadline )); then
+    printf 'g0liteLLaMa did not become available before the readiness deadline.\n' >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+login_smoke_account "$g0liteLLaMa_url"
 
 # The status route reports "starting" while the core is up but the runtime is
 # not ready to serve inference, so only "available" means ready here. Keep the
 # last observed state so a timeout says which state it stalled in.
 wait_for_available_status() {
-  local deadline=$((SECONDS + ready_timeout))
   local status_json
   local current_pgid
   local last_state="unknown"
 
-  while (( SECONDS < deadline )); do
+  while (( SECONDS < runtime_ready_deadline )); do
     current_pgid="$(ps -o pgid= -p "$g0liteLLaMa_pid" 2>/dev/null | tr -d ' ' || true)"
     if [[ "$current_pgid" == "$g0liteLLaMa_pid" ]]; then
       g0liteLLaMa_pgid="$current_pgid"
@@ -286,7 +304,7 @@ wait_for_available_status() {
       return 1
     fi
 
-    if status_json="$(curl --silent --show-error --max-time 5 "$g0liteLLaMa_url/g0litellama/v1/status" 2>/dev/null)"; then
+    if status_json="$(smoke_curl --max-time 5 "$g0liteLLaMa_url/g0litellama/v1/status" 2>/dev/null)"; then
       last_state="$(STATUS_JSON="$status_json" bun --eval '
         const status = JSON.parse(process.env.STATUS_JSON);
         process.stdout.write(String(status.state ?? "unknown"));
@@ -316,7 +334,7 @@ STATUS_JSON="$status_json" bun --eval '
   }, null, 2));
 '
 
-models_json="$(curl --silent --show-error --max-time 20 "$g0liteLLaMa_url/v1/models")"
+models_json="$(smoke_curl --max-time 20 "$g0liteLLaMa_url/v1/models")"
 MODELS_JSON="$models_json" MODEL_ID="$model_id" bun --eval '
   const models = JSON.parse(process.env.MODELS_JSON);
   const ids = (models.data || []).map((model) => model.id);
@@ -331,7 +349,7 @@ run_backend_probe() {
   local probe_payload probe_json task_id deadline state_json task_result task_status task_error
   probe_payload='{"managed":[{"runtime":"litert","backend":"cpu"}]}'
   probe_json="$(
-    curl --silent --show-error --max-time "$chat_timeout" \
+    smoke_curl --max-time "$chat_timeout" \
       "$g0liteLLaMa_url/g0litellama/v1/backend-probes" \
       -H 'Content-Type: application/json' \
       -d "$probe_payload"
@@ -347,7 +365,7 @@ run_backend_probe() {
 
   deadline=$((SECONDS + ready_timeout))
   while (( SECONDS < deadline )); do
-    if state_json="$(curl --silent --show-error --max-time 5 "$g0liteLLaMa_url/g0litellama/v1/state" 2>/dev/null)"; then
+    if state_json="$(smoke_curl --max-time 5 "$g0liteLLaMa_url/g0litellama/v1/state" 2>/dev/null)"; then
       task_result="$(STATE_JSON="$state_json" TASK_ID="$task_id" bun --eval '
         const state = JSON.parse(process.env.STATE_JSON);
         const task = state.tasks?.items?.[process.env.TASK_ID];
@@ -376,7 +394,7 @@ wait_for_multimodal_capability_status() {
   local deadline=$((SECONDS + ready_timeout))
   local status_json last_state="unknown"
   while (( SECONDS < deadline )); do
-    if status_json="$(curl --silent --show-error --max-time 5 "$g0liteLLaMa_url/g0litellama/v1/status" 2>/dev/null)"; then
+    if status_json="$(smoke_curl --max-time 5 "$g0liteLLaMa_url/g0litellama/v1/status" 2>/dev/null)"; then
       last_state="$(STATUS_JSON="$status_json" bun --eval '
         const status = JSON.parse(process.env.STATUS_JSON);
         const capability = status.capabilities?.multimodal;
@@ -412,7 +430,7 @@ payload="$(
   '
 )"
 chat_json="$(
-  curl --silent --show-error --max-time "$chat_timeout" \
+  smoke_curl --max-time "$chat_timeout" \
     "$g0liteLLaMa_url/v1/chat/completions" \
     -H 'Content-Type: application/json' \
     -d "$payload"
@@ -455,7 +473,7 @@ BUN
 )"
 )"
 multimodal_json="$(
-  curl --silent --show-error --max-time "$multimodal_timeout" \
+  smoke_curl --max-time "$multimodal_timeout" \
     "$g0liteLLaMa_url/g0litellama/v1/multimodal" \
     -H 'Content-Type: application/json' \
     -d "$multimodal_payload"

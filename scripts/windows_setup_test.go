@@ -2,7 +2,9 @@ package scripts
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -25,17 +27,22 @@ func TestSetupScriptsOnlyInstallGoAndBuild(t *testing.T) {
 	install := readScript(t, filepath.Join(root, "install.ps1"))
 	shellInstall := readScript(t, filepath.Join(root, "install.sh"))
 	for name, script := range map[string]string{"install.ps1": install, "install.sh": shellInstall} {
-		if !strings.Contains(script, "build-release") || !strings.Contains(strings.ToLower(script), "go") {
+		if !strings.Contains(script, "desktop-build") || !strings.Contains(strings.ToLower(script), "go") {
 			t.Fatalf("%s must install Go and build release artifacts", name)
-		}
-		if !strings.Contains(script, "Run:") || !strings.Contains(script, "use Install") {
-			t.Fatalf("%s must print the first-run path", name)
 		}
 		for _, forbidden := range []string{"huggingface", "nextcloud", "litert-runtimes", "llama-runtimes", "configure.", "go test", "curl", "uv tool"} {
 			if strings.Contains(strings.ToLower(script), forbidden) {
 				t.Fatalf("%s still contains non-build installer work %q", name, forbidden)
 			}
 		}
+	}
+	setup := strings.Index(shellInstall, "./launch-g0litellama.sh setup")
+	start := strings.Index(shellInstall, "./launch-g0litellama.sh -launch-runtime=false")
+	if setup < 0 || start <= setup || !strings.Contains(shellInstall, "http://127.0.0.1:9379/") {
+		t.Fatal("install.sh must print Linux setup, start, and the default browser address in order")
+	}
+	if !strings.Contains(install, `.\launch-g0litellama.ps1`) {
+		t.Fatal("install.ps1 must print the Windows launcher")
 	}
 }
 
@@ -52,26 +59,80 @@ func TestLaunchersForwardApplicationHomeEnvironment(t *testing.T) {
 	}
 }
 
-func TestFreshCheckoutLaunchesInteractiveTUI(t *testing.T) {
+func TestShellLauncherSelectsPlatformMode(t *testing.T) {
 	t.Parallel()
 
+	if runtime.GOOS == "windows" {
+		t.Skip("the POSIX launcher requires a Unix host for the fake executables")
+	}
 	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	checks := map[string][]string{
-		"launch-g0litellama.sh":  {"g0litellama-tui", `"$repo_root/tui"`, "./cmd/g0litellama-tui"},
-		"launch-g0litellama.ps1": {"g0litellama-tui.exe", `"tui"`, `.\cmd\g0litellama-tui`},
-		"debug-g0litellama.sh":   {"g0litellama-tui"},
-		"debug-g0litellama.ps1":  {"g0litellama-tui.exe"},
-	}
-	for name, fragments := range checks {
-		content := readScript(t, filepath.Join(root, filepath.FromSlash(name)))
-		for _, fragment := range fragments {
-			if !strings.Contains(content, fragment) {
-				t.Errorf("%s does not contain %q", name, fragment)
-			}
+	tmp := t.TempDir()
+	for name, content := range map[string]string{
+		"uname": "#!/bin/sh\nif [ \"$1\" = -m ]; then echo arm64; else echo \"$FAKE_PLATFORM\"; fi\n",
+		"core":  "#!/bin/sh\nprintf 'home: <%s>\\n' \"$G0LITELLAMA_HOME\"\nprintf 'arg: <%s>\\n' \"$@\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(tmp, name), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
 		}
+	}
+	for _, tc := range []struct {
+		name     string
+		platform string
+		args     []string
+		mode     string
+	}{
+		{name: "Linux default", platform: "Linux", mode: "--headless"},
+		{name: "Linux setup", platform: "Linux", mode: "--headless", args: []string{"setup"}},
+		{name: "Linux paths", platform: "Linux", mode: "--headless", args: []string{"paths", "--models", "/model store"}},
+		{name: "Linux check", platform: "Linux", mode: "--headless", args: []string{"check"}},
+		{name: "Linux desktop denied", platform: "Linux", args: []string{"--desktop"}},
+		{name: "macOS default", platform: "Darwin", mode: "--desktop"},
+		{name: "macOS headless", platform: "Darwin", args: []string{"--headless"}, mode: "--headless"},
+		{name: "Windows default", platform: "MINGW64_NT", mode: "--desktop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{filepath.Join(root, "launch-g0litellama.sh"), "-addr", "127.0.0.1:9381"}, tc.args...)
+			cmd := exec.Command("bash", args...)
+			cmd.Env = append(os.Environ(),
+				"FAKE_PLATFORM="+tc.platform,
+				"PATH="+tmp+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"G0LITELLAMA_BIN="+filepath.Join(tmp, "core"),
+				"G0LITELLAMA_HOME="+filepath.Join(tmp, "app home"),
+				"G0LITELLAMA_HEADLESS=",
+				"G0LITELLAMA_LAUNCH_RUNTIME=false",
+				"LOCALAPPDATA=",
+				"ProgramFiles=",
+			)
+			output, err := cmd.CombinedOutput()
+			if tc.mode == "" {
+				if err == nil || !strings.Contains(string(output), "headless core") || !strings.Contains(string(output), "http://127.0.0.1:9379/") {
+					t.Fatalf("desktop request error = %v, output = %q", err, output)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("launcher failed: %v\n%s", err, output)
+			}
+			for _, want := range []string{
+				"arg: <" + tc.mode + ">",
+				"home: <" + filepath.Join(tmp, "app home") + ">",
+				"arg: <-launch-runtime=false>",
+				"arg: <127.0.0.1:9381>",
+			} {
+				if !strings.Contains(string(output), want) {
+					t.Errorf("launcher output = %q, want %q", output, want)
+				}
+			}
+			if len(tc.args) > 0 {
+				want := "arg: <" + strings.Join(tc.args, ">\narg: <") + ">\n"
+				if !strings.HasSuffix(string(output), want) {
+					t.Errorf("launcher did not preserve command arguments in order: %q, want suffix %q", output, want)
+				}
+			}
+		})
 	}
 }
 

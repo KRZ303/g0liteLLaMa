@@ -34,6 +34,16 @@ const (
 )
 
 type TargetResolver func(*http.Request) (string, bool)
+
+// Target binds managed model identity to the same selection as its upstream.
+type Target struct {
+	Upstream string
+	Runtime  string
+	ModelID  string
+	Managed  bool
+}
+
+type RunnerTargetResolver func(*http.Request) (Target, bool)
 type targetContextKey struct{}
 
 type runnerTargetRoundTripper struct {
@@ -50,7 +60,7 @@ func (transport *runnerTargetRoundTripper) RoundTrip(request *http.Request) (*ht
 
 type Proxy struct {
 	target   *url.URL
-	resolver TargetResolver
+	resolver RunnerTargetResolver
 	reverse  *httputil.ReverseProxy
 	mu       sync.RWMutex
 	lastErr  string
@@ -174,9 +184,19 @@ func validRunnerRerankResponse(body []byte) bool {
 }
 
 func (p *Proxy) SetTargetResolver(resolver TargetResolver) {
+	if resolver == nil {
+		p.SetRunnerTargetResolver(nil)
+		return
+	}
+	p.SetRunnerTargetResolver(func(r *http.Request) (Target, bool) {
+		upstream, ok := resolver(r)
+		return Target{Upstream: upstream}, ok
+	})
+}
+
+func (p *Proxy) SetRunnerTargetResolver(resolver RunnerTargetResolver) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
 	p.resolver = resolver
 	p.lastErr = ""
 }
@@ -225,22 +245,28 @@ func (p *Proxy) HasTargetForPath(path string) bool {
 
 // ResolveTarget resolves one request's selected route for validation and forwarding.
 func (p *Proxy) ResolveTarget(r *http.Request) (*url.URL, bool, error) {
+	target, _, available, err := p.ResolveRunnerTarget(r)
+	return target, available, err
+}
+
+// ResolveRunnerTarget freezes model identity and URL in one resolver call.
+func (p *Proxy) ResolveRunnerTarget(r *http.Request) (*url.URL, Target, bool, error) {
 	p.mu.RLock()
 	resolver := p.resolver
 	fallback := *p.target
 	p.mu.RUnlock()
 	if resolver == nil {
-		return &fallback, true, nil
+		return &fallback, Target{Upstream: fallback.String()}, true, nil
 	}
-	raw, ok := resolver(r)
+	selected, ok := resolver(r)
 	if !ok {
-		return nil, false, nil
+		return nil, Target{}, false, nil
 	}
-	if raw == "" {
-		return nil, true, ErrInvalidUpstreamTarget
+	if selected.Upstream == "" {
+		return nil, selected, true, ErrInvalidUpstreamTarget
 	}
-	target, err := ValidateTarget(raw)
-	return target, true, err
+	target, err := ValidateTarget(selected.Upstream)
+	return target, selected, true, err
 }
 
 // ServeResolvedTarget forwards with a target already selected by ResolveTarget.

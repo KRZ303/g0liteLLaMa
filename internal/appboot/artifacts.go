@@ -10,6 +10,7 @@ import (
 	"g0litellama/internal/backendprobe"
 	"g0litellama/internal/catalog"
 	"g0litellama/internal/control"
+	"g0litellama/internal/hardware"
 	"g0litellama/internal/launch"
 	"g0litellama/internal/litert"
 	"g0litellama/internal/platform"
@@ -42,10 +43,15 @@ func newApplicationArtifacts(explicitRoot string, executablePath string, install
 	if modelRoot == "" {
 		modelRoot = filepath.Join(root, "models")
 	}
-	llamaRuntimeRoot := filepath.Join(root, "llama-runtimes")
+	llamaRuntimeRoot := filepath.Join(home.RuntimePath, "llama-runtimes")
+	llamaRuntimeSource := "application home"
+	if home.RuntimeSource == "config" {
+		llamaRuntimeSource = "runtime folder"
+	}
 	backendConfigPath := runtimeconfig.DefaultPath(root)
 	if envRoot := strings.TrimSpace(os.Getenv("LLAMA_RUNTIME_ROOT")); envRoot != "" {
 		llamaRuntimeRoot = applicationRelativePath(root, envRoot)
+		llamaRuntimeSource = "environment"
 	}
 	if envPath := strings.TrimSpace(os.Getenv("RUNTIME_BACKEND_CONFIG")); envPath != "" {
 		backendConfigPath = applicationRelativePath(root, envPath)
@@ -56,10 +62,6 @@ func newApplicationArtifacts(explicitRoot string, executablePath string, install
 		databasePath = filepath.Clean(envPath)
 		databaseSource = "environment"
 	}
-	llamaRuntimeSource := "application home"
-	if strings.TrimSpace(os.Getenv("LLAMA_RUNTIME_ROOT")) != "" {
-		llamaRuntimeSource = "environment"
-	}
 	backendConfigSource := "application home"
 	if strings.TrimSpace(os.Getenv("RUNTIME_BACKEND_CONFIG")) != "" {
 		backendConfigSource = "environment"
@@ -68,7 +70,8 @@ func newApplicationArtifacts(explicitRoot string, executablePath string, install
 	if len(installerConfigs) > 0 {
 		installerConfig = installerConfigs[0]
 	}
-	installerConfig.Root = root
+	installerConfig.Root = home.RuntimePath
+	installerConfig.LiteRTCacheDir = home.SavedLiteRTCache()
 	installer := runtimeinstaller.New(installerConfig)
 	return applicationArtifacts{
 		root:              root,
@@ -82,6 +85,8 @@ func newApplicationArtifacts(explicitRoot string, executablePath string, install
 			Root:              root,
 			BackendConfigPath: backendConfigPath,
 			RuntimeLister:     installer,
+			LiteRTCacheDir:    home.SavedLiteRTCache(),
+			LlamaCacheDir:     home.SavedLlamaCache(),
 		}),
 		hostConfiguration: platform.NewHostConfigurationService(platform.HostConfigurationOptions{
 			Current: home, DatabasePath: databasePath, DatabaseSource: databaseSource,
@@ -89,6 +94,29 @@ func newApplicationArtifacts(explicitRoot string, executablePath string, install
 			BackendConfigPath: backendConfigPath, BackendConfigSource: backendConfigSource,
 		}),
 	}, nil
+}
+
+// NewHostConfigurationService resolves the same storage settings as a core boot.
+func NewHostConfigurationService(explicitRoot, executablePath string) (*platform.HostConfigurationService, error) {
+	artifacts, err := newApplicationArtifacts(explicitRoot, executablePath)
+	return artifacts.hostConfiguration, err
+}
+
+// SetupRuntimeCandidates reports the runtime checks without a running core.
+func SetupRuntimeCandidates(ctx context.Context, explicitRoot, executablePath string) ([]runtimeinstaller.Candidate, string, hardware.Inventory, error) {
+	artifacts, err := newApplicationArtifacts(explicitRoot, executablePath)
+	if err != nil {
+		return nil, "", hardware.Inventory{}, err
+	}
+	candidates, err := artifacts.runtimeInstaller.List(ctx)
+	if err != nil {
+		return nil, "", hardware.Inventory{}, err
+	}
+	inventory, err := hardware.NewCollector().Inventory(ctx)
+	if err != nil {
+		return nil, "", hardware.Inventory{}, err
+	}
+	return runtimeinstaller.RecommendCandidates(candidates, inventory), artifacts.runtimeInstaller.UVState(), inventory, nil
 }
 
 func applicationRelativePath(root string, path string) string {

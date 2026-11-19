@@ -43,7 +43,7 @@ trap cleanup EXIT INT TERM
 [[ -f "$app/Contents/Resources/icon.icns" ]] || { echo "packaged icon is missing" >&2; exit 1; }
 
 url=""
-G0LITELLAMA_HOME="$tmp/home" G0LITELLAMA_BACKGROUND_TEST=1 "$launcher" >"$log" 2>&1 &
+G0LITELLAMA_HOME="$tmp/home" G0LITELLAMA_DB_PATH="$tmp/home/state.db" G0LITELLAMA_BACKGROUND_TEST=1 "$launcher" >"$log" 2>&1 &
 pid=$!
 deadline=$((SECONDS + 40))
 while (( SECONDS < deadline )); do
@@ -58,10 +58,11 @@ while (( SECONDS < deadline )); do
 done
 [[ -n "$url" ]] || { cat "$log" >&2; echo "packaged core did not report a listener" >&2; exit 1; }
 port="${url##*:}"
-[[ "$url" == http://127.0.0.1:* ]] || { echo "packaged core is not loopback-only" >&2; exit 1; }
+[[ "$url" == http://127.0.0.1:9379 ]] || { echo "packaged core did not bind the default loopback origin" >&2; exit 1; }
 [[ "$(curl -sS -o "$tmp/index.html" -w '%{http_code}' "$url/")" == 200 ]] || { echo "packaged SPA is unavailable" >&2; exit 1; }
 grep -q '<html' "$tmp/index.html" || { echo "packaged SPA did not return HTML" >&2; exit 1; }
-[[ "$(curl -sS -o /dev/null -w '%{http_code}' "$url/g0litellama/v1/health")" == 401 ]] || { echo "packaged API accepted an unauthenticated request" >&2; exit 1; }
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' "$url/g0litellama/v1/health")" == 200 ]] || { echo "packaged health endpoint is unavailable" >&2; exit 1; }
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' "$url/g0litellama/v1/status")" == 401 ]] || { echo "packaged API accepted an unauthenticated status request" >&2; exit 1; }
 
 count="$(ps -axo pid=,command= | awk -v bin="$launcher" '$2 == bin { count++ } END { print count + 0 }')"
 [[ "$count" == 1 ]] || { echo "expected one packaged shell process, found $count" >&2; exit 1; }
@@ -70,7 +71,7 @@ count="$(ps -axo pid=,command= | awk -v bin="$launcher" '$2 == bin { count++ } E
   exit 1
 }
 
-G0LITELLAMA_HOME="$tmp/home" G0LITELLAMA_BACKGROUND_TEST=1 "$launcher" >"$tmp/second.log" 2>&1 &
+G0LITELLAMA_HOME="$tmp/home" G0LITELLAMA_DB_PATH="$tmp/home/state.db" G0LITELLAMA_BACKGROUND_TEST=1 "$launcher" >"$tmp/second.log" 2>&1 &
 second=$!
 deadline=$((SECONDS + 10))
 while (( SECONDS < deadline )); do

@@ -39,7 +39,7 @@ func TestRealNativeLiteRTEmbeddingLifecycle(t *testing.T) {
 		t.Fatal("LITERT_EMBEDDING_MODEL is required")
 	}
 	version, err := exec.Command(executable, "--version").CombinedOutput()
-	if err != nil || strings.TrimSpace(string(version)) != "litert-lm, version 0.18.1" {
+	if err != nil || strings.TrimSpace(string(version)) != "litert-lm, version 0.19.2" {
 		t.Fatalf("native embedding runtime version: %s (%v)", version, err)
 	}
 	modelHash := nativeEmbeddingFileHash(t, model)
@@ -94,8 +94,18 @@ func TestRealNativeLiteRTEmbeddingLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.SetTargetResolver(func(r *http.Request) (string, bool) { return s.UpstreamForPath(r.URL.Path) })
-			api := httptest.NewServer(server.New(server.Options{Proxy: p, Logs: logs, RunnerController: supervisoradapter.NewRunnerController(s)}).Handler())
+			accountStore, password, err := createRuntimeAccount(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			apiServer := server.New(server.Options{Account: accountStore, Proxy: p, Logs: logs, RunnerController: supervisoradapter.NewRunnerController(s)})
+			defer apiServer.Close()
+			api := httptest.NewServer(apiServer.Handler())
 			defer api.Close()
+			client, err := loginRuntimeAccount(ctx, api.URL, password, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
 			body := map[string]any{
 				"model": "embeddinggemma2-litert," + backend,
 				"input": []string{"task: search result | text: Paris is the capital of France.", "task: search query | text: What is the capital of France?"},
@@ -105,7 +115,7 @@ func TestRealNativeLiteRTEmbeddingLifecycle(t *testing.T) {
 			var before [][]float64
 			for index, path := range []string{"/v1/embeddings", "/g0litellama/v1/runners/" + id + "/embeddings"} {
 				started := time.Now()
-				response, exchange, err := postJSONWithReceipt(ctx, api.URL+path, body)
+				response, exchange, err := postJSONWithReceipt(ctx, client, api.URL+path, body)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -132,7 +142,7 @@ func TestRealNativeLiteRTEmbeddingLifecycle(t *testing.T) {
 			if err := s.RestartRunner(ctx, id); err != nil {
 				t.Fatal(err)
 			}
-			response, exchange, err := postJSONWithReceipt(ctx, api.URL+"/g0litellama/v1/runners/"+id+"/embeddings", body)
+			response, exchange, err := postJSONWithReceipt(ctx, client, api.URL+"/g0litellama/v1/runners/"+id+"/embeddings", body)
 			if err != nil {
 				t.Fatal(err)
 			}

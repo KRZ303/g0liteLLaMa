@@ -5,16 +5,18 @@ Follow a nearer nested `AGENTS.md` if one is added later.
 
 ## Project Description
 
-`g0liteLLaMa` is a native Go TUI/API runner workbench. The repo root is the Go
-module; there is no nested project directory. The process serves
-OpenAI-compatible `/v1/*` routes and native `/g0litellama/v1/*` control routes.
+`g0liteLLaMa` is a Go runner workbench with a Svelte web UI. The root Go module
+serves the UI, OpenAI-compatible `/v1/*` routes, and native `/g0litellama/v1/*`
+control routes.
 
 Model binaries are external artifacts. Keep them under `models/`; do not track
 them in Git.
 
-## Desktop UI Boundary
+## Web UI Boundary
 
-- Treat the Svelte UI as a desktop-only application hosted by the Wails v3 shell in `desktop/wails`.
+- Use the same Svelte UI in the Wails v3 shell on macOS and Windows and in a browser on Linux.
+- Verify the Linux target with Playwright against the headless core and its embedded web UI.
+- The headless core also serves the web UI on macOS.
 - Design and verify landscape layouts only.
 - Use an FHD-equivalent landscape laptop display as the minimum supported screen.
 - The Retina MacBook at 1512x982 logical pixels and 2x scale qualifies.
@@ -24,10 +26,11 @@ them in Git.
 - Do not design, implement, or test mobile, portrait, tablet, or narrower layouts.
 - Live desktop verification runs the shell with `G0LITELLAMA_DESKTOP_DEV=1` against Vite on `http://127.0.0.1:5173`, with `VITE_G0LITELLAMA_ORIGIN` pointing at a fixed-port core, and inspects the platform webview inspector. Follow `docs/desktop-debugging.md`.
 - The Tauri MCP bridge and its port `9223` driver were removed. Use Codex Computer Use for native Wails accessibility inspection and inline window captures. Follow `docs/desktop-debugging.md` for the platform inspector.
-- Agents that change visible UI MUST verify the changed state in Wails dev mode and MUST NOT claim screenshot evidence that was not captured.
-- Treat the images under `docs/screenshots/current/` as Tauri-era evidence. Describe them as historical until they are re-captured through a current path.
+- Agents that change visible UI MUST verify the changed state in Wails development mode on macOS or Windows.
+- Report screenshots only when captured.
+- Check `docs/screenshots/current/README.md` for each image's capture provenance. Treat Tauri and terminal captures as historical evidence.
 - Agents MUST maintain reproducible native capture steps for each new page or significant component state. Distinguish inline captures from exported PNG artifacts.
-- Playwright and component tests do not replace live shell inspection.
+- Verify the macOS and Windows applications through live Wails inspection.
 - After any Web UI change, update `g0litellama_ui_analysis_report.md` and the relevant UI docs where the description changed. Record actual capture provenance. Never label a browser screenshot as native Wails evidence.
 - On bigger layout or page changes, add or remove documentation sections in `g0litellama_ui_analysis_report.md` and the relevant UI docs so they match the added, modified, or removed views and widgets.
 
@@ -53,9 +56,9 @@ API error behavior. API surface changes MUST also update
 - `factory/specs/` - Loop Factory inbox, active, and archive specs.
 - `cmd/` - Go entry points.
 - `desktop/wails/` - Wails v3 desktop shell: window, tray, in-process core, and native commands. Separate Go module.
-- `internal/` - runtime, proxy, server, supervisor, TUI, and store code.
+- `internal/` - runtime, proxy, server, supervisor, and store code.
 - `pkg/desktopboot/` - public boot facade the shell module imports.
-- `e2e/` - TUI and runtime/backend E2E tests.
+- `e2e/` - runtime/backend end-to-end tests.
 - `scripts/` - release and real-runtime smoke helpers.
 - `dist/` - ignored release artifacts; keep only `README.md`.
 - `runtime-config/` - ignored backend probe results.
@@ -75,16 +78,21 @@ scripts/validate.sh
 # Script syntax checks
 bash -n configure.sh install.sh launch-g0litellama.sh clean.sh
 
-# Go tests
+# Go checks
+go build ./...
+go vet ./...
 go test ./...
 
 # Runtime/backend E2E; real runtime combos skip unless configured
 scripts/runtime-backend-e2e.sh
 
-# Rendered TUI E2E
-bun run e2e:tui
+# Web UI
+bun run typecheck
+bun run web:test
+bun run web:e2e
 
-# Desktop shell; the shell is its own module, so go test ./... skips it
+# Desktop shell on macOS or Windows; build web assets before the shell
+bun run web:build
 (cd desktop/wails && GOWORK=off go vet ./...)
 (cd desktop/wails && GOWORK=off go build -tags webassets -o /tmp/g0litellama-desktop .)
 scripts/desktop-lifecycle-e2e.sh
@@ -102,28 +110,6 @@ Real backend checks read `runtime-config/backends.json` or
 `RUNTIME_BACKEND_CONFIG` and skip missing models/runtimes with clear reasons
 unless `G0LITELLAMA_E2E_REAL=1` is set. Real LiteRT smoke requires
 `LITERT_LM_BIN=/path/to/litert-lm`.
-
-## Rendered TUI E2E
-
-Rendered terminal E2E uses Bun plus `@microsoft/tui-test` on macOS/Linux.
-
-For any change affecting Bubble Tea `Update` or `View`, TUI layout, tab
-navigation, Launch Wizard behavior, option modals, keyboard/mouse handling,
-bottom action bar, or runner tab rendering, run:
-
-```bash
-go test ./...
-bun run e2e:tui
-```
-
-For any visible TUI edit, capture and show a fresh screenshot of the rendered
-terminal before finishing. Use `skills/tui-model-screenshot/SKILL.md` when a
-deterministic screenshot from `Model.View().Content` is useful. Screenshot
-evidence does not replace rendered `@microsoft/tui-test` verification.
-
-Direct `Model.Update` tests are necessary but not sufficient for visible TUI
-behavior. Every visible TUI action added or changed must be mouse-compatible as
-well as keyboard-accessible.
 
 ## Required First Steps
 
@@ -158,12 +144,9 @@ well as keyboard-accessible.
 - Implement only active spec acceptance criteria and leave active specs in
   `factory/specs/active/` for review unless the user asks to archive.
 - Do not create worktrees unless the user explicitly asks.
-- Use Bun for the JS/TUI harness; do not switch package managers unless asked.
+- Use Bun for frontend tooling unless the user requests a different package manager.
 - Treat renames and path moves as whole-repo migrations: update docs, scripts,
   tests, ignore rules, and run a repo-wide stale path sweep.
-- Keep Charm TUI imports on v2:
-  `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, and
-  `charm.land/lipgloss/v2`.
 - Use exact commands for verification evidence.
 - Clean temporary debug artifacts, screenshots, logs, traces, and scratch files
   before committing unless they are deliberate deliverables or test fixtures.

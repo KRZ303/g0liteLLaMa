@@ -34,7 +34,7 @@ const (
 	timeoutEnv                  = "G0LITELLAMA_E2E_TIMEOUT_SECONDS"
 	liteRTBackendProbeSentinel  = "G0LITELLAMA_PROBE_OK"
 	liteRTOpenVINONPUDeviceLog  = "Using Intel OpenVINO device: NPU"
-	managedLiteRTRerankBoundary = "unsupported-upstream: LiteRT-LM 0.18.1 exposes no /v1/rerank"
+	managedLiteRTRerankBoundary = "unsupported-upstream: LiteRT-LM 0.19.2 exposes no /v1/rerank"
 )
 
 type RuntimeBackendResult struct {
@@ -244,6 +244,16 @@ func RunRuntimeBackendCombo(
 		return RuntimeBackendResult{}, fmt.Errorf("combo prerequisites missing: %s", combo.SkipReason)
 	}
 
+	accountHome, err := os.MkdirTemp("", "g0litellama-runtime-account-")
+	if err != nil {
+		return RuntimeBackendResult{}, err
+	}
+	defer os.RemoveAll(accountHome)
+	accountStore, password, err := createRuntimeAccount(accountHome)
+	if err != nil {
+		return RuntimeBackendResult{}, err
+	}
+
 	port, err := pickFreePort()
 	if err != nil {
 		return RuntimeBackendResult{}, err
@@ -323,16 +333,22 @@ func RunRuntimeBackendCombo(
 			return runtimeSupervisor.UpstreamForPath(r.URL.Path)
 		})
 
-		handler := server.New(server.Options{
+		api := server.New(server.Options{
+			Account:          accountStore,
 			Proxy:            upstreamProxy,
 			Logs:             server.NewLogBroadcaster(128),
 			RunnerController: supervisoradapter.NewRunnerController(runtimeSupervisor),
-		}).Handler()
-		httpServer := httptest.NewServer(handler)
+		})
+		defer api.Close()
+		httpServer := httptest.NewServer(api.Handler())
 		defer httpServer.Close()
+		client, err := loginRuntimeAccount(ctx, httpServer.URL, password, 0)
+		if err != nil {
+			return err
+		}
 
 		endpoint := httpServer.URL + path
-		responseText, exchange, err := postRuntimeEndpoint(ctx, endpoint, combo)
+		responseText, exchange, err := postRuntimeEndpoint(ctx, client, endpoint, combo)
 		if err != nil {
 			return err
 		}
@@ -356,7 +372,7 @@ func RunRuntimeBackendCombo(
 			receipt.ManagedRuntimeGeneration = combo.ConfigResult.ManagedRuntime.Generation
 		}
 		if combo.Runtime == "litert" && (combo.Role == "" || combo.Role == "main") {
-			modalityReceipt, err := postRuntimeModalities(ctx, httpServer.URL, runnerID, initial)
+			modalityReceipt, err := postRuntimeModalities(ctx, client, httpServer.URL, runnerID, initial)
 			if err != nil {
 				return fmt.Errorf("physical LiteRT modalities: %w", err)
 			}
@@ -383,7 +399,7 @@ func RunRuntimeBackendCombo(
 			if err := runtimeSupervisor.RestartRunner(ctx, runnerID); err != nil {
 				return fmt.Errorf("restart runner: %w", err)
 			}
-			restartText, restartExchange, err := postRuntimeEndpoint(ctx, endpoint, combo)
+			restartText, restartExchange, err := postRuntimeEndpoint(ctx, client, endpoint, combo)
 			if err != nil {
 				return fmt.Errorf("post-restart response: %w", err)
 			}
@@ -968,21 +984,22 @@ func runtimeBackendPath(role string) string {
 
 func postRuntimeEndpoint(
 	ctx context.Context,
+	client *http.Client,
 	endpoint string,
 	combo RuntimeBackendCombo,
 ) (string, RuntimeBackendExchange, error) {
 	switch combo.Role {
 	case "embedding":
-		return postEmbedding(ctx, endpoint, combo.ModelID)
+		return postEmbedding(ctx, client, endpoint, combo.ModelID)
 	case "reranking":
-		return postRerankWithReceipt(ctx, endpoint, combo.ModelID)
+		return postRerankWithReceipt(ctx, client, endpoint, combo.ModelID)
 	default:
-		content, err := postChatCompletion(ctx, endpoint, combo.ModelID)
+		content, err := postChatCompletion(ctx, client, endpoint, combo.ModelID)
 		if err != nil {
 			return "", RuntimeBackendExchange{}, err
 		}
 		adapterEndpoint := strings.TrimSuffix(endpoint, "/v1/chat/completions") + "/v1/rerank"
-		rerankResult, exchange, err := postRerankWithReceipt(ctx, adapterEndpoint, combo.ModelID)
+		rerankResult, exchange, err := postRerankWithReceipt(ctx, client, adapterEndpoint, combo.ModelID)
 		if err != nil {
 			return "", exchange, fmt.Errorf("main-model rerank adapter: %w", err)
 		}
@@ -992,6 +1009,7 @@ func postRuntimeEndpoint(
 
 func postRuntimeModalities(
 	ctx context.Context,
+	client *http.Client,
 	baseURL string,
 	runnerID string,
 	runner supervisor.RunnerSnapshot,
@@ -1004,7 +1022,7 @@ func postRuntimeModalities(
 		return nil, fmt.Errorf("LiteRT modality backend receipt incomplete: main=%q vision=%q audio=%q", backend, runner.LiteRT.VisionBackend, runner.LiteRT.AudioBackend)
 	}
 	endpoint := strings.TrimSuffix(baseURL, "/") + "/g0litellama/v1/multimodal"
-	imageText, err := postRuntimeModality(ctx, endpoint, runnerID, "Describe the image briefly.", map[string]any{
+	imageText, err := postRuntimeModality(ctx, client, endpoint, runnerID, "Describe the image briefly.", map[string]any{
 		"name":       "sample.png",
 		"mimeType":   "image/png",
 		"dataBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6X+XioAAAAASUVORK5CYII=",
@@ -1012,7 +1030,7 @@ func postRuntimeModalities(
 	if err != nil {
 		return nil, fmt.Errorf("image on %s: %w", runner.LiteRT.VisionBackend, err)
 	}
-	audioText, err := postRuntimeModality(ctx, endpoint, runnerID, "Describe the attached audio briefly.", map[string]any{
+	audioText, err := postRuntimeModality(ctx, client, endpoint, runnerID, "Describe the attached audio briefly.", map[string]any{
 		"name":       "silence.wav",
 		"mimeType":   "audio/wav",
 		"dataBase64": base64.StdEncoding.EncodeToString(runtimeBackendSilentWAV()),
@@ -1031,12 +1049,13 @@ func postRuntimeModalities(
 
 func postRuntimeModality(
 	ctx context.Context,
+	client *http.Client,
 	endpoint string,
 	runnerID string,
 	prompt string,
 	attachment map[string]any,
 ) (string, error) {
-	body, _, err := postJSONWithReceipt(ctx, endpoint, map[string]any{
+	body, _, err := postJSONWithReceipt(ctx, client, endpoint, map[string]any{
 		"runnerId": runnerID,
 		"prompt":   prompt,
 		"attachments": []map[string]any{
@@ -1080,10 +1099,11 @@ func runtimeBackendSilentWAV() []byte {
 
 func postEmbedding(
 	ctx context.Context,
+	client *http.Client,
 	endpoint string,
 	modelID string,
 ) (string, RuntimeBackendExchange, error) {
-	body, exchange, err := postJSONWithReceipt(ctx, endpoint, map[string]any{"model": modelID, "input": []string{"hello", "world"}})
+	body, exchange, err := postJSONWithReceipt(ctx, client, endpoint, map[string]any{"model": modelID, "input": []string{"hello", "world"}})
 	if err != nil {
 		return "", exchange, fmt.Errorf("embedding: %w", err)
 	}
@@ -1101,10 +1121,11 @@ func postEmbedding(
 
 func postRerankWithReceipt(
 	ctx context.Context,
+	client *http.Client,
 	endpoint string,
 	modelID string,
 ) (string, RuntimeBackendExchange, error) {
-	body, exchange, err := postJSONWithReceipt(ctx, endpoint, map[string]any{
+	body, exchange, err := postJSONWithReceipt(ctx, client, endpoint, map[string]any{
 		"model":     modelID,
 		"query":     "capital of France",
 		"documents": []string{"France is a country in Europe, but this document does not name its capital.", "Paris is the capital of France.", "Bananas grow in warm climates."},
@@ -1161,6 +1182,7 @@ func requireSameRerankOrder(initial, restart RuntimeBackendExchange) error {
 
 func postJSONWithReceipt(
 	ctx context.Context,
+	client *http.Client,
 	endpoint string,
 	payload any,
 ) ([]byte, RuntimeBackendExchange, error) {
@@ -1176,7 +1198,7 @@ func postJSONWithReceipt(
 	}
 	exchange.Path = request.URL.EscapedPath()
 	request.Header.Set("content-type", "application/json")
-	response, err := http.DefaultClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, exchange, fmt.Errorf("post request: %w", err)
 	}
@@ -1193,7 +1215,7 @@ func postJSONWithReceipt(
 	return responseBody, exchange, nil
 }
 
-func postChatCompletion(ctx context.Context, endpoint string, modelID string) (string, error) {
+func postChatCompletion(ctx context.Context, client *http.Client, endpoint string, modelID string) (string, error) {
 	body, err := json.Marshal(map[string]any{
 		"model": modelID,
 		"messages": []map[string]string{
@@ -1220,7 +1242,7 @@ func postChatCompletion(ctx context.Context, endpoint string, modelID string) (s
 	}
 	request.Header.Set("content-type", "application/json")
 
-	response, err := http.DefaultClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return "", fmt.Errorf("post chat completion: %w", err)
 	}

@@ -1,3 +1,5 @@
+//go:build darwin || windows
+
 package main
 
 import (
@@ -21,9 +23,6 @@ const (
 	windowName  = "main"
 	windowTitle = "g0liteLLaMa"
 	devOrigin   = "http://127.0.0.1:5173"
-	// devCoreAddr is fixed because the Vite page is told where the API lives
-	// before the shell starts. Production boots on an ephemeral port.
-	devCoreAddr = "127.0.0.1:9379"
 	// shutdownWait must exceed the core's own bounded shutdown: it waits up to
 	// 5 s for a runner start to unwind, 5 s for the HTTP server, and 5 s for
 	// managed runners to close. Quitting earlier would leave a managed runtime
@@ -172,9 +171,6 @@ func (s *shell) runCore() {
 			DevOrigin:  s.devOrigin,
 			NativeHost: s,
 			OnReady:    s.onReady,
-		}
-		if s.devOrigin != "" {
-			config.Addr = devCoreAddr
 		}
 		err := desktopboot.Run(s.ctx, config)
 		s.finishCore()

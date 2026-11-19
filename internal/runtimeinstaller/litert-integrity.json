@@ -1,37 +1,37 @@
 {
   "schemaVersion": 3,
-  "packageVersion": "0.18.1",
-  "upstreamCommit": "bda624851d74be34d4e1f7fac1fc4155939539c7",
+  "packageVersion": "0.19.2",
+  "upstreamCommit": "7a03724cece417f1724c923b3d527b4319730841",
   "modules": [
     {
       "sourcePath": "python/litert_lm/engine.py",
       "installedModulePath": "litert_lm/engine.py",
-      "sha256": "5a4b3dbc6749086334e084d132c6d34596a0572a694b2ea039211f85d4f7b0c3"
+      "sha256": "292e8744faf15deb7fb318599238c02d82390bd0d8836a66b6094b14ecee9289"
     },
     {
       "sourcePath": "python/litert_lm_cli/config_schema.json",
       "installedModulePath": "litert_lm_cli/config_schema.json",
-      "sha256": "ff45b3fe1fab6a1993e32197c55e6926583f30ea20ff0b4af1811be3d5af9155"
+      "sha256": "4ccf7f213831fef4c37bbf33ff62d9020435d18790a0fd01fae8219b05509672"
     },
     {
       "sourcePath": "python/litert_lm_cli/config.py",
       "installedModulePath": "litert_lm_cli/config.py",
-      "sha256": "6c2b5ebe21e7871cf6a4b5c7ccacbd2080d8fd617a8a9efb8a0c557d2558c091"
+      "sha256": "8b8c48086e173a3b29fca68d794a432e886bcf37ed6e168d87d04db577d8b107"
     },
     {
       "sourcePath": "python/litert_lm_cli/commands/serve/util.py",
       "installedModulePath": "litert_lm_cli/commands/serve/util.py",
-      "sha256": "2c540f9a65f0ccf81067d6028799b6e536945f2690d2545c1471f1272a7cf27a"
+      "sha256": "6b54b5ee275072e4b14f6b4c84e51ab0b05dded29991f2663ec78e4258b5d04c"
     },
     {
       "sourcePath": "python/litert_lm/embedding_engine.py",
       "installedModulePath": "litert_lm/embedding_engine.py",
-      "sha256": "c299c71137bf2aa43755322f3837bf5512141b42cfce07c9f0f454376571737f"
+      "sha256": "cb4b44ead86686987e94525fff25a14c9c357e7a1a970ad76bb19613dcd54563"
     },
     {
       "sourcePath": "python/litert_lm_cli/commands/serve/openai_embeddings.py",
       "installedModulePath": "litert_lm_cli/commands/serve/openai_embeddings.py",
-      "sha256": "9f82250bb4e3bacd75c5b0e3b8eeda3a278b69ebd0723b521abe4f2c60cc09b6"
+      "sha256": "3a7c49133df6cba0e5eeda92774a3f6bb5798eb487693cd610affc862776f33c"
     }
   ]
 }

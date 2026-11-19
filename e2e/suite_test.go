@@ -214,7 +214,7 @@ func fixtureManagedIdentity(t *testing.T, executable string) *runtimeconfig.Mana
 		Candidate: candidate, Generation: filepath.ToSlash(generation),
 		GenerationReceipt: identity(filepath.Join(target, ".complete.json")), PatchedEngine: identity(engines[0]),
 		CompatibilityReceipt: identity(filepath.Join(target, ".g0litellama-litert-compat.json")),
-		RuntimeVersion:       "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1",
+		RuntimeVersion:       "0.19.2", APIVersion: "0.19.2", BuilderVersion: "0.19.2",
 	}
 }
 
@@ -407,8 +407,8 @@ func newLiteRTFixtureInstaller(t *testing.T, root string) *runtimeinstaller.Inst
 		}
 	}
 	contract, err := json.Marshal(map[string]any{
-		"schemaVersion": 3, "packageVersion": "0.18.1",
-		"upstreamCommit": "bda624851d74be34d4e1f7fac1fc4155939539c7",
+		"schemaVersion": 3, "packageVersion": "0.19.2",
+		"upstreamCommit": "7a03724cece417f1724c923b3d527b4319730841",
 		"modules":        modules,
 	})
 	if err != nil {
@@ -446,9 +446,9 @@ func newLiteRTFixtureInstaller(t *testing.T, root string) *runtimeinstaller.Inst
 		},
 		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.18.1\n", nil
+				return "litert-lm, version 0.19.2\n", nil
 			}
-			return "litert-lm-api=0.18.1\nlitert-lm-builder=0.18.1\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
+			return "litert-lm-api=0.19.2\nlitert-lm-builder=0.19.2\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 }
@@ -602,7 +602,7 @@ func TestConfiguredRuntimeExecutableValidatesRuntimePathAndVersion(t *testing.T)
 		}
 	}
 	validIdentity := runtimeconfig.ManagedRuntimeIdentity{
-		RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1",
+		RuntimeVersion: "0.19.2", APIVersion: "0.19.2", BuilderVersion: "0.19.2",
 	}
 	validResult := func(path string) runtimeconfig.BackendResult {
 		identity := validIdentity
@@ -675,14 +675,15 @@ func TestConfiguredRuntimeExecutableValidatesRuntimePathAndVersion(t *testing.T)
 	})
 
 	versionTests := map[string]runtimeconfig.ManagedRuntimeIdentity{
-		"runtime": {RuntimeVersion: "0.14.0", APIVersion: "0.18.1", BuilderVersion: "0.18.1"},
-		"api":     {RuntimeVersion: "0.18.1", APIVersion: "0.14.0", BuilderVersion: "0.18.1"},
-		"builder": {RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.14.0"},
+		"previous release": {RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1"},
+		"runtime":          {RuntimeVersion: "0.14.0", APIVersion: "0.19.2", BuilderVersion: "0.19.2"},
+		"api":              {RuntimeVersion: "0.19.2", APIVersion: "0.14.0", BuilderVersion: "0.19.2"},
+		"builder":          {RuntimeVersion: "0.19.2", APIVersion: "0.19.2", BuilderVersion: "0.14.0"},
 	}
 	for name, identity := range versionTests {
 		t.Run(name+" version", func(t *testing.T) {
 			result := runtimeconfig.BackendResult{RuntimeExecutable: litertExecutable, ManagedRuntime: &identity}
-			if _, reason, configured := configuredRuntimeExecutable("litert", result); !configured || !strings.Contains(reason, "validated 0.18.1") {
+			if _, reason, configured := configuredRuntimeExecutable("litert", result); !configured || !strings.Contains(reason, "validated 0.19.2") {
 				t.Fatalf("version validation = %q, %t", reason, configured)
 			}
 		})
@@ -1095,7 +1096,7 @@ func TestRuntimeChatRequestDisablesThinking(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 
-	if _, err := postChatCompletion(context.Background(), upstream.URL, "gemma4-litert"); err != nil {
+	if _, err := postChatCompletion(context.Background(), upstream.Client(), upstream.URL, "gemma4-litert"); err != nil {
 		t.Fatal(err)
 	}
 	if payload["thinking"] != false {

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"math"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"net/textproto"
 	"strings"
 	"sync"
@@ -67,160 +65,6 @@ func gapsBetween(times []time.Time) []time.Duration {
 		gaps = append(gaps, times[i].Sub(times[i-1]))
 	}
 	return gaps
-}
-
-// A core that answers 200 and immediately EOFs is not healthy: headers alone
-// prove nothing. The reconnect delay must escalate instead of pinning at the
-// floor forever.
-func TestSSEBackoffEscalatesWhenStreamNeverMakesProgress(t *testing.T) {
-	const cycles = 6
-	minReconnect := 25 * time.Millisecond
-
-	var mu sync.Mutex
-	var connects []time.Time
-	done := make(chan struct{})
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		connects = append(connects, time.Now())
-		n := len(connects)
-		mu.Unlock()
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		// Return immediately: 200 headers, then EOF, forever.
-		if n == cycles {
-			close(done)
-		}
-	}))
-	defer ts.Close()
-
-	sub, err := SubscribeEvents(EventStreamOptions{
-		BaseOrigin:     ts.URL,
-		MinReconnectMs: minReconnect,
-		MaxReconnectMs: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
-	select {
-	case <-done:
-	case <-time.After(15 * time.Second):
-		t.Fatal("did not observe the expected reconnect cycles")
-	}
-	sub.Stop()
-	<-sub.Done()
-
-	mu.Lock()
-	defer mu.Unlock()
-	gaps := gapsBetween(connects[:cycles])
-	t.Logf("gaps between connects: %v", gaps)
-
-	// Jitter makes exact delays unpredictable, so assert growth, not values.
-	// Un-escalated the last gap would sit at ~1x min; escalated it is ~16x.
-	last := gaps[len(gaps)-1]
-	if last < 4*minReconnect {
-		t.Fatalf("backoff pinned near the floor: last gap %v, want >= %v (gaps %v)", last, 4*minReconnect, gaps)
-	}
-	if last <= gaps[0] {
-		t.Fatalf("backoff did not grow: first gap %v, last gap %v (gaps %v)", gaps[0], last, gaps)
-	}
-}
-
-// A core that accepts the connection and never writes response headers must
-// not park the subscription: the wait is bounded and the state transitions.
-func TestSSEGivesUpWhenServerNeverWritesResponseHeaders(t *testing.T) {
-	dl := newDeadListener(t)
-
-	errs := make(chan error, 8)
-	reconnecting := make(chan struct{}, 1)
-
-	sub, err := SubscribeEvents(EventStreamOptions{
-		BaseOrigin:     dl.origin(),
-		HTTPClient:     newStreamingHTTPClient(250 * time.Millisecond),
-		MinReconnectMs: 20 * time.Millisecond,
-		MaxReconnectMs: 20 * time.Millisecond,
-		OnError: func(err error) {
-			select {
-			case errs <- err:
-			default:
-			}
-		},
-		OnState: func(s EventConnectionState) {
-			if s == EventReconnecting {
-				select {
-				case reconnecting <- struct{}{}:
-				default:
-				}
-			}
-		},
-	})
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
-	defer func() {
-		sub.Stop()
-		<-sub.Done()
-	}()
-
-	select {
-	case err := <-errs:
-		if !strings.Contains(err.Error(), "timeout") {
-			t.Logf("gave up with: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("SSE client never gave up waiting for response headers")
-	}
-	select {
-	case <-reconnecting:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no reconnecting transition after a stalled header wait")
-	}
-}
-
-// A connect failure must reach the error hook rather than being swallowed.
-func TestSSEConnectErrorReachesErrorHook(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	origin := "http://" + ln.Addr().String()
-	ln.Close() // nothing is listening: every connect attempt fails.
-
-	errs := make(chan error, 8)
-	sub, err := SubscribeEvents(EventStreamOptions{
-		BaseOrigin:     origin,
-		MinReconnectMs: 20 * time.Millisecond,
-		MaxReconnectMs: 20 * time.Millisecond,
-		OnError: func(err error) {
-			select {
-			case errs <- err:
-			default:
-			}
-		},
-	})
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
-	defer func() {
-		sub.Stop()
-		<-sub.Done()
-	}()
-
-	select {
-	case err := <-errs:
-		if err == nil {
-			t.Fatal("error hook received a nil error")
-		}
-		if !strings.Contains(err.Error(), "event stream") {
-			t.Fatalf("unexpected error text: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("connect error never reached the error hook")
-	}
 }
 
 // Stop() must interrupt a WebSocket handshake against a server that accepts
@@ -409,22 +253,5 @@ func TestBackoffDurationClampsAndSurvivesOverflow(t *testing.T) {
 	}
 	if got := backoffDuration(5, 2*time.Second, time.Second); got > 2*time.Second {
 		t.Fatalf("max below min produced %v, want <= %v", got, 2*time.Second)
-	}
-}
-
-func TestStreamingClientBoundsResponseHeaderWait(t *testing.T) {
-	hc := streamingHTTPClient(nil)
-	if hc.Timeout != 0 {
-		t.Fatalf("streaming client timeout = %v, want 0 (no whole-response deadline)", hc.Timeout)
-	}
-	tr, ok := hc.Transport.(*http.Transport)
-	if !ok {
-		t.Fatalf("streaming client transport = %T, want *http.Transport", hc.Transport)
-	}
-	if tr.ResponseHeaderTimeout <= 0 {
-		t.Fatalf("ResponseHeaderTimeout = %v, want > 0", tr.ResponseHeaderTimeout)
-	}
-	if tr == http.DefaultTransport {
-		t.Fatal("streaming client mutates the shared default transport")
 	}
 }

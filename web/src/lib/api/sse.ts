@@ -1,13 +1,14 @@
 import {
   ApiError,
   apiErrorFromResponse,
+  createApiClient,
   DEFAULT_MAX_JSON_BYTES,
   mergeSessionHeaders,
   parseBaseOrigin,
   resolveApiURL,
   type FetchLike,
 } from './client';
-import { DEFAULT_MAX_STREAM_LINE_BYTES, responseBodyChunks, streamLines } from './stream';
+import { DEFAULT_MAX_STREAM_LINE_BYTES, responseBodyChunks, StreamLimitError, streamLines } from './stream';
 
 const EVENTS_PATH = '/g0litellama/v1/events/stream';
 const API_PREFIX = '/g0litellama/v1';
@@ -59,10 +60,11 @@ export interface EventStreamSubscription {
   stop(): void;
 }
 
-/** Replayable fetch-based SSE; revision advances only after callbacks succeed. */
+/** Replayable SSE; callback failures do not prevent a validated cursor from advancing. */
 export function subscribeEvents(options: EventStreamOptions): EventStreamSubscription {
   const origin = parseBaseOrigin(options.baseOrigin);
   const fetcher = options.fetch ?? fetch;
+  const client = createApiClient({ baseOrigin: options.baseOrigin, fetch: fetcher });
   const minReconnectMs = nonNegativeInteger(options.minReconnectMs ?? 250, 'minReconnectMs');
   const maxReconnectMs = nonNegativeInteger(options.maxReconnectMs ?? 10_000, 'maxReconnectMs');
   const maxLineBytes = positiveInteger(options.maxLineBytes ?? DEFAULT_MAX_STREAM_LINE_BYTES, 'maxLineBytes');
@@ -71,6 +73,7 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
 
   let committedRevision = revision(options.after ?? 0);
   let reconnectAttempt = 0;
+  let needsRecovery = false;
   const controller = new AbortController();
   const forwardAbort = (): void => controller.abort(options.signal?.reason);
   if (options.signal?.aborted) forwardAbort();
@@ -80,6 +83,17 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
     while (!controller.signal.aborted) {
       options.onState?.(reconnectAttempt === 0 ? 'connecting' : 'reconnecting');
       try {
+        if (needsRecovery) {
+          const state = await client.request<unknown>(`${API_PREFIX}/state`, {
+            headers: options.headers,
+            signal: controller.signal,
+          });
+          const authoritativeRevision = revision(isRecord(state) ? state.revision : undefined);
+          await invalidateSafely(options, [`${API_PREFIX}/state`]);
+          committedRevision = authoritativeRevision;
+          needsRecovery = false;
+          reconnectAttempt = 0;
+        }
         const url = resolveApiURL(origin, EVENTS_PATH);
         url.searchParams.set('after', String(committedRevision));
         const response = await fetcher(url, {
@@ -104,8 +118,8 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
               gap = parseGap(raw.data);
             } catch (error) {
               options.onError?.(error);
-              await invalidateSafely(options, [`${API_PREFIX}/state`]);
-              continue;
+              needsRecovery = true;
+              break;
             }
             try {
               await options.onGap?.(gap);
@@ -122,12 +136,10 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
           try {
             event = parseCommittedEvent(raw.data);
           } catch (error) {
-            // A malformed event must not poison the reconnect cursor:
-            // reconnecting would replay the same record forever. Ask for a
-            // full refresh and keep consuming the stream.
+            // Recover an authoritative cursor before replaying a malformed tail.
             options.onError?.(error);
-            await invalidateSafely(options, [`${API_PREFIX}/state`]);
-            continue;
+            needsRecovery = true;
+            break;
           }
           if (event.revision <= committedRevision) continue;
           try {
@@ -145,6 +157,7 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
         }
       } catch (error) {
         if (controller.signal.aborted) break;
+        if (error instanceof StreamLimitError) needsRecovery = true;
         options.onError?.(error);
       }
 
@@ -263,7 +276,7 @@ async function* parseEventStream(
     }
 
     eventBytes += encoder.encode(line).byteLength + 1;
-    if (eventBytes > maxEventBytes) throw new RangeError(`SSE event exceeds ${maxEventBytes} bytes`);
+    if (eventBytes > maxEventBytes) throw new StreamLimitError(`SSE event exceeds ${maxEventBytes} bytes`);
     if (line.startsWith(':')) continue;
     const separator = line.indexOf(':');
     const field = separator < 0 ? line : line.slice(0, separator);

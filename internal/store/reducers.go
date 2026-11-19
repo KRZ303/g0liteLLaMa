@@ -401,7 +401,7 @@ func reduceProxyRequestStart(state AppState, action ActionEnvelope) AppState {
 
 func reduceProxyResponseChunk(state AppState, _ ActionEnvelope) AppState {
 	// Store-level chunk tracking is pass-through in this slice. The action
-	// remains in the event log for debugging and TUI observation.
+	// remains in the event log for debugging.
 	return state
 }
 

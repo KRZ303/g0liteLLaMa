@@ -131,6 +131,10 @@ func (s *Supervisor) normalizeRunnerSpec(spec RunnerSpec, fallbackID string) (Ru
 	if err != nil {
 		return RunnerSpec{}, err
 	}
+	if normalized.Launch && normalized.Runtime == RuntimeLlamaCPP && strings.TrimSpace(normalized.ModelID) == "embeddinggemma2-gguf" && len(normalized.Command) == 0 {
+		return RunnerSpec{}, errors.New("EmbeddingGemma 2 GGUF requires a command; use the catalog launch plan")
+	}
+
 	normalized.LiteRT = cloneLiteRTSettings(normalized.LiteRT)
 	normalized = s.withLiteRTDefaults(normalized)
 	if normalized.Launch && normalized.Runtime == RuntimeLiteRT && normalized.Role == RoleEmbedding && !litert.IsNativeEmbeddingModel(normalized.ModelPath) {

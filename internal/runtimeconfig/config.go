@@ -27,7 +27,7 @@ const evidenceFutureSkew = 5 * time.Minute
 
 const maxDigestCacheEntries = 64
 
-const requiredLiteRTVersion = "0.18.1"
+const requiredLiteRTVersion = "0.19.2"
 
 var backendConfigMu sync.Mutex
 

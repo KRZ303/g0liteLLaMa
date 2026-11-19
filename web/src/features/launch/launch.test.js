@@ -9,6 +9,7 @@ import {
   selectionForLaunchProfile,
 } from './launch';
 
+/** @type {import('./launch').LaunchSelection} */
 const selection = {
   runtime: 'llamacpp', backend: 'metal', role: 'main', variant: 'macos-arm64', modelId: 'qwen-main',
   device: 'Metal', offloadMode: 'fit-to-memory', optionOverrides: {}, customArgs: [], removedDefaults: [],
@@ -17,6 +18,7 @@ const selection = {
 
 describe('launch workspace contracts', () => {
   test('uses only server option metadata to choose the visible advanced controls', () => {
+    /** @returns {import('./launch').LaunchOption} */
     const option = (id, fields = {}) => ({
       id, runtime: '', backends: [], roles: [], short: '', long: `--${id}`, kind: 'string',
       defaultText: '', enums: [], description: '', ...fields,
@@ -44,6 +46,7 @@ describe('launch workspace contracts', () => {
   });
 
   test('applies only the exact profile key and clears unsaved-key advanced state', () => {
+    /** @returns {import('./launch').LaunchProfile} */
     const profile = (device, role, value) => ({
       runtime: 'llamacpp', backend: 'metal', device, role, variant: 'macos-arm64',
       modelId: role === 'embedding' ? 'qwen-embed' : 'qwen-main', offloadMode: 'offload-all',
@@ -76,6 +79,7 @@ describe('launch workspace contracts', () => {
       optionOverrides: null, customArgs: undefined, removedDefaults: undefined,
     };
     const api = createLaunchAPI({
+      /** @returns {Promise<any>} */
       async request() {
         return { discovery: {
           runtimes: [{ id: 'llamacpp', supportedRoles: null, backends: null }],
@@ -100,8 +104,10 @@ describe('launch workspace contracts', () => {
   test('uses typed envelopes while launch and recovery accept only opaque identities', async () => {
     const calls = [];
     const { port: _port, portAuto: _portAuto, ...profile } = selection;
+    /** @type {import('./launch').LaunchDiscovery} */
     const discovery = { defaultSelection: selection, runtimes: [], variants: [], models: [], options: [], profiles: [], errors: [] };
     const client = {
+      /** @returns {Promise<any>} */
       async request(path, init = {}) {
         calls.push({ path, method: init.method ?? 'GET', body: init.body === undefined ? undefined : JSON.parse(init.body) });
         if (path.endsWith('/discovery')) return { discovery };
@@ -116,7 +122,7 @@ describe('launch workspace contracts', () => {
     };
     const api = createLaunchAPI(client);
     expect(await api.discover()).toEqual(discovery);
-    expect(await api.plan(selection)).toEqual({ id: 'plan-1', argv: [], warnings: [], blockers: [] });
+    expect(/** @type {unknown} */ (await api.plan(selection))).toEqual({ id: 'plan-1', argv: [], warnings: [], blockers: [] });
     expect(await api.launch('plan-1')).toEqual({ actionId: 'a', taskId: 't', runnerId: 'LM-M-2', revision: 2 });
     expect(await api.recoveryCandidates()).toHaveLength(1);
     expect(await api.recover('confirm/once')).toMatchObject({ released: true });

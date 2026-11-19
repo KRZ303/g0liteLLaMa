@@ -10,8 +10,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	randv2 "math/rand/v2"
 	"net"
+	"net/http"
 	"net/textproto"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +23,11 @@ import (
 const (
 	wsPath          = "/g0litellama/v1/ws"
 	wsMaxFrameBytes = 16 << 20
+
+	defaultMinReconnect = 250 * time.Millisecond
+	defaultMaxReconnect = 10 * time.Second
+	// Forgive prior reconnect attempts after this long without traffic.
+	healthyStreamThreshold = 5 * time.Second
 
 	// wsHandshakeTimeout bounds the upgrade write and header reads on the raw
 	// connection. It does not apply to the established stream.
@@ -52,6 +60,8 @@ type WSStateHandler func(state WSConnectionState)
 type WebSocketOptions struct {
 	// BaseOrigin is the HTTP origin, e.g. "http://127.0.0.1:9379".
 	BaseOrigin string
+	// CookieJar supplies session cookies for each upgrade request.
+	CookieJar http.CookieJar
 	// OnLog handles log entries (can be nil).
 	OnLog LogHandler
 	// OnStatus handles status snapshots (can be nil).
@@ -132,7 +142,7 @@ func SubscribeLogsAndStatus(opts WebSocketOptions) (*WebSocketSubscription, erro
 			onState(WSStopped)
 			sub.doneOnce.Do(func() { close(sub.done) })
 		}()
-		runWebSocket(ctx, opts.BaseOrigin, minReconnect, maxReconnect, maxMsg, onLog, onStatus, onError, onState)
+		runWebSocket(ctx, opts.BaseOrigin, opts.CookieJar, minReconnect, maxReconnect, maxMsg, onLog, onStatus, onError, onState)
 	}()
 
 	return sub, nil
@@ -141,6 +151,7 @@ func SubscribeLogsAndStatus(opts WebSocketOptions) (*WebSocketSubscription, erro
 func runWebSocket(
 	ctx context.Context,
 	baseOrigin string,
+	jar http.CookieJar,
 	minReconnect, maxReconnect time.Duration,
 	maxMsgBytes int,
 	onLog LogHandler,
@@ -161,7 +172,7 @@ func runWebSocket(
 			onState(WSReconnecting)
 		}
 
-		conn, err := dialWebSocket(ctx, baseOrigin)
+		conn, err := dialWebSocket(ctx, baseOrigin, jar)
 		if err != nil {
 			onError(fmt.Sprintf("websocket connect: %v", err))
 		} else {
@@ -214,7 +225,74 @@ func runWebSocket(
 	}
 }
 
-func dialWebSocket(ctx context.Context, baseOrigin string) (*wsConn, error) {
+// backoffJitterFraction is the symmetric jitter applied to each backoff delay.
+// It is small enough that consecutive doubling steps stay strictly ordered
+// (1.2x of one step is below 0.8x of the next), so callers can still assert
+// escalation without flaking.
+const backoffJitterFraction = 0.2
+
+// backoffDuration returns the delay before reconnect attempt n. Doubling is
+// done by repeated halving comparison rather than exponentiation so it cannot
+// overflow time.Duration, and the result carries jitter to avoid lockstep
+// reconnect storms.
+func backoffDuration(attempt int, min, max time.Duration) time.Duration {
+	if min <= 0 {
+		min = defaultMinReconnect
+	}
+	if max <= 0 {
+		max = defaultMaxReconnect
+	}
+	if max < min {
+		max = min
+	}
+	if attempt < 0 {
+		attempt = 0
+	}
+
+	d := min
+	for i := 0; i < attempt; i++ {
+		if d > max/2 {
+			d = max
+			break
+		}
+		d *= 2
+	}
+	if d > max {
+		d = max
+	}
+
+	jitter := 1 + backoffJitterFraction*(2*randv2.Float64()-1)
+	jittered := time.Duration(float64(d) * jitter)
+	if jittered < min {
+		jittered = min
+	}
+	if jittered > max {
+		jittered = max
+	}
+	return jittered
+}
+
+func parseBaseOrigin(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid base origin %q: %w", raw, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("base origin scheme must be http or https: %q", raw)
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("base origin must not contain credentials: %q", raw)
+	}
+	if u.Path != "" && u.Path != "/" {
+		return nil, fmt.Errorf("base origin must not contain a path: %q", raw)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("base origin must not contain query or fragment: %q", raw)
+	}
+	return u, nil
+}
+
+func dialWebSocket(ctx context.Context, baseOrigin string, jar http.CookieJar) (*wsConn, error) {
 	base, err := parseBaseOrigin(baseOrigin)
 	if err != nil {
 		return nil, err
@@ -263,17 +341,21 @@ func dialWebSocket(ctx context.Context, baseOrigin string) (*wsConn, error) {
 	wsKey := base64.StdEncoding.EncodeToString(rawKey)
 
 	// Write HTTP upgrade request against the canonical path.
-	req := fmt.Sprintf(
-		"GET %s HTTP/1.1\r\n"+
-			"Host: %s\r\n"+
-			"Upgrade: websocket\r\n"+
-			"Connection: Upgrade\r\n"+
-			"Sec-WebSocket-Key: %s\r\n"+
-			"Sec-WebSocket-Version: 13\r\n"+
-			"\r\n",
-		wsPath, base.Host, wsKey,
-	)
-	if _, err := io.WriteString(conn, req); err != nil {
+	req := &http.Request{
+		Method: http.MethodGet,
+		URL:    base.ResolveReference(&url.URL{Path: wsPath}),
+		Header: make(http.Header),
+	}
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Sec-WebSocket-Key", wsKey)
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	if jar != nil {
+		for _, cookie := range jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+	}
+	if err := req.Write(conn); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("write upgrade: %w", err)
 	}

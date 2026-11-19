@@ -18,11 +18,31 @@ export interface HostDerivedPath {
 export interface HostConfiguration {
   applicationHome: HostPathSetting;
   modelFolder: HostPathSetting;
+  runtimeFolder: HostPathSetting;
+  runtimeFolderFollowsApplicationHome: boolean;
+  liteRTCacheFolder: HostPathSetting;
+  llamaCacheFolder: HostPathSetting;
   database: HostDerivedPath;
   liteRTRuntimes: HostDerivedPath;
   llamaRuntimes: HostDerivedPath;
   backendConfig: HostDerivedPath;
   configPath: string;
+}
+
+export const storageFields = {
+  applicationHome: 'Application home',
+  modelFolder: 'Model folder',
+  runtimeFolder: 'Runtime folder',
+  liteRTCacheFolder: 'LiteRT-LM cache folder',
+  llamaCacheFolder: 'llama.cpp cache folder',
+} as const;
+
+export type HostPathField = keyof typeof storageFields;
+
+export function storageSettings(host: HostConfiguration) {
+  return (Object.keys(storageFields) as HostPathField[]).map((field) => ({
+    field, label: storageFields[field], setting: host[field],
+  }));
 }
 
 export interface RuntimeCandidate {
@@ -37,6 +57,7 @@ export interface RuntimeCandidate {
   sourcePackage?: string;
   installed: boolean;
   selected: boolean;
+  recommended?: boolean;
   missingPrerequisites?: string[];
   unavailableReason?: string;
 }
@@ -62,7 +83,11 @@ export interface ResourceState {
   host: HostConfiguration;
   runtimes: RuntimeCandidate[];
   models: ModelResource[];
+  defaultSetupModelIDs: string[];
+  uvState: UVState;
 }
+
+export type UVState = 'path' | 'managed' | 'first-install';
 
 export interface TaskMutation {
   actionId: string;
@@ -71,15 +96,23 @@ export interface TaskMutation {
 }
 
 export async function readResources(api: ApiClient): Promise<ResourceState> {
-  const [host, runtimeResponse, modelResponse] = await Promise.all([
+  const [host, { candidates, uvState }, modelResponse] = await Promise.all([
     api.request<HostConfiguration>('/g0litellama/v1/host-configuration'),
-    api.request<{ candidates: RuntimeCandidate[] }>('/g0litellama/v1/runtime-installs'),
-    api.request<{ models: ModelResource[] }>('/g0litellama/v1/models'),
+    readRuntimeInventory(api),
+    api.request<{ models: ModelResource[]; defaultSetupModelIDs: string[] }>('/g0litellama/v1/models'),
   ]);
-  return { host, runtimes: runtimeResponse.candidates ?? [], models: modelResponse.models ?? [] };
+  if (!host || storageSettings(host).some(({ setting }) => !setting)) {
+    throw new Error('The core did not return all storage settings.');
+  }
+  return { host, runtimes: candidates, uvState, models: modelResponse.models ?? [], defaultSetupModelIDs: modelResponse.defaultSetupModelIDs ?? [] };
 }
 
-export function updateHost(api: ApiClient, field: 'applicationHome' | 'modelFolder', path: string): Promise<HostConfiguration> {
+export async function readRuntimeInventory(api: ApiClient, signal?: AbortSignal) {
+  const response = await api.request<{ candidates: RuntimeCandidate[]; uvState: UVState }>('/g0litellama/v1/runtime-installs', { signal });
+  return { candidates: response.candidates ?? [], uvState: response.uvState ?? 'first-install' };
+}
+
+export function updateHost(api: ApiClient, field: HostPathField, path: string): Promise<HostConfiguration> {
   return api.request('/g0litellama/v1/host-configuration', {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
@@ -124,8 +157,12 @@ export function deleteModel(api: ApiClient, id: string): Promise<{ models: Model
 
 export function resourceTask(tasks: readonly Task[], statePath: string): Task | undefined {
   const matches = tasks.filter((task) => task.statePath === statePath);
-  const active = matches.filter((task) => task.status === 'pending' || task.status === 'running');
+  const active = matches.filter(resourceTaskActive);
   return newestTask(active) ?? newestTask(matches);
+}
+
+export function resourceTaskActive(task?: Task): boolean {
+  return task?.status === 'pending' || task?.status === 'running';
 }
 
 export function resourceTaskDetail(task: Task): string {

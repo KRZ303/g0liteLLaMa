@@ -4,14 +4,8 @@ This is the canonical API map for g0liteLLaMa. Update this file in the same
 change whenever HTTP routes, WebSocket messages, action types, proxy routing,
 request bodies, response bodies, or API error behavior changes.
 
-Default TUI/headless base URL: `http://127.0.0.1:9379`
-
-Desktop shell base URL: the ephemeral loopback origin the core prints when it
-starts listening. The shell receives it in-process and loads it directly, so no
-readiness record is parsed and no base URL is configured by the user.
-
-g0liteLLaMa is a localhost-only API. Do not expose it to your LAN, a reverse
-proxy, a VPN, or the public internet.
+Default headless and desktop base URL: `http://127.0.0.1:9379`.
+The core binds to loopback by default. A reverse proxy must preserve the public Host header.
 
 Native API prefix: `/g0litellama/v1`
 
@@ -37,23 +31,18 @@ When the API surface changes, update both documents and run:
 python3 scripts/check-openapi.py
 ```
 
-## Launch Modes And Desktop Shell Session
+## Launch Modes And Authentication
 
-Executable defaults differ:
-
-- `g0litellama-tui` without a mode flag starts the interactive TUI with lazy runners;
-- `g0litellama` without a mode flag starts the headless service and its default runner.
-
-The launch wrappers select the TUI for interactive use. Explicit modes include:
-
-- `--headless`: the existing automation behavior and legacy default runner;
-- `--desktop`: launch the installed `g0litellama-desktop` companion, found
-  relative to the executable/application bundle before `PATH`, then exit.
-
-The root launcher and executable defaults are documented in `README.md`.
+The standalone `g0litellama` command starts the headless core and its default
+runner. Pass `-launch-runtime=false` for a lazy start.
+The launch scripts open the desktop app on macOS and Windows and start the
+headless core on Linux. The shell launcher accepts `--headless` on macOS and
+Linux. The headless core prints its web UI address when it starts serving.
+`--desktop` on Linux reports the default browser address and exits with an error.
+Before starting a headless core for the first time, run `g0litellama set-password`.
 
 `g0litellama-desktop` is one process. It links Wails and boots this core
-in-process through `pkg/desktopboot`, on an ephemeral loopback port. It starts
+in-process through `pkg/desktopboot` on the default port `9379`. It starts
 no child service, reads no readiness record, and stops the core by cancelling
 the process context instead of writing to stdin.
 
@@ -62,12 +51,13 @@ receives the loopback origin and the token in-process and loads
 `<origin>/#g0token=<token>`. The page strips the fragment before its first request. It posts the bearer
 token to `/g0litellama/v1/desktop/session` before starting API consumers.
 The response sets a host-only HttpOnly `g0litellama_session` cookie with
-`Path=/` and `SameSite=Strict`. A nonsecret `g0litellama_desktop=1` cookie
-keeps native controls visible after reload; it grants no API access.
-Reloaded documents authenticate HTTP, SSE, and WebSocket requests through the
-HttpOnly cookie. The initial document can also use the bearer header.
+`Path=/` and `SameSite=Strict`. The webview uses the core origin
+in session storage to keep native controls visible on reload. Reloaded documents
+authenticate HTTP, SSE, and WebSocket requests through the HttpOnly cookie.
+The initial document can also use the bearer header.
+Core shutdown cancels active HTTP request contexts before waiting for graceful server shutdown.
 
-Authenticated requests carry:
+The desktop handoff uses this header:
 
 ```text
 Authorization: Bearer <token>
@@ -78,32 +68,35 @@ offered as the `g0session.<token>` subprotocol. The server echoes that
 subprotocol on a successful upgrade and rejects an offered desktop subprotocol
 whose token is not authorized.
 
-The session requires native REST, SSE, streaming `/v1/*`, and WebSocket routes.
-It is process-local and dies with the process. Missing, wrong, and stale tokens
-return the same stable response:
+### Session and API key
+
+Static UI files, `GET /g0litellama/v1/health`, and the login endpoint are public.
+Control routes require a session. OpenAI-compatible routes accept a session or `Authorization: Bearer <api-key>`.
+The proxy removes authorization and session cookies before forwarding to a runner.
+Missing, wrong, and stale credentials return `401`. The native error body is:
 
 ```json
 {"error":"unauthorized","code":"unauthorized"}
 ```
 
-Static UI `GET`/`HEAD` routes are public. Legacy TUI and headless API behavior
-remains unauthenticated for localhost compatibility. A token value never
-belongs in a query string, a log line, persisted state, browser storage, a
-crash report, or a compiled asset. Only the initial URL fragment, authenticated
-HTTP transport, and HttpOnly session cookie carry the token.
+A successful login issues the same host-only HttpOnly `SameSite=Strict` cookie.
+Each login creates a separate in-memory session. Sign out ends the current login session.
+Changing the password ends all login sessions. The desktop handoff session persists until core shutdown.
+New requests check the saved account immediately. A one-second poll closes idle login streams after a terminal password change.
+Restarting the core ends its sessions. API key replacement invalidates the previous key immediately.
+Keep all credentials out of URLs, logs, crash reports, and JavaScript storage.
+The login cookie uses `Secure` for TLS or an allowed HTTPS Origin that matches the request Host.
 
 `POST /g0litellama/v1/desktop/session` is registered in desktop mode.
 The current shell requires `Authorization: Bearer <session token>` and returns
-`204` with the two session cookies and `Cache-Control: no-store`.
+`204` with the session cookie and `Cache-Control: no-store`.
 Missing, invalid, and closed tokens return `401` without cookies.
 The legacy one-time capability exchange remains available only for sessions
 created through the compatibility constructor. The current shell never creates
 that capability. This route is unavailable through WebSocket `api.request`.
 
-Desktop persistence is fail-closed: an application-home/DB path error, SQLite
-open failure, or snapshot/event replay error terminates startup before the
-listener is announced rather than serving an empty replacement state. The
-legacy TUI and headless persistence fallback remains unchanged.
+Every core takes an exclusive OS lock next to the resolved database before it opens SQLite.
+A lock conflict, SQLite open failure, or replay error terminates startup before the core serves requests.
 
 Development Vite access is enabled by `G0LITELLAMA_DESKTOP_DEV=1` on the shell.
 That sets one exact HTTP loopback origin, `http://127.0.0.1:5173`, and boots the
@@ -111,20 +104,34 @@ core with that origin allowed. The origin must use the same host literal as the
 core listener, and it must carry an explicit port. HTTPS, remote hosts, paths,
 and wildcard origins are rejected.
 
-When UI assets are registered, Go serves the SPA entry and assets from this
-same origin. `/assets/*` receives one-year immutable caching, the entry uses
+Both modes serve the embedded web UI from the core's origin. `/assets/*`
+receives one-year immutable caching, the entry uses
 `no-cache`, conditional requests use ETags, precompressed Brotli/gzip variants
 are negotiated, and the entry carries the documented restrictive CSP. Safe UI
 `GET`/`HEAD` history routes fall back to `index.html`; missing assets, native
 API/`/v1` paths, and non-GET routes never receive SPA HTML. A Go-only build
-without compiled UI assets returns `503` on UI routes without affecting APIs,
-so the desktop shell is built with `-tags webassets`.
+without compiled UI assets returns `503` on UI routes with
+`web UI is not embedded; build with -tags webassets`. API routes remain
+available. Release builds compile the web UI before building with `-tags webassets`.
+
+### Account routes
+
+Account responses use `Cache-Control: no-store`. Send credential bodies as JSON.
+Requests with malformed or invalid input return `400`. Account JSON bodies over 64 KiB return `413`.
+New passwords require at least eight Unicode code points. Existing shorter passwords still work for sign-in and as the current password.
+Use HTTP for account operations. WebSocket `api.request` returns `501` for these routes.
+
+- `GET /g0litellama/v1/account` returns `{"configured":true,"username":"operator"}` after authentication. Before account creation, the desktop session receives `{"configured":false}`.
+- `POST /g0litellama/v1/account` takes `username` and `password`. It creates the account as the authenticated desktop session and returns `204`. It returns `403` for a login session or `409` when the account already exists.
+- `POST /g0litellama/v1/account/login` takes `username` and `password`. It returns `204` and the session cookie, or `401` for invalid credentials.
+- `POST /g0litellama/v1/account/logout` ends the current login session, clears its cookie, and returns `204`. A desktop session receives `403`.
+- `PATCH /g0litellama/v1/account/password` takes `currentPassword` and `newPassword`. It returns `204` on success or `403` for an invalid current password.
+- `GET /g0litellama/v1/account/api-key` reveals the current key as `{"apiKey":"<api-key>"}`. `POST` replaces it and returns the same JSON shape.
 
 ### Desktop native commands
 
-These routes exist only when the desktop shell registers a native host. In every
-TUI and headless boot they are not registered and return the ordinary not-found
-response. They require the desktop session like any other native route.
+These routes require a registered desktop native host and a desktop session.
+The headless core returns `404` for both routes.
 
 | Command | Route | Body |
 | --- | --- | --- |
@@ -160,7 +167,7 @@ carries them under the `x-g0litellama-desktop-native-routes` extension.
 `/v1/*` is an OpenAI-compatible proxy surface. g0liteLLaMa normally selects
 the active runner by path, forwards the original request body upstream, and
 returns the upstream status, headers, and body without rewriting them. The
-main-model rerank adapter described below is the only request/response rewrite.
+main-model rerank adapter and canonical media embedding adapter described below rewrite requests.
 Proxy observation records `proxy:*` actions only; it does not mutate traffic.
 If a selected runner upstream includes a base path, proxied `/v1/*` paths are
 appended under that base path without duplicate boundary slashes.
@@ -173,7 +180,7 @@ A resolved target that is this server returns `508` instead of proxying.
 | `/v1/chat/completions` | `main` | Proxied to the active main runner; streaming and non-streaming responses pass through. |
 | `/v1/completions` | `main` | Proxied to the active main runner. |
 | `/v1/responses` | `main` | Proxied to the active main runner when the upstream supports it. |
-| `/v1/embeddings` | `embedding` | Proxied to the active embedding runner, including subpaths. |
+| `/v1/embeddings` | `embedding` | Proxied to the active embedding runner; canonical media inputs use the adapter below. |
 | `/v1/rerank` | `reranking` or selected `main` | Proxied to a dedicated reranking runner. If `model` names a main runner/model, or no reranking runner is routed, the main-model rerank adapter calls that runner's `/v1/chat/completions`. |
 | `/v1/models` | `main` or local aggregation | With a runner controller, returns a local OpenAI-shaped `{ "object": "list", "data": [...] }` model list for active role routes. Local aggregation errors use an OpenAI-compatible error envelope. Otherwise it proxies like any other `/v1/*` path. |
 | Other `/v1/*` | `main` | Proxied to the active main runner; no native REST shim is added under `/v1/*`. |
@@ -187,18 +194,16 @@ not a request already being forwarded.
 
 ### LiteRT embedding runner
 
-The optional `embeddinggemma2-litert` catalog entry uses native LiteRT-LM
-0.18.1 serving with the EmbeddingGemma 2 `.litertlm` model on CPU or GPU.
-It uses the managed CLI, supervisor-owned configuration, and ordinary model
+The optional EmbeddingGemma 2 LiteRT catalog entries use native LiteRT-LM
+0.19.2 serving on CPU or GPU. They use the managed CLI, supervisor-owned configuration, and ordinary model
 import lifecycle. `/v1/embeddings` preserves upstream responses, including
 `dimensions`, `encoding_format`, and upstream errors. Upstream currently
 reports zero token usage; this represents unavailable accounting.
-The new model ID does not replace existing embedding runners or indexes.
+Canonical media inputs use the adapter below.
 Changing models requires re-embedding any existing search index.
 
-The legacy `embeddinggemma-litert` entry continues using the single-graph
-EmbeddingGemma 300M seq512 `.tflite` model through core LiteRT.
-The following custom-server contract applies only to that legacy model.
+The legacy EmbeddingGemma 300M model is retired from the catalog.
+Existing runners with a direct `.tflite` path continue to use the following custom-server contract.
 
 The supervisor writes its embedded server script to the runner's private
 runtime directory and runs it with the managed LiteRT-LM runtime's Python. The
@@ -225,6 +230,89 @@ renormalized Matryoshka prefix. `usage.prompt_tokens` counts the tokens each
 input used, including BOS and EOS. `GET /v1/models` lists the runner's model
 ID. LiteRT has no `/v1/rerank` route; dedicated LiteRT reranking runners stay
 rejected. The default embedding runner remains llama.cpp.
+
+### EmbeddingGemma 2 media inputs
+
+The optional `embeddinggemma2-gguf` model uses llama.cpp b12359 with its Q8 projector and mean pooling.
+Catalog installation downloads and verifies both files.
+The planner owns `--mmproj`, `--pooling mean`, and `--video-fps 1`.
+An explicit CPU plan disables text and projector GPU offload.
+Direct managed GGUF creation without a command returns `400` for this model.
+Use the catalog launch plan to obtain the required command.
+Explicit manual commands remain the caller's responsibility.
+LiteRT-LM GPU embedding plans also use GPU for each media encoder included in the model.
+Set `optionOverrides` entries `vision-on-cpu` or `audio-on-cpu` to `"true"` to keep that encoder on CPU.
+Omission or `"false"` leaves the GPU default in effect.
+CPU embedding plans run the backbone and media encoders on CPU.
+LiteRT-LM keeps the vision and audio adapters on CPU.
+
+| Catalog ID | Text | PNG/JPEG | WAV | MP4 visual frames |
+| --- | --- | --- | --- | --- |
+| `embeddinggemma2-270m-litert` | Yes | — | — | — |
+| `embeddinggemma2-440m-litert` | Yes | Yes | — | — |
+| `embeddinggemma2-litert` (740M) | Yes | Yes | Yes | — |
+| `embeddinggemma2-gguf` | Yes | Yes | Yes | Yes |
+
+Submit media to `POST /v1/embeddings` or a concrete runner's `embeddings` route.
+The global route freezes the managed runner's target, runtime, and model identity together.
+Canonical requests fill an omitted `model` from the selected runner.
+A different canonical `model` returns `400`, including a LiteRT backend suffix.
+The request's `model` field does not select a different runner.
+Canonical media requires a managed EmbeddingGemma 2 runner.
+String-only and token input requests retain their existing upstream behavior.
+
+```json
+{
+  "model": "embeddinggemma2-gguf",
+  "input": [
+    {
+      "content": [
+        {"type": "text", "text": "Describe this scene."},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}
+      ]
+    },
+    {
+      "content": [
+        {"type": "input_audio", "input_audio": {"data": "...", "format": "wav"}}
+      ]
+    },
+    {
+      "content": [
+        {"type": "input_video", "input_video": {"url": "data:video/mp4;base64,..."}}
+      ]
+    }
+  ]
+}
+```
+
+Each `content` wrapper produces one joint embedding.
+Parts retain their order, and wrappers retain their batch order.
+The adapter preserves wrappers for llama.cpp and converts them into nested lists for LiteRT.
+The adapter returns `400` when an input type is unavailable for the selected model.
+llama.cpp also accepts MP4 video when FFmpeg and FFprobe are available on its executable search path.
+Video uses sampled visual frames without automatically embedding its soundtrack.
+Runtime context limits can reject valid files below the transport size limit.
+The model card's theoretical duration limits do not establish this package's limits.
+
+Canonical images accept PNG and JPEG.
+Canonical media uses inline base64 data.
+Remote URLs and filesystem URLs are rejected.
+The adapter validates MIME types, base64, and format signatures before forwarding.
+The runtime performs full media decoding.
+Invalid envelopes, encodings, signatures, types, and incompatible model/runtime combinations return `400`.
+Full decoding failures return the runtime's error through global routes or safe `502` errors through concrete routes.
+Unsupported request media types return `415`.
+Oversized inputs return `413`.
+
+Direct embedding requests permit 32 MiB of JSON and 20 MiB of aggregate decoded input.
+A canonical batch permits at most 16 wrappers and 16 parts per wrapper.
+The existing 16 MiB WebSocket frame cap includes the tunnel envelope and its base64 overhead.
+This frame cap can reject a request that fits direct HTTP.
+Concrete responses remain capped at 1 MiB.
+The new workflow returns 768-dimensional vectors.
+Managed `embeddinggemma2-gguf` requests reject `dimensions` values other than 768 because the pinned upstream silently ignores that parameter.
+LiteRT retains its upstream dimension behavior.
+These limits do not create persistent indexing or media storage.
 
 ### Main-model rerank adapter
 
@@ -312,8 +400,15 @@ Response:
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/g0litellama/v1/desktop/session` | Exchange the current bearer token for an HttpOnly session cookie and a nonsecret desktop marker. Returns `204`; invalid credentials return `401`. Registered in desktop mode only. Unavailable through WebSocket `api.request`. |
-| `GET` | `/g0litellama/v1/health` | Cheap local liveness check; does not probe runners, hardware, files, or model catalogs. |
+| `POST` | `/g0litellama/v1/desktop/session` | Exchange the desktop bearer token for an HttpOnly session cookie. Returns `204` or `401`. Desktop HTTP only. |
+| `GET` | `/g0litellama/v1/account` | Read account status and username. Requires a session. |
+| `POST` | `/g0litellama/v1/account` | Create the account. Requires the desktop session. |
+| `POST` | `/g0litellama/v1/account/login` | Sign in and create a session. Public. |
+| `POST` | `/g0litellama/v1/account/logout` | End the current login session. |
+| `PATCH` | `/g0litellama/v1/account/password` | Change the password and end all login sessions. |
+| `GET` | `/g0litellama/v1/account/api-key` | Read the current API key. |
+| `POST` | `/g0litellama/v1/account/api-key` | Replace the API key and return its new value. |
+| `GET` | `/g0litellama/v1/health` | Public liveness check. It does not probe runners, hardware, files, or model catalogs. |
 | `GET` | `/g0litellama/v1/host-configuration` | Read effective, saved next-start, override, derived-path, and restart evidence. |
 | `PATCH` | `/g0litellama/v1/host-configuration` | Validate and save typed next-start application/model paths without moving data. |
 | `GET` | `/g0litellama/v1/status` | Process, compatibility runtime, backend, and capability status. Prefer runner routes for runner lifecycle. |
@@ -337,9 +432,9 @@ Response:
 | `POST` | `/g0litellama/v1/models/delete` | Delete confirmed catalog model files under the model root. |
 | `POST` | `/g0litellama/v1/maintenance/reset` | Confirmed factory reset for app state and backend probe config. |
 | `GET` | `/g0litellama/v1/runtime-installs` | List platform runtime install candidates. |
-| `POST` | `/g0litellama/v1/runtime-installs/{key}/install` | Install or update one application-home-local runtime as a cancellable task. |
-| `POST` | `/g0litellama/v1/runtime-installs/{key}/select` | Mark one installed application-home-local runtime selected. |
-| `DELETE` | `/g0litellama/v1/runtime-installs/{key}` | Delete one confirmed application-home-local runtime folder and clear matching selection. |
+| `POST` | `/g0litellama/v1/runtime-installs/{key}/install` | Install or update one managed runtime as a cancellable task. |
+| `POST` | `/g0litellama/v1/runtime-installs/{key}/select` | Select one installed managed runtime. |
+| `DELETE` | `/g0litellama/v1/runtime-installs/{key}` | Delete one confirmed managed runtime folder and clear its selection. |
 | `GET` | `/g0litellama/v1/runners` | List runners and active role routes. |
 | `POST` | `/g0litellama/v1/runners` | Create a runner. |
 | `PATCH` | `/g0litellama/v1/runners/{id}` | Update a runner. |
@@ -379,13 +474,14 @@ Bounded native control/admin request bodies are capped at 1 MiB. Oversized
 native control/admin requests return `413`. Runner collection and action routes
 require `application/json` when a non-GET method is used; other media types
 return `415`. This cap does not apply to `/v1/*`
-proxy traffic, native multimodal requests, SSE, raw WebSocket frames, or
-streaming upstream responses. The one `/v1/*` exception is the in-process
-main-model rerank adapter, which buffers its request body and uses the same
+proxy traffic, native multimodal requests, embedding requests, SSE, raw WebSocket frames, or
+streaming upstream responses. The in-process
+main-model rerank adapter buffers its request body and uses the same
 1 MiB cap. A rerank request larger than 1 MiB is proxied, not rejected, when a
 dedicated reranking route is selected. Supported native routes tunneled through
 WebSocket `api.request` use the same per-route body caps as direct native HTTP
 requests.
+Embedding routes use the separate 32 MiB JSON cap described above.
 
 ### `GET /g0litellama/v1/health`
 
@@ -474,8 +570,10 @@ LiteRT-LM plans for main and embedding runners freeze `backend`, `maxNumTokens`,
 `cpuThreadCount`, `gpuDecodeStepsPerSync`, `speculativeDecoding`, `activationDataType`,
 `visionBackend`, `audioBackend`, `thinking`, and `thinkingBudget`.
 `upstreamDefaults` explicitly names settings left to LiteRT-LM.
-Unmodified LiteRT-LM uses its default disk cache location beside imported
-models. The deprecated `cachePath` field remains empty in current plans.
+GPU embedding plans accept the `vision-on-cpu` and `audio-on-cpu` profile options.
+These options affect only the corresponding encoders present in the selected catalog model.
+LiteRT-LM stores disk caches in its registry under the effective LiteRT-LM cache folder.
+The deprecated `cachePath` field remains empty in current plans.
 The deprecated `gpuDecodeStepsPerSync` field remains zero and uses the
 upstream default. New explicit overrides of either control are rejected.
 Restored legacy runner settings are normalized to these upstream defaults.
@@ -601,7 +699,7 @@ Failed or incomplete evidence is `unavailable`. Runtime presence and
 `persistence` is `"sqlite"` when the shared command bus has a durable event
 log and `"memory"` when startup fell back to in-memory state. The optional
 `persistenceError` reports a sticky SQLite flush failure; while present, later
-persistence operations fail and the TUI header shows `SQLite (error)`.
+persistence operations fail.
 
 ### `GET /g0litellama/v1/hardware`
 
@@ -707,6 +805,12 @@ Use `managed` for authoritative LiteRT CPU, GPU, or NPU evidence. The applicatio
 selects the configured runtime executable, model file, and model ID. Callers
 cannot supply a managed command or replace that tuple.
 
+The desktop System buttons explicitly request LiteRT CPU and GPU checks, including when readiness is missing or stale.
+`Run probes` sends `markFailed: false`; `Run and mark failed` sends `markFailed: true`.
+Neither action requests NPU checks or supplies custom commands.
+A missing selected runtime or configured main model fails the task.
+These actions do not install runtimes, download models, or change operator overrides.
+
 ```json
 {
   "managed": [{ "runtime": "litert", "backend": "gpu" }],
@@ -731,9 +835,11 @@ scripts remain rejected.
 
 Managed results include the resolved executable and model paths, their SHA-256
 digests, the model ID, the backend, and protocol `litert-run-v1`. The application
-imports the exact model under a SHA-256-derived temporary ID, runs inference,
-and removes that registration before sealing evidence. Existing registry IDs
-never bypass exact-path verification. The application seals the complete record
+verifies the configured registry ID against the exact model file before inference.
+If the registered model differs, the application deletes that registration and imports the requested file under the configured ID.
+If the registration is absent, the application imports the requested file under that ID.
+A successful probe retains the registration. Existing registry IDs never bypass exact-path verification.
+The application seals the complete record
 with a private HMAC key at `runtime-config/backends.json.evidence-key`.
 Capability consumers reject unsealed, expired, changed, or mismatched evidence.
 Evidence lasts 24 hours and rechecks both current file digests after restart.
@@ -741,7 +847,7 @@ Evidence lasts 24 hours and rechecks both current file digests after restart.
 ```json
 {
   "working": true,
-  "command": "/path/to/litert-lm run g0litellama-probe-<model-sha256> --backend=gpu --max-num-tokens=1024 --prompt=Reply with exactly G0LITELLAMA_PROBE_OK",
+  "command": "/path/to/litert-lm run gemma4-litert --backend=gpu --max-num-tokens=1024 --prompt=Reply with exactly G0LITELLAMA_PROBE_OK",
   "model": "/models/gemma-4-E2B-it.litertlm",
   "modelId": "gemma4-litert",
   "modelSha256": "<sha256>",
@@ -854,32 +960,41 @@ active overrides, derived application paths, and restart evidence:
     "overrideActive": false,
     "restartRequired": true
   },
+  "runtimeFolder": { "current": "/Volumes/Runtime Store", "savedNextStart": "/Volumes/Runtime Store", "source": "config", "overrideActive": false, "restartRequired": false },
+  "liteRTCacheFolder": { "current": "/Users/me/.litert-lm", "savedNextStart": "/Users/me/.litert-lm", "source": "runtime default", "overrideActive": false, "restartRequired": false },
+  "llamaCacheFolder": { "current": "/Users/me/.cache/huggingface/hub", "savedNextStart": "/Users/me/.cache/huggingface/hub", "source": "runtime default", "overrideActive": false, "restartRequired": false },
+  "runtimeFolderFollowsApplicationHome": false,
   "database": { "path": "/Users/me/override-home/g0litellama.db", "source": "application home", "overrideActive": false },
-  "liteRTRuntimes": { "path": "/Users/me/override-home/litert-runtimes", "source": "application home", "overrideActive": false },
+  "liteRTRuntimes": { "path": "/Volumes/Runtime Store/litert-runtimes", "source": "runtime folder", "overrideActive": false },
   "llamaRuntimes": { "path": "/Volumes/runtimes", "source": "environment", "overrideActive": true },
   "backendConfig": { "path": "/Users/me/override-home/runtime-config/backends.json", "source": "application home", "overrideActive": false },
   "configPath": "/Users/me/.g0liteLLaMa/config.json"
 }
 ```
 
-`PATCH` accepts only typed next-start path fields:
+`PATCH` accepts any combination of the five next-start path fields:
 
 ```json
 { "applicationHome": "/Users/me/New Home" }
 ```
 
 ```json
-{ "modelFolder": "/Volumes/Model Store" }
+{ "modelFolder": "/Volumes/Model Store", "runtimeFolder": "/Volumes/Runtime Store" }
 ```
 
-Both fields may be changed in one atomic config replacement. Values must be
-absolute, dedicated directories with an existing writable parent. Empty,
-relative, filesystem-root, missing-parent, file, or unwritable destinations
-return `400` with recovery guidance. Saving never creates the destination,
-moves data, or changes effective process paths. A flag/environment override
-continues to win until removed; the response still records the future default
-and restart requirement. The route cannot read/write generic files or accept a
-config blob.
+```json
+{ "liteRTCacheFolder": "/Volumes/LiteRT Cache", "llamaCacheFolder": "/Volumes/llama.cpp Cache" }
+```
+
+The service saves the supplied fields in one atomic config replacement.
+Use an absolute, dedicated, writable directory or a path with an existing writable parent.
+The runtime folder must permit file execution.
+Invalid paths return `400` with recovery guidance.
+Saving leaves existing files in place and takes effect on the next start.
+`LLAMA_RUNTIME_ROOT` overrides only `llamaRuntimes`.
+`LITERT_LM_DIR` and `LLAMA_CACHE` override their respective cache folders.
+Without a saved cache folder or an override, the app uses the runtime's own default.
+`runtimeFolderFollowsApplicationHome` reports whether the next start derives the runtime folder from the application home.
 
 ### `GET /g0litellama/v1/models`
 
@@ -890,6 +1005,7 @@ Returns:
 
 ```json
 {
+  "defaultSetupModelIDs": ["gemma4-litert", "qwen3-embedding-iq4-mungert", "qwen3-reranker-q4km"],
   "models": [
     {
       "id": "qwen35-08b-gguf",
@@ -911,10 +1027,16 @@ Returns:
 }
 ```
 
-Known model states: `missing`, `present`, `downloading`, `error`.
-An entry with `companions`, such as the `embeddinggemma-litert` tokenizer,
+`defaultSetupModelIDs` gives Setup's recommended model IDs in catalog order.
+Known model states are `missing`, `present`, `downloading`, and `error`.
+An entry with `companions`, such as a tokenizer or the EmbeddingGemma 2 projector,
 downloads, verifies, and deletes those files with the model. The entry is
 `present` only when every companion is present and matches its digest.
+Optional `inputModalities` declares model/runtime inputs: `text`, `image`, `audio`, and `video`.
+Omitted metadata implies no declared media capability.
+This declaration does not prove hardware execution or a runtime's context capacity.
+Optional `revision` pins the Hugging Face source revision used for model and companion downloads.
+An omitted revision retains the existing `main` resolution behavior.
 `source` reports the source used for the current attempt (`huggingface` or
 `nextcloud`). `sha256` is the pinned expected digest. Downloads stream-verify that digest
 before atomically replacing the final file; missing or mismatched digests return
@@ -945,8 +1067,8 @@ Optional source selection:
 loopback, and must use the `/s/{share-token}` shape;
 the share token is used only for in-memory Basic auth and is redacted from
 errors and persisted model state. Download failures remove the `.part` file and
-leave the catalog entry retryable. Both HTTP and TUI requests use the same
-`modelDownload` operation, progress, cancellation, and terminal task state.
+leave the catalog entry retryable. The `modelDownload` operation exposes
+progress, cancellation, and the terminal task state.
 Accepted HTTP work continues after renderer navigation, reload, or window hide;
 full application Quit cancels it. A duplicate active download returns `409`.
 Ordinary download failures remain `error` entries and can be retried.
@@ -1003,53 +1125,71 @@ Returns:
 
 ### Runtime Install Endpoints
 
-These routes manage application-home-local runtime folders from Go. They do not call
-`install.sh`, `install.ps1`, `configure.sh`, or `configure.ps1`.
+The core installs, selects, and deletes managed runtimes under the configured runtime folder.
+`LLAMA_RUNTIME_ROOT` overrides the folder that discovery and launch use for llama.cpp.
 
 `GET /g0litellama/v1/runtime-installs` returns platform-aware LiteRT-LM and
 llama.cpp candidates:
 
 ```json
 {
+  "uvState": "first-install",
   "candidates": [
     {
       "key": "macos-arm64",
       "kind": "llamacpp",
       "backend": "metal",
       "platform": "darwin/arm64",
-      "version": "b11669",
+      "version": "b12359",
       "updateState": "not-installed",
       "label": "llama.cpp macOS Apple Silicon",
       "targetFolder": "llama-runtimes/llama-macos-arm64",
-      "sourceUrl": "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-macos-arm64.tar.gz",
+      "sourceUrl": "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-macos-arm64.tar.gz",
       "sha256": "<pinned release asset digest>",
       "installed": false,
       "selected": false,
+      "recommended": true,
       "missingPrerequisites": []
     }
   ]
 }
 ```
 
-LiteRT-LM candidates use `sourcePackage`, currently `litert-lm==0.18.1`.
+LiteRT-LM candidates use `sourcePackage`, currently `litert-lm==0.19.2`.
 Installation pins `litert-lm`, `litert-lm-api`, and `litert-lm-builder` to
-`0.18.1`. Candidates exist only where the API wheel exists: macOS arm64,
+`0.19.2`. The `uv` invocation selects Python `3.14.10` for compatible wheels.
+Candidates exist only where the API wheel exists: macOS arm64,
 Linux amd64/arm64, and Windows amd64. Each install creates one immutable
 generation under `litert-runtimes/.generations/<candidate>/`. `uv` creates its
 tool and launcher directly in that final generation. The installer validates
 the CLI and all three component versions, then writes a completion receipt.
 One atomic `.selected` replacement activates the generation. Failure or
 pre-activation cancellation preserves the previous generation and selection.
-Cancellation after activation returns success. If `uv` is missing, candidates report
-`"missingPrerequisites": ["uv"]`.
+Cancellation after activation returns success.
+
+The install uses `uv` on `PATH`, then a managed copy under `<runtime folder>/uv/0.13.9`.
+If neither exists, it verifies and extracts the pinned Astral release before running it.
+The `uvState` values are `path`, `managed`, and `first-install`, in that lookup order.
+`first-install` means the next LiteRT-LM install downloads `uv`.
+The candidate does not list `uv` as a missing prerequisite.
+A failed download fails the runtime task and names the manual `uv` installation option.
+
+The list marks at most one candidate per runtime as `recommended`.
+LiteRT-LM uses the host candidate. llama.cpp uses detected readiness in the order `metal`, `cuda13`, `cuda12`, `gpu`, `vulkan`, `cpu`.
+CUDA 13 requires a driver that supports CUDA 13. Probe results and operator overrides do not determine the recommendation.
 Listing and selection repeat the version validation. A stale runtime directory
 reports `installed: false`, `selected: false`, `updateState: "update-needed"`,
 and a `diagnostic`; it cannot become the managed default.
+A malformed or version-incompatible completion receipt makes its selected LiteRT generation unavailable, with a diagnostic.
+Its failure does not prevent listing unrelated runtime candidates or discovering llama.cpp launch choices.
+Listing preserves the selection marker; selection and execution retain strict generation validation.
+Filesystem errors, cancellation, and invalid selection markers still fail listing.
 
-The managed 0.18.1 installer validates pinned official module hashes and
-writes an integrity receipt. It does not modify upstream source.
+The managed 0.19.2 installer validates pinned official module hashes and
+writes an integrity receipt for the unchanged files.
 The receipt binds the normal engine, embedding engine, CLI configuration,
-server lifecycle, and embedding handler to the supported upstream revision.
+server lifecycle, and embedding handler to their verified upstream source revision.
+The source revision applies only to the six checked Python files.
 A source, version, or receipt mismatch blocks selection.
 The legacy identity keys `patchedEngine` and `compatibilityReceipt` remain
 for wire compatibility. They now identify the unchanged upstream engine and
@@ -1062,7 +1202,7 @@ LiteRT-LM package version or the pinned llama.cpp release tag.
 llama.cpp runtime without the current release marker reports `update-needed`
 and stays usable until it is reinstalled.
 
-Every llama.cpp candidate pins one official release, currently `b11669`. Each
+Every llama.cpp candidate pins one official release, currently `b12359`. Each
 candidate records the exact asset URL and the GitHub SHA-256 asset digest.
 Installs run no release lookup. They download the pinned archives, verify each
 digest, extract through a temporary directory, write the
@@ -1079,13 +1219,14 @@ Pinned llama.cpp targets:
 | Host | Backends |
 | --- | --- |
 | macOS arm64, amd64 | Metal |
-| Windows amd64 | CPU, CUDA 12.4, CUDA 13.4, Vulkan, OpenVINO, SYCL, ROCm 10.0 |
-| Windows arm64 | CPU, CUDA 13.4, OpenCL Adreno |
-| Linux amd64 | CPU, CUDA 12.8, CUDA 13.4, Vulkan, OpenVINO, SYCL FP16, SYCL FP32, ROCm 10.0 |
-| Linux arm64 | CPU, CUDA 13.4, Vulkan, Snapdragon |
+| Windows amd64 | CPU, CUDA 12.4, CUDA 13.5, Vulkan, OpenVINO, SYCL, ROCm 10.0 |
+| Windows arm64 | CPU, CUDA 13.5, OpenCL Adreno |
+| Linux amd64 | CPU, CUDA 12.8, CUDA 13.5, Vulkan, OpenVINO, SYCL FP16, SYCL FP32, ROCm 10.0 |
+| Linux arm64 | CPU, CUDA 13.5, Vulkan, Snapdragon |
 
 Linux archives are the official Ubuntu builds. They need a compatible glibc and
 the GPU driver stack for the chosen backend.
+CUDA 13.5 candidates use new folders. Existing CUDA 13.4 installations remain discoverable for launches.
 A checksum, network, archive, or uv error does not update `.selected`.
 After replacement commits, obsolete backup cleanup failure does not fail or
 roll back the install. The returned and subsequently listed candidate exposes
@@ -1113,8 +1254,7 @@ Select route:
 POST /g0litellama/v1/runtime-installs/{key}/select
 ```
 
-Select writes the runtime root `.selected` marker only for an installed
-application-home-local candidate and returns:
+Select writes the runtime root `.selected` marker for an installed candidate and returns:
 
 ```json
 { "candidate": { "key": "macos-arm64", "selected": true } }
@@ -1152,7 +1292,7 @@ device selected from that executable's `--list-devices` output. CUDA, SYCL,
 Vulkan, and Metal values are passed to llama.cpp's `--device`. OpenVINO uses
 `OPENVINO0` for llama.cpp's device and the stored target (`CPU`, `GPU`,
 `GPU.<index>`, or `NPU`) as runner-local `GGML_OPENVINO_DEVICE`; unavailable
-OpenVINO targets that silently fall back to CPU are not offered by the TUI.
+OpenVINO targets that silently fall back to CPU are omitted from verified launch choices.
 
 Managed runner `port` and runtime control `runtimePort` values must be TCP
 ports in the range `1..65535`. An external runner with an explicit `upstream`
@@ -1206,6 +1346,9 @@ controller retains the original command server-side. Public status, runner,
 state, and event diagnostics also replace `lastError` or `detail` values that
 contain transport URLs or credentials with `[REDACTED]`; internal controller
 state retains the original text.
+
+`implicit: true` identifies the default headless compatibility runner when no external upstream was configured.
+Setup counts this entry after its health check confirms an external runner.
 
 `POST /g0litellama/v1/runners` request:
 
@@ -1273,16 +1416,8 @@ For external runners (`"launch": false`), `upstream` must be an absolute
 > **Trust boundary.** The caller-supplied `executable`, `command`, and
 > `commandLine` fields on `POST /g0litellama/v1/runners` (and the subsequent
 > `.../start` and `.../restart` actions) are passed through to the operating
-> system and executed as-is. There is no allow-list. TUI/headless compatibility
-> mode has no authentication; the desktop shell requires its process-local
-> bearer session. Any authorized desktop client, or any client that can reach a legacy
-> mode port, can launch arbitrary local commands with the privileges of the
-> server process.
-> g0liteLLaMa is a localhost-only operator API. Do not expose it to your LAN,
-> a reverse proxy, a VPN, or the public internet. Default startup enforces a
-> loopback bind (`127.0.0.1`, `localhost`, or `[::1]`) plus CORS. Non-loopback
-> binds require `-allow-unsafe-bind`; using that flag is outside the normal
-> project safety model.
+> system and executed as-is. Any authenticated operator can launch commands with the privileges of the core process.
+> The default bind is loopback. Traffic is unencrypted without a TLS proxy or a tunnel.
 > See the "Security / trust boundary" note in `README.md`.
 
 `restartPolicy` is `never` by default. `on-failure` is valid only for managed
@@ -1373,7 +1508,9 @@ semantics. Resolution errors are structured JSON:
 | Unknown or failed health, or invalid upstream | `503` | `runner_unready` |
 
 Requests are one JSON object, must include the `application/json` media type
-(optional media parameters are accepted), and are capped at 1 MiB. Missing or
+(optional media parameters are accepted).
+Chat and rerank requests are capped at 1 MiB; embedding requests permit 32 MiB.
+Missing or
 different media types return `415`. Redirects are rejected. Non-stream
 responses are capped at 1 MiB and must be a JSON object or array. Targeted
 proxy requests wait at most 30 seconds for response headers without imposing a
@@ -1471,7 +1608,7 @@ configured legacy runner handles missing runners instead of returning `404`.
 
 ## Action, State, Events, Tasks, Settings
 
-These endpoints expose the shared command bus used by the TUI and API clients.
+These endpoints expose the shared command bus to API clients.
 
 ### `POST /g0litellama/v1/actions`
 
@@ -1549,7 +1686,7 @@ envelope discriminator rather than a formal payload-local discriminator.
 | `proxy:response-end` | `{ "correlationId": "...", "statusCode": 200, "contentType": "text/event-stream", "totalBytes": 4096, "chunkCount": 12 }`; response bytes are omitted so full chunks or model responses are not persisted. |
 | `proxy:response-error` | `{ "correlationId": "...", "error": "..." }` |
 | `runner:start` | `{ "runnerId": "LM-M-1" }`; creates a `runnerStart` task, schedules runner start, then records task completion, failure, or cancellation. |
-| `task:create` | `{ "taskId": "optional-task-id", "parentId": "optional-parent-id", "kind": "runnerStart", "status": "running", "statePath": "runners.LM-M-1.start", "summary": "...", "message": "..." }`; runtime installer routes also create `runtimeInstall` and `runtimeDelete` tasks; backend probe routes create `backendProbe` tasks; HTTP and TUI model downloads create `modelDownload` tasks. |
+| `task:create` | `{ "taskId": "optional-task-id", "parentId": "optional-parent-id", "kind": "runnerStart", "status": "running", "statePath": "runners.LM-M-1.start", "summary": "...", "message": "..." }`; runtime installer routes also create `runtimeInstall` and `runtimeDelete` tasks; backend probe routes create `backendProbe` tasks; model downloads create `modelDownload` tasks. |
 | `task:progress` | `{ "taskId": "task-id", "progress": { "percent": 50, "completed": 6, "total": 12, "message": "..." }, "message": "..." }` |
 | `task:complete` | `{ "taskId": "task-id", "summary": "...", "message": "..." }` |
 | `task:fail` | `{ "taskId": "task-id", "error": "...", "message": "..." }` |
@@ -1675,10 +1812,10 @@ Returns the current app state projection:
 
 The server emits internal `projection:refresh` actions through the command bus
 before state reads when runner, model, or runtime projections have changed.
-TUI and native HTTP clients read and write this same canonical chat projection;
-`source` is migration provenance only and never a visibility boundary.
+Native HTTP clients read and write this canonical chat projection. The
+`source` field records migration provenance.
 
-Persisted legacy TUI-only and API-observed sessions migrate idempotently to
+Persisted legacy local and API-observed sessions migrate idempotently to
 chat schema version `1`. Session IDs, labels, messages, drafts, provenance,
 settings, and runner selections are retained. Startup preserves canonical chat,
 settings, and durable runner intent while clearing transient live projections
@@ -1896,8 +2033,7 @@ Task shape:
 }
 ```
 
-Task records model parent/child work with `parentId`. Current task kinds
-implemented end-to-end or projected by the TUI: `runnerStart`,
+Task records model parent/child work with `parentId`. Current task kinds include `runnerStart`,
 `runtimeInstall`, `runtimeDelete`, `modelDownload`, `backendProbe`, and
 `benchmark`.
 
@@ -2010,6 +2146,12 @@ fields not stored in the event row may be empty.
 Both replayed and live SSE actions use the same public event-payload redaction
 as `GET /g0litellama/v1/events`.
 
+The web client cancels a stream after malformed JSON, an invalid action, or a malformed gap.
+Before reconnecting, it reads `GET /g0litellama/v1/state` and validates the authoritative revision.
+It refreshes projections and reconnects using that revision.
+Failed recovery retains the prior cursor and retries with capped backoff.
+Callback failures remain isolated and do not replay a valid event.
+
 In best-effort mode, if the live stream detects a revision jump while connected,
 it sends a detectable gap event and closes:
 
@@ -2078,12 +2220,12 @@ responses do not emit chunk actions.
 
 Endpoint: `GET /g0litellama/v1/ws`
 
-In desktop mode the handshake must authenticate. A browser cannot set request
-headers on a WebSocket, so the client offers the desktop session as the
+The handshake requires a session. Browser logins authenticate with the session cookie.
+A browser cannot set request headers on a WebSocket, so the desktop client can offer its session as the
 subprotocol `g0session.<token>` in `Sec-WebSocket-Protocol`. The server echoes
 that protocol on `101 Switching Protocols`. An offered desktop subprotocol with
-a missing or unauthorized token returns `401` before the upgrade. TUI and
-headless mode ignore the subprotocol for authentication.
+a missing or unauthorized token returns `401` before the upgrade.
+An API key alone returns `401` on this control route.
 
 The WebSocket accepts JSON text messages plus RFC 6455 close, ping, and pong
 control frames. Binary, continuation, extension, and fragmented frames are not
@@ -2149,7 +2291,7 @@ Native `/g0litellama/v1/*` support is route-specific:
 
 | Route class | Direct HTTP | WebSocket `api.request` | Streaming | Body cap class | Public error shape |
 | --- | --- | --- | --- | --- | --- |
-| Native JSON/control routes such as `GET /g0litellama/v1/models`, `POST /g0litellama/v1/models/download`, `POST /g0litellama/v1/models/delete`, `POST /g0litellama/v1/maintenance/reset`, `POST /g0litellama/v1/backend-probes`, runner routes, `POST /g0litellama/v1/multimodal`, `GET /g0litellama/v1/state`, `GET /g0litellama/v1/settings`, `GET /g0litellama/v1/events`, `POST /g0litellama/v1/actions` | Yes | Yes | No | None for reads; 1 MiB for bounded control/admin request bodies; 10 MiB for multimodal | Structured JSON |
+| Native JSON/control routes such as `GET /g0litellama/v1/models`, `POST /g0litellama/v1/models/download`, `POST /g0litellama/v1/models/delete`, `POST /g0litellama/v1/maintenance/reset`, `POST /g0litellama/v1/backend-probes`, runner routes, `POST /g0litellama/v1/multimodal`, `GET /g0litellama/v1/state`, `GET /g0litellama/v1/settings`, `GET /g0litellama/v1/events`, `POST /g0litellama/v1/actions` | Yes | Yes | No | None for reads; 1 MiB for bounded control/admin request bodies; 10 MiB for multimodal; 32 MiB for embeddings | Structured JSON |
 | `GET /g0litellama/v1/events/stream` | Yes | No: returns `501` | SSE | None | Structured JSON: `{"error":"streaming native route not supported through api.request","code":"unsupported"}` |
 | `GET /g0litellama/v1/ws` | WebSocket upgrade endpoint | No | WebSocket frames | None | Legacy text handshake error |
 
@@ -2305,11 +2447,15 @@ Proxy route errors:
   invalid selected runner target.
 - `501` when no routed runner exists for the requested `/v1/*` path.
 - `508` when the resolved target is this server itself.
+- `401` with an OpenAI-compatible error when the request has neither a valid API key nor a session.
+- `400` when a request reaches the HTTP or WebSocket proxy and its cleaned, decoded path falls outside `/v1`. The proxy rejects it before contacting the runner.
 - Otherwise proxied upstream status, headers, and body are preserved.
 
 ## CORS
 
-Default TUI/headless development origins:
+An HTTP or HTTPS Origin is same-origin when its host and port match the request Host header.
+A reverse proxy must preserve that Host header. A core with embedded UI assets accepts only same-origin requests and explicitly configured origins.
+A headless core without embedded UI assets uses these defaults when no origins are configured.
 
 ```text
 http://127.0.0.1:5173
@@ -2319,35 +2465,23 @@ http://localhost:5173
 Every request with a non-empty disallowed `Origin` returns `403` before body
 reading, route dispatch, task creation, WebSocket upgrade, or upstream proxying.
 This includes CORS-simple requests, not only preflight. Requests without an
-`Origin` remain valid local non-browser calls.
+`Origin` remain valid when they supply the credential required by the route.
 
-When an allowed `Origin` is present in TUI/headless mode, the server returns:
+The core returns these headers for an allowed `Origin`.
 
 ```text
 Access-Control-Allow-Origin: <origin>
 Vary: Origin
-Access-Control-Allow-Headers: content-type
+Access-Control-Allow-Credentials: true
+Access-Control-Allow-Headers: authorization,content-type
 Access-Control-Allow-Methods: GET,POST,PATCH,DELETE,OPTIONS
 ```
 
 Allowed origins are normalized without trailing slashes. Requests without an
 `Origin` header do not receive CORS allow headers.
 
-The desktop shell allows its exact same-origin base URL plus, only when
-configured, one exact development origin (`http://127.0.0.1:5173` by default in
-dev mode). It does not inherit the default Vite origins. Desktop responses
-additionally return:
-
-```text
-Access-Control-Allow-Credentials: true
-Access-Control-Allow-Headers: authorization,content-type
-```
-
-The `authorization` allowance exists for the bearer session header. The
-`Access-Control-Allow-Credentials` header is still emitted whenever a desktop
-session exists, although this shell does not use cookies. Use the same host
-literal for Vite and the core (`127.0.0.1` or `localhost`). Wildcards and
-arbitrary localhost ports are not accepted implicitly.
+The desktop shell adds its configured Vite origin only in `G0LITELLAMA_DESKTOP_DEV` mode.
+Use the same host literal for Vite and the desktop core so the webview sends the session cookie.
 
 ## Persistence
 

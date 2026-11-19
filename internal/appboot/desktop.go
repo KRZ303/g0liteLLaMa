@@ -13,11 +13,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"g0litellama/internal/platform"
 )
 
 // ReadinessProtocolVersion is the readiness protocol version emitted on the
-// readiness writer when a parent process supervises this core. The TUI sidecar
-// parent reads that record.
+// readiness writer when a parent process supervises this core.
 const ReadinessProtocolVersion = 1
 
 const desktopProtocolVersion = ReadinessProtocolVersion
@@ -25,7 +26,7 @@ const desktopProtocolVersion = ReadinessProtocolVersion
 // desktopReadiness is the readiness record a supervised boot writes. Capability
 // is always empty now: the desktop shell is embedded and receives its token
 // through OnListening instead. It stays in the record so the shared protocol
-// shape does not change for the TUI sidecar parent.
+// shape remains compatible with existing readiness consumers.
 type desktopReadiness struct {
 	ProtocolVersion int    `json:"protocolVersion"`
 	PID             int    `json:"pid"`
@@ -77,8 +78,7 @@ func desktopBaseURL(listener net.Listener) string {
 	return "http://" + listener.Addr().String()
 }
 
-// writeReadinessRecord emits the one bounded readiness JSON line the TUI
-// sidecar parent parses.
+// writeReadinessRecord emits one readiness JSON line for a supervising process.
 func writeReadinessRecord(w io.Writer, listener net.Listener) error {
 	if w == nil {
 		return errors.New("readiness writer is not configured")
@@ -150,6 +150,9 @@ func desktopCompanionFile(path string, executablePath string, goos string) bool 
 // LaunchDesktopCompanion starts the installed desktop companion beside this
 // executable and returns without waiting for it.
 func LaunchDesktopCompanion() error {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		return fmt.Errorf("desktop app is unavailable on %s; run the g0litellama headless core and open http://%s/", runtime.GOOS, platform.DefaultListenAddr)
+	}
 	executablePath, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve executable path: %w", err)

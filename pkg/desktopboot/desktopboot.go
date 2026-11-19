@@ -3,7 +3,7 @@
 // libraries, so it must not import internal packages directly. This facade is
 // the one public entry point it uses; the boot sequence itself stays in
 // internal/appboot, the single composition root shared with the g0litellama
-// command, pkg/coreboot, and the TUI.
+// command.
 package desktopboot
 
 import (
@@ -28,8 +28,7 @@ type NativeHost interface {
 
 // Config configures the embedded desktop core.
 type Config struct {
-	// Addr is the loopback listen address. Leave empty for an ephemeral port
-	// on 127.0.0.1.
+	// Addr is the loopback listen address. Leave empty for the default core port.
 	Addr string
 	// AppRoot overrides G0LITELLAMA_HOME.
 	AppRoot string
@@ -63,7 +62,7 @@ type Config struct {
 // command uses.
 func (c Config) WithDefaults() Config {
 	if c.Addr == "" {
-		c.Addr = "127.0.0.1:0"
+		c.Addr = platform.DefaultListenAddr
 	}
 	if c.Upstream == "" {
 		c.Upstream = platform.DefaultUpstreamURL

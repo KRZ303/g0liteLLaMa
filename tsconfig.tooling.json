@@ -1,0 +1,15 @@
+{
+  "extends": "./web/tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "bun-types/test"]
+  },
+  "include": [
+    "web/vite.config.ts",
+    "web/playwright.config.ts",
+    "web/e2e/**/*.ts",
+    "scripts/**/*.ts",
+    "web/src/**/*.test.ts",
+    "web/src/vite-env.d.ts"
+  ],
+  "exclude": []
+}

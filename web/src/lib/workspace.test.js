@@ -97,3 +97,13 @@ describe('desktop workspace projections', () => {
     expect(snapshot.models[0]).toMatchObject({ id: 'qwen', state: 'present' });
   });
 });
+
+test('model projection preserves optional, validated input modality metadata', async () => {
+  const { modelsProjection } = await import('./workspace');
+  const base = { id: 'embedding', role: 'embedding', runtime: 'litert', state: 'present', required: false };
+  expect(modelsProjection({ models: [base] })).toEqual([base]);
+  expect(modelsProjection({ models: [{ ...base, inputModalities: ['text', 'image', 'audio', 'video', 'unknown', 4] }] }))
+    .toEqual([{ ...base, inputModalities: ['text', 'image', 'audio', 'video'] }]);
+  expect(modelsProjection({ models: [{ ...base, inputModalities: 'image' }] })).toEqual([base]);
+  expect(modelsProjection({ models: [{ ...base, inputModalities: [] }] })).toEqual([{ ...base, inputModalities: [] }]);
+});

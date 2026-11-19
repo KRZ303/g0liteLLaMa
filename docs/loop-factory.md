@@ -13,7 +13,10 @@ small enough that one agent can implement and verify them without product
 guesswork.
 
 Read [roadmap.md](roadmap.md) before choosing work. It defines the approved order.
-WU-14, WU-15, and WU-16 were accepted and archived on September 26. No unit is active.
+WU-14, WU-15, and WU-16 were accepted and archived on September 26.
+WU-18 is accepted and archived after its November 7 verification and explicit archival request.
+WU-19 multimodal embeddings is accepted and archived after independent review and the explicit November 7 archival request.
+No unit remains active after that closure.
 WU-17 requires recorded target access and distribution authority before activation. WU-13 and WU-17 remain explicitly blocked.
 
 ## Dispatch Guards
@@ -31,6 +34,9 @@ depends-on:
 ```
 
 `dispatch` accepts `ready` or `blocked`. Omission preserves ordinary eligibility.
+Omit `depends-on` when a spec has no dependencies.
+Use the indented block list above for nonempty dependencies.
+Inline `[]` is unsupported and fails validation.
 Each `depends-on` ID requires exactly one archived spec with `status: accepted`.
 Missing, ambiguous, or unaccepted dependencies prevent dispatch.
 Malformed metadata fails closed. Lexical filename order applies only among eligible specs.
@@ -94,16 +100,16 @@ Use these IDs for normal spec flow:
 - `independent-review-gate`
 - `backprop-spec-sync`
 
-## TUI Visual Changes
+## Web UI Changes
 
-For visible g0liteLLaMa TUI changes, follow
-`skills/tui-model-screenshot/SKILL.md` for deterministic screenshot evidence.
-This does not replace `bun run e2e:tui`.
+Use Playwright against the headless core for the Linux browser target. Inspect
+the native Wails window for desktop app behavior on macOS and Windows. Follow
+[Desktop debugging](desktop-debugging.md) for capture and evidence requirements.
 
 ## Maintenance
 
 Before archiving an implemented spec, run the spec's verification list. For
-shared server, supervisor, store, TUI, API, or architecture changes, prefer the
+shared server, supervisor, store, web UI, API, or architecture changes, prefer the
 repo-wide guardrail command:
 
 ```bash

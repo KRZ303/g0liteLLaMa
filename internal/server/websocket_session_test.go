@@ -28,7 +28,7 @@ func TestDesktopSessionTokenAuthenticatesAPIRequests(t *testing.T) {
 
 	srv := New(Options{DesktopSession: session})
 	newRequest := func(authorization string) *http.Request {
-		req := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/health", nil)
+		req := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/status", nil)
 		if authorization != "" {
 			req.Header.Set("Authorization", authorization)
 		}
@@ -38,15 +38,15 @@ func TestDesktopSessionTokenAuthenticatesAPIRequests(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, newRequest("Bearer "+token))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("bearer health = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("bearer status = %d: %s", rec.Code, rec.Body.String())
 	}
 
 	cookieRec := httptest.NewRecorder()
 	cookieReq := newRequest("")
-	cookieReq.AddCookie(&http.Cookie{Name: desktopSessionCookieName, Value: token})
+	cookieReq.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
 	srv.Handler().ServeHTTP(cookieRec, cookieReq)
 	if cookieRec.Code != http.StatusOK {
-		t.Fatalf("cookie health = %d: %s", cookieRec.Code, cookieRec.Body.String())
+		t.Fatalf("cookie status = %d: %s", cookieRec.Code, cookieRec.Body.String())
 	}
 
 	// A session created with a bearer token has no usable bootstrap capability.
@@ -59,7 +59,7 @@ func TestDesktopSessionTokenAuthenticatesAPIRequests(t *testing.T) {
 	closedRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(closedRec, newRequest("Bearer "+token))
 	if closedRec.Code != http.StatusUnauthorized {
-		t.Fatalf("closed session bearer health = %d, want 401", closedRec.Code)
+		t.Fatalf("closed session bearer status = %d, want 401", closedRec.Code)
 	}
 }
 
@@ -79,7 +79,7 @@ func TestDesktopSessionTokenRejectsInvalidOrAbsentCredentials(t *testing.T) {
 		"extra-fields":  "Bearer " + token + " extra",
 		"empty-token":   "Bearer ",
 	} {
-		req := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/health", nil)
+		req := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/status", nil)
 		if authorization != "" {
 			req.Header.Set("Authorization", authorization)
 		}
@@ -113,12 +113,12 @@ func TestDesktopSessionTokenCookieUnaffected(t *testing.T) {
 	}
 	cookie := cookies[0]
 
-	req := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/health", nil)
+	req := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/status", nil)
 	req.AddCookie(cookie)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("cookie health = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("cookie status = %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -138,28 +138,21 @@ func TestDesktopTokenHandoffSurvivesDocumentReload(t *testing.T) {
 	if exchange.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("handoff must not be cached")
 	}
-	var sessionCookie, marker *http.Cookie
-	for _, cookie := range exchange.Result().Cookies() {
-		if cookie.Name == desktopSessionCookieName {
-			sessionCookie = cookie
-		}
-		if cookie.Name == "g0litellama_desktop" {
-			marker = cookie
-		}
+	cookies := exchange.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatal("handoff must set only the session cookie")
 	}
-	if sessionCookie == nil || !sessionCookie.HttpOnly || sessionCookie.SameSite != http.SameSiteStrictMode || sessionCookie.Path != "/" {
+	sessionCookie := cookies[0]
+	if sessionCookie.Name != sessionCookieName || !sessionCookie.HttpOnly || sessionCookie.SameSite != http.SameSiteStrictMode || sessionCookie.Path != "/" {
 		t.Fatal("missing protected session cookie")
 	}
-	if marker == nil || marker.Value != "1" || strings.Contains(marker.Value, token) {
-		t.Fatal("missing nonsecret desktop marker")
-	}
 	// A new document has no fragment or bearer header. Only the cookie remains.
-	reloaded := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/health", nil)
+	reloaded := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/status", nil)
 	reloaded.AddCookie(sessionCookie)
 	response := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(response, reloaded)
 	if response.Code != http.StatusOK {
-		t.Fatalf("reloaded health = %d", response.Code)
+		t.Fatalf("reloaded status = %d", response.Code)
 	}
 	session.Close()
 	closed := httptest.NewRecorder()
@@ -209,7 +202,7 @@ func TestDesktopWebSocketSubprotocolEcho(t *testing.T) {
 		offered       []string
 	}{
 		"cookie-and-protocol": {
-			cookie:  desktopSessionCookieName + "=" + token,
+			cookie:  sessionCookieName + "=" + token,
 			offered: []string{"chat", desktopWebSocketSubprotocolPrefix + token, "other"},
 		},
 		"bearer-and-protocol": {
@@ -233,7 +226,7 @@ func TestDesktopWebSocketSubprotocolEcho(t *testing.T) {
 
 	// A cookie-authenticated upgrade that offers no desktop subprotocol stays
 	// compatible with the previous handshake response.
-	result := handshakeDesktopWebSocket(t, httpServer.URL, "http://127.0.0.1:5173", "", desktopSessionCookieName+"="+token)
+	result := handshakeDesktopWebSocket(t, httpServer.URL, "http://127.0.0.1:5173", "", sessionCookieName+"="+token)
 	if result.status != http.StatusSwitchingProtocols {
 		t.Fatalf("plain handshake = %d: %s", result.status, result.body)
 	}
@@ -256,7 +249,7 @@ func TestDesktopWebSocketSubprotocolRejectsWrongToken(t *testing.T) {
 		cookie        string
 	}{
 		"wrong-protocol-token-with-cookie": {
-			cookie: desktopSessionCookieName + "=" + token,
+			cookie: sessionCookieName + "=" + token,
 		},
 		"wrong-protocol-token-without-cookie": {},
 	} {

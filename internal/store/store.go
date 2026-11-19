@@ -1,5 +1,5 @@
 // Package store provides shared Redux-style state management for g0liteLLaMa
-// API and TUI surfaces. Actions dispatch through a CommandBus, reducers produce
+// API. Actions dispatch through a CommandBus, and reducers produce
 // new AppState revisions deterministically.
 package store
 
@@ -20,7 +20,7 @@ type ActionID string
 // ActionType categorises an action for routing to the correct reducer.
 type ActionType string
 
-// ActionTypeNewChatSession creates a new TUI chat session and marks it active.
+// ActionTypeNewChatSession creates a chat session and marks it active.
 const ActionTypeNewChatSession ActionType = "chat:new-session"
 
 const (
@@ -99,7 +99,7 @@ type UpdateChatSessionPayload struct {
 type ActionSource string
 
 const (
-	SourceTUI    ActionSource = "tui"
+	SourceTUI    ActionSource = "tui" // Retained for persisted actions and API compatibility.
 	SourceAPI    ActionSource = "api"
 	SourceTask   ActionSource = "task"
 	SourceOpenAI ActionSource = "openai-proxy"
@@ -180,6 +180,7 @@ type RunnerSnapshot struct {
 	Host            string            `json:"host,omitempty"`
 	Port            int               `json:"port,omitempty"`
 	Launch          bool              `json:"launch"`
+	Implicit        bool              `json:"implicit,omitempty"`
 	Verbose         bool              `json:"verbose"`
 	State           string            `json:"state"`
 	PID             int               `json:"pid,omitempty"`
@@ -230,9 +231,7 @@ type ProjectionRefreshPayload struct {
 
 const ChatStateVersion = 1
 
-// ChatSession is the canonical chat projection shared by native HTTP and TUI
-// clients. Source is retained as migration provenance, not as a visibility
-// boundary.
+// ChatSession is the canonical chat projection. Source records migration provenance.
 type ChatSession struct {
 	ID              string        `json:"id"`
 	Revision        uint64        `json:"revision"`
@@ -354,6 +353,10 @@ func cloneAppState(state AppState) AppState {
 	state.Runners.Routes = cloneStringMap(state.Runners.Routes)
 	state.RunnerRegistry = cloneRunnerRegistry(state.RunnerRegistry)
 	state.Models.Models = append([]catalog.Entry(nil), state.Models.Models...)
+	for i := range state.Models.Models {
+		state.Models.Models[i].InputModalities = append([]string(nil), state.Models.Models[i].InputModalities...)
+		state.Models.Models[i].Companions = append([]catalog.Companion(nil), state.Models.Models[i].Companions...)
+	}
 
 	if state.Chat.Sessions != nil {
 		sessions := make(map[string]ChatSession, len(state.Chat.Sessions))

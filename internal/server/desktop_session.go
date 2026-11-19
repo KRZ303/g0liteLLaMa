@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -17,7 +16,7 @@ import (
 
 const (
 	DesktopSessionPath       = "/g0litellama/v1/desktop/session"
-	desktopSessionCookieName = "g0litellama_session"
+	sessionCookieName        = "g0litellama_session"
 	desktopBootstrapMaxBytes = 4 << 10
 	desktopTokenBytes        = 32
 	desktopCapabilityTTL     = time.Minute
@@ -102,15 +101,10 @@ func (s *DesktopSession) handleExchange(w http.ResponseWriter, r *http.Request) 
 	if s.tokenHandoff {
 		token := bearerToken(r)
 		if token == "" || !s.authorized(token) {
-			writeDesktopUnauthorized(w)
+			writeUnauthorized(w)
 			return
 		}
-		setDesktopSessionCookie(w, token)
-		// This marker selects native controls after reload. It grants no access.
-		http.SetCookie(w, &http.Cookie{
-			Name: "g0litellama_desktop", Value: "1", Path: "/",
-			SameSite: http.SameSiteStrictMode,
-		})
+		setSessionCookie(w, r, token, 0)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -119,7 +113,7 @@ func (s *DesktopSession) handleExchange(w http.ResponseWriter, r *http.Request) 
 		if errors.Is(err, errMalformedDesktopAuthorization) {
 			// A structurally invalid Authorization header is an invalid
 			// capability, not a malformed request: keep the stable 401.
-			writeDesktopUnauthorized(w)
+			writeUnauthorized(w)
 			return
 		}
 		WriteActionAPIError(w, actionAPIError(http.StatusBadRequest, "invalid desktop session request"))
@@ -132,7 +126,7 @@ func (s *DesktopSession) handleExchange(w http.ResponseWriter, r *http.Request) 
 		subtle.ConstantTimeCompare(s.capabilityHash[:], capabilityHash[:]) == 1
 	if !valid {
 		s.mu.Unlock()
-		writeDesktopUnauthorized(w)
+		writeUnauthorized(w)
 		return
 	}
 	token, err := s.issueSessionTokenLocked()
@@ -145,17 +139,19 @@ func (s *DesktopSession) handleExchange(w http.ResponseWriter, r *http.Request) 
 	s.capabilityHash = [sha256.Size]byte{}
 	s.mu.Unlock()
 
-	setDesktopSessionCookie(w, token)
+	setSessionCookie(w, r, token, 0)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func setDesktopSessionCookie(w http.ResponseWriter, token string) {
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     desktopSessionCookieName,
+		Name:     sessionCookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
+		Secure:   r.TLS != nil || strings.HasPrefix(r.Header.Get("Origin"), "https://"),
+		MaxAge:   maxAge,
 	})
 }
 
@@ -230,33 +226,18 @@ func desktopSubprotocolToken(r *http.Request) string {
 	return ""
 }
 
-func (s *DesktopSession) middleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == DesktopSessionPath || !isAPIPath(r.URL.Path) || desktopAuthenticated(r.Context()) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if cookie, err := r.Cookie(desktopSessionCookieName); err == nil && s.authorized(cookie.Value) {
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), desktopAuthenticatedKey{}, true)))
-			return
-		}
-		token := bearerToken(r)
-		if token == "" && isWebSocketUpgrade(r) {
-			// Browsers cannot set headers on a WebSocket handshake, so the
-			// desktop session arrives as the offered subprotocol instead.
-			token = desktopSubprotocolToken(r)
-		}
-		if token == "" || !s.authorized(token) {
-			writeDesktopUnauthorized(w)
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), desktopAuthenticatedKey{}, true)))
-	})
-}
-
-func desktopAuthenticated(ctx context.Context) bool {
-	authenticated, _ := ctx.Value(desktopAuthenticatedKey{}).(bool)
-	return authenticated
+func (s *DesktopSession) authenticates(r *http.Request, cookie, bearer string) bool {
+	if s == nil {
+		return false
+	}
+	if desktopAuthenticated(r.Context()) {
+		return true
+	}
+	if (cookie != "" && s.authorized(cookie)) || (bearer != "" && s.authorized(bearer)) {
+		return true
+	}
+	// The browser can carry its desktop token in the WebSocket subprotocol.
+	return isWebSocketUpgrade(r) && s.authorized(desktopSubprotocolToken(r))
 }
 
 func (s *DesktopSession) authorized(token string) bool {
@@ -276,7 +257,7 @@ func (s *DesktopSession) Close() {
 	s.mu.Unlock()
 }
 
-func writeDesktopUnauthorized(w http.ResponseWriter) {
+func writeUnauthorized(w http.ResponseWriter) {
 	WriteActionAPIError(w, &ActionAPIError{
 		Status:  http.StatusUnauthorized,
 		Message: "unauthorized",

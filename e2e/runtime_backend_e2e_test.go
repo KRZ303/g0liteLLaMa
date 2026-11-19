@@ -474,7 +474,7 @@ func TestPostRerankWithReceiptRecordsExactExchange(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 
-	result, receipt, err := postRerankWithReceipt(context.Background(), upstream.URL+"/v1/rerank", "fixture")
+	result, receipt, err := postRerankWithReceipt(context.Background(), upstream.Client(), upstream.URL+"/v1/rerank", "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}

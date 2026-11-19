@@ -1,6 +1,6 @@
 # Current Desktop UI Screenshots
 
-This directory contains historical Tauri captures and explicitly named Wails captures.
+This directory contains historical terminal and Tauri captures and explicitly named Wails captures.
 The unprefixed desktop captures used live Tauri MCP on an FHD-equivalent landscape display.
 The Tauri shell has been removed. Codex Computer Use now captures the native Wails window inline.
 The current Retina MacBook qualifies at 1512x982 logical pixels, 3024x1964 physical pixels, and 2x scale.
@@ -13,8 +13,83 @@ dialog, drawer, inspector, or global control.
 
 Follow [the desktop debugging guide](../../desktop-debugging.md). The unprefixed desktop images
 were captured through the removed Tauri debug bridge. Treat those files as historical
-evidence until each is replaced by an identified Wails capture. Playwright screenshots do not replace
-live desktop evidence.
+evidence until each is replaced by an identified Wails capture.
+Use screenshots from Playwright and the release-built core for the browser target.
+Use live Wails captures for the macOS and Windows app.
+
+## November 19 password policy
+
+Computer Use captured `wails-create-account-password-hint` and `wails-change-password-hint` inline with empty password fields.
+No native PNGs were exported. Follow the [native account capture steps](../../desktop-debugging.md#verify-native-account-states).
+See the [desktop receipt](../../desktop-acceptance.md#november-19-password-policy) for viewport and display metrics.
+
+## November 18 account and API key
+
+Computer Use captured `wails-create-account`, `wails-account`, and `wails-account-password` inline.
+The first form and password fields were empty. The Account capture kept the key hidden.
+No native PNG was exported. Follow the [native account capture steps](../../desktop-debugging.md#verify-native-account-states).
+See the [desktop receipt](../../desktop-acceptance.md#november-18-account-setup-and-restart) for display and viewport metrics.
+
+## November 19 Recommended setup
+
+- `wails-setup-recommended`. On Setup, scroll to Checks and Recommended. Capture the `uv` state and the bulk button.
+- `wails-resources-recommended`. On Resources, scroll to Runtimes. Capture both recommendation labels.
+
+Computer Use captured both Wails states inline. No native PNG was exported.
+Chromium captured the embedded Linux release and the separate Vite fixture at 1920×1080 and 1× scale.
+Follow the [native guided setup procedure](../../desktop-debugging.md#verify-native-recommended-setup).
+
+## November 19 Setup flow
+
+- `wails-setup-first-start`. Create a disposable account on a fresh home and capture Storage when Setup opens.
+- `wails-setup-checks`. Scroll to Checks and Steps. Capture the three open steps.
+- `wails-setup-restart`. Save a disposable model folder. Capture Restart required, Quit, and the native restart sentence.
+
+Computer Use captured these states inline on macOS arm64 in Wails development mode. No native PNG was exported.
+Linux Chromium separately captured the embedded core at 1920×1080 and 1× scale.
+Follow the [native Setup procedure](../../desktop-debugging.md#verify-native-setup).
+
+## November 18 LiteRT GPU embedding launch
+
+Follow the [native debugging guide](../../desktop-debugging.md#start-development) with a disposable application home.
+Install LiteRT-LM 0.19.2 and EmbeddingGemma 2 740M.
+Open Dashboard and select Launch LiteRT-LM.
+Select the Embedding role, the 740M model, and GPU. Expand Advanced options.
+
+- `wails-litert-embedding-gpu-defaults`. Scroll to Advanced options. Capture both CPU checkboxes cleared.
+- `wails-litert-embedding-vision-cpu`. Select the vision CPU checkbox. Save the profile. Capture the checked vision box, cleared audio box, and save confirmation.
+
+Computer Use captured both Wails states inline. The PNGs were not exported.
+The [desktop acceptance receipt](../../desktop-acceptance.md#november-18-litert-gpu-embedding-launch) records the display and viewport metrics.
+The local TUI captures `tui-gpu-defaults.png` and `tui-cpu-overrides.png` use the real renderer with a 160×40 terminal and a catalog fixture.
+To repeat the TUI states, open Wizard in the rendered fixture and choose LiteRT, Embedding, GPU, and the 740M model.
+Open Advanced options and use the existing choice modal for each CPU override.
+The TUI images and their ANSI sources are under `dist/litert-media-launch-20261118/`.
+
+## November 18 EmbeddingGemma 2 variants
+
+Follow the [native debugging guide](../../desktop-debugging.md#start-development) with a disposable application home.
+Install LiteRT-LM 0.19.2 and the 270M and 440M artifacts in Resources.
+In Dashboard, launch both models as CPU embedding runners on separate ports.
+Open Benchmarks and select Embeddings.
+
+- `wails-embeddings-270m-text-result`. Select the 270M runner. Confirm file selection is disabled. Submit text and capture the 768-dimensional result.
+- `wails-embeddings-440m-image-result`. Select the 440M runner. Confirm PNG and JPEG are listed. Submit text and a PNG, then capture the 768-dimensional result.
+
+Computer Use captured both states inline. The PNGs were not exported.
+The [desktop acceptance receipt](../../desktop-acceptance.md#november-18-embeddinggemma-2-variants) records the display and viewport metrics.
+
+## November 7 managed probe controls
+
+Computer Use captured the native Wails development System controls, running task, and completed CPU/GPU result inline.
+Stable state names are `wails-system-managed-probes-idle`, `wails-system-managed-probes-running`, and `wails-system-managed-probes-completed`.
+No PNG artifacts with these names were exported.
+Follow [the reproduction steps](../../desktop-debugging.md#reproduce-managed-probe-captures).
+The display measured 2560×1440 logical pixels and 5120×2880 physical pixels at 2× scale.
+The usable bounds were `(81,30,2479,1410)`; the content viewport measured 1279×820 without horizontal overflow.
+The [repair receipt](../../managed-probe-button-20261107.md) records runtime provenance and final verification.
+The clean installed `411049c` app also has inline captures of the completed probe task and restored healthy embedding runners.
+The preceding dimensions describe the development inspector measurement.
 
 ## October 29 Wails native coverage
 
@@ -119,3 +194,113 @@ private chat text, and personal paths. Use an isolated application home or
 temporary rendered-text redaction without changing persisted application data.
 
 Do not add transient filenames. Replace the stable file for an existing state.
+
+## November 7 maintenance captures
+
+The following files are current maintenance evidence:
+
+- `wails-chat-maintenance.png`: native Wails Chat, retained draft, and generation settings.
+- `wails-palette-maintenance.png`: native Wails palette showing the current theme action.
+- `tui-wu18-chat.png`: actual TUI model output with sessions, transcript, and retained draft.
+- `tui-wu18-modal.png`: actual TUI model output with the production confirmation overlay.
+
+The native host was macOS 27.2 on an Apple M2 Pro.
+The shell linked Wails 3.1.0 and loaded Vite at `http://127.0.0.1:5173`.
+The core used fixed port `9379` with `VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379`.
+The process used `G0LITELLAMA_DESKTOP_DEV=1` and a disposable application home.
+The private inspector build used `private_mac_apis` and `G0LITELLAMA_DESKTOP_INSPECTOR=1`.
+
+The logical display measured 2560×1440 pixels at 2× scale.
+The usable area measured 2479×1410 pixels at (81,30).
+The content viewport measured 1280×820 pixels without document overflow.
+The title chrome added approximately 32 logical pixels.
+The native inspector exported Chat from `.app-shell` and the palette from `body`.
+The PNG dimensions are 2562×1642 and 2562×1762 respectively.
+Export bounds differ from viewport bounds; neither PNG contains native chrome.
+The palette body export includes the skip link and omits compositor backdrop blur.
+Use the inline native window capture for the composited modal appearance.
+Computer Use also captured native windows and the rename dialog inline.
+These are distinct captures, not browser fixtures or historical Tauri evidence.
+
+Reproduce native Chat:
+
+1. Follow `docs/desktop-debugging.md` with a disposable application home.
+2. Open Chat.
+3. Create a session.
+4. Enter a disposable draft.
+5. Rename the session to `Maintenance chat`.
+6. Reload the webview and verify the session, draft, and connected service.
+7. Inspect `.app-shell` in the native WebKit Elements tab.
+8. Select Capture Screenshot and save `wails-chat-maintenance.png`.
+
+Reproduce the palette:
+
+1. Open Search workspaces and actions.
+2. Search for `theme`.
+3. Press Enter to cycle the theme.
+4. Reopen the palette and search for `theme`.
+5. Verify that Current choice matches the new theme.
+6. Inspect `body` and select Capture Screenshot.
+7. Save `wails-palette-maintenance.png`.
+
+These historical captures used the screenshot skill and `tui/` module at the recorded revision.
+Create a temporary test with a managed main runner, two sessions, a transcript, and an unsent draft.
+Write `Model.View().Content` at 140 columns and 40 rows.
+Open the production `openSetupConfirmation("factory-reset", "")` path for the modal capture.
+Verify that the modal blocks a background footer click without executing the reset.
+Render both ANSI files with `render_ansi_png.py --font-size 16 --padding 16`.
+Remove the temporary test and ANSI files after capture.
+The renderer used Menlo, Python 3.14.5, and Pillow 13.0.0.
+Both TUI PNGs measure 1432×832 pixels.
+They are deterministic model renders, not native Wails or interactive terminal captures.
+
+## November 7 media embedding captures
+
+Computer Use captured the live Wails embedding panel inline.
+The shell used `G0LITELLAMA_DESKTOP_DEV=1`, the private inspector build, Vite on port 5173, and core port 9379.
+The application home, user home, model folder, and LiteRT registry were disposable.
+The selected runner used real LiteRT-LM 0.19.1 and the verified EmbeddingGemma 2 model.
+The logical display measured 2560×1440 at 2× scale.
+WebKit reported usable bounds (81,30,2479,1410) and a 1280×820 content viewport.
+The native window measured 1279×851 logical pixels, including chrome.
+No horizontal document overflow was present.
+
+Inline captures cover the empty panel, selected image result, selected WAV result, and inline validation error.
+The image and WAV produced actual 768-dimensional vectors.
+Copy JSON announced successful completion.
+Authenticated reload retained the service connection and restored Retrieval benchmark as the default tool.
+No new native PNG export succeeded; no browser PNG is labeled as native evidence.
+
+Reproduce the native states:
+
+1. Start the documented Wails development shell with isolated application and user homes.
+2. Install the optional native EmbeddingGemma 2 model and its pinned runtime into that home.
+3. Launch the model with the embedding role and CPU backend.
+4. Open Benchmarks and select Embeddings.
+5. Capture the empty panel through Computer Use.
+6. Select Google's Golden Gate PNG through the native file dialog.
+7. Create the embedding and capture its selected file, model, dimensions, and JSON.
+8. Clear the selected file.
+9. Select the normalized mono 16 kHz spoken-poem WAV from the physical receipt.
+10. Create the embedding and capture its result.
+11. Clear the files and leave the text empty.
+12. Create an embedding and capture the inline validation error.
+13. Reload the webview and confirm the authenticated service reconnects.
+14. Quit through the native application menu.
+15. Confirm process and listener cleanup through terminal inspection.
+
+Do not inspect the stopped application binding after Quit; it can automatically relaunch the bundle.
+The execution receipt records the relaunch audit from this run.
+
+`tui-embeddinggemma2-launch.png` is a deterministic TUI render, not a native Wails capture.
+It measures 1675×876 pixels from actual `Model.View().Content` at 149 columns by 40 rows.
+It uses Menlo at 18 pixels, 18-pixel padding, and the existing `win98` palette.
+The fixture feeds actual catalog metadata and an actual `launch.BuildPlan` result into the model.
+Its executable is the fixture path `/runtime/llama-server`; no runtime starts.
+The visible header says “Fixture only; no inference”.
+The temporary Go test and ANSI file were removed after rendering.
+The separate rendered TUI suite passed all 47 tests.
+
+Reproduce the deterministic render with the model screenshot skill and the declared catalog/planner fixture.
+Use the renderer with `--font-size 18 --padding 18`.
+Its SHA-256 is `bbf53fb430dd77ebb7b4940b97418a8a55854ca7172a97493feb0edd4e37821c`.

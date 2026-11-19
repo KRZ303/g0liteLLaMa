@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import type { ApiClient } from '../../lib/api';
   import type { Task, WorkspaceSnapshot } from '../../lib/workspace';
+  import Storage from './Storage.svelte';
   import {
     deleteModel,
     deleteRuntime,
@@ -11,16 +12,16 @@
     modelMatches,
     readResources,
     resourceTask,
+    resourceTaskActive as active,
     resourceTaskDetail,
     selectRuntime,
-    updateHost,
+    storageSettings,
     type ModelResource,
     type ResourceState,
     type RuntimeCandidate,
   } from './resources';
 
   type Tone = 'neutral' | 'success' | 'warning' | 'danger';
-  type PathField = 'applicationHome' | 'modelFolder';
 
   let {
     api,
@@ -28,6 +29,7 @@
     focusRuntime = '',
     taskBusy,
     onBrowse,
+    onQuit,
     onCancelTask,
     onRefresh,
     onActivity,
@@ -38,20 +40,17 @@
     focusRuntime?: string;
     taskBusy: Readonly<Record<string, boolean>>;
     onBrowse?: () => Promise<string | null>;
+    onQuit?: () => Promise<void>;
     onCancelTask: (id: string) => void;
     onRefresh: () => Promise<void>;
     onActivity: (message: string, tone: Tone) => void;
     onAnnounce: (message: string) => void;
   } = $props();
 
-  const defaultModelIDs = ['gemma4-litert', 'qwen3-embedding-iq4-mungert', 'qwen3-reranker-q4km'];
   let resources = $state<ResourceState>();
   let loading = $state(true);
   let loadError = $state('');
   let loadEpoch = 0;
-  let applicationPath = $state('');
-  let modelPath = $state('');
-  let pathBusy = $state<PathField>();
   let runtimeBusy = $state<Record<string, boolean>>({});
   let modelBusy = $state<Record<string, boolean>>({});
   let errors = $state<Record<string, string>>({});
@@ -73,15 +72,11 @@
   const tasks = (): readonly Task[] => snapshot?.tasks ?? [];
   const runtimeTask = (candidate: RuntimeCandidate) => resourceTask(tasks(), `runtimeInstalls.${candidate.key}`);
   const modelTask = (model: ModelResource) => resourceTask(tasks(), `models.${model.id}.download`);
-  const active = (task?: Task) => task?.status === 'pending' || task?.status === 'running';
   const visibleModels = () => (resources?.models ?? []).filter((model) => modelMatches(model, modelQuery, modelRole, modelRuntime, modelState));
   const selectedRuntimeCount = () => (resources?.runtimes ?? []).filter((candidate) => candidate.selected).length;
   const readyModelCount = () => (resources?.models ?? []).filter((model) => model.state === 'present').length;
   const sourceLabel = () => nextcloudURL.trim() === '' ? 'Hugging Face · credentials from environment only' : 'Nextcloud public share · renderer memory only';
-  const storageSettings = () => resources === undefined ? [] : [
-    { field: 'applicationHome' as const, label: 'Application home', setting: resources.host.applicationHome },
-    { field: 'modelFolder' as const, label: 'Model folder', setting: resources.host.modelFolder },
-  ];
+  let settings = $derived(resources === undefined ? [] : storageSettings(resources.host));
 
   onMount(() => void load());
 
@@ -111,8 +106,6 @@
       const next = await readResources(api);
       if (epoch !== loadEpoch) return;
       resources = next;
-      applicationPath = next.host.applicationHome.savedNextStart;
-      modelPath = next.host.modelFolder.savedNextStart;
       loadError = '';
     } catch (error) {
       if (epoch === loadEpoch) {
@@ -126,38 +119,6 @@
       }
     } finally {
       if (epoch === loadEpoch) loading = false;
-    }
-  }
-
-  async function savePath(field: PathField, chosen?: string): Promise<void> {
-    if (api === undefined || pathBusy !== undefined) return;
-    const value = chosen ?? (field === 'applicationHome' ? applicationPath : modelPath);
-    pathBusy = field;
-    clearError(field);
-    try {
-      const host = await updateHost(api, field, value);
-      if (resources !== undefined) resources = { ...resources, host };
-      applicationPath = host.applicationHome.savedNextStart;
-      modelPath = host.modelFolder.savedNextStart;
-      onActivity(`${field === 'applicationHome' ? 'Application home' : 'Model folder'} saved for next start.`, 'success');
-      onAnnounce('Storage path saved for next start. Existing files were not moved.');
-    } catch (error) {
-      setError(field, message(error, 'Path could not be saved.'));
-    } finally {
-      pathBusy = undefined;
-    }
-  }
-
-  async function browse(field: PathField): Promise<void> {
-    clearError(field);
-    try {
-      const chosen = await onBrowse?.();
-      if (typeof chosen !== 'string' || chosen.trim() === '') return;
-      if (field === 'applicationHome') applicationPath = chosen;
-      else modelPath = chosen;
-      await savePath(field, chosen);
-    } catch (error) {
-      setError(field, message(error, 'Directory picker failed. Enter an absolute writable path or retry Browse.'));
     }
   }
 
@@ -248,7 +209,7 @@
 
   function selectModels(kind: 'defaults' | 'required'): void {
     selectedModels = (resources?.models ?? [])
-      .filter((model) => kind === 'required' ? model.required : defaultModelIDs.includes(model.id))
+      .filter((model) => kind === 'required' ? model.required : resources?.defaultSetupModelIDs.includes(model.id))
       .map((model) => model.id);
   }
 
@@ -314,9 +275,9 @@
   <section class="resource-summary" aria-label="Resource readiness">
     <article>
       <span>Storage</span>
-      <strong>{resources.host.applicationHome.restartRequired || resources.host.modelFolder.restartRequired ? 'Restart pending' : 'Current'}</strong>
-      <small>{resources.host.applicationHome.overrideActive || resources.host.modelFolder.overrideActive ? 'Active override' : 'Saved defaults effective'}</small>
-      <div class="kpi-meter" aria-hidden="true"><i style="width: 100%"></i></div>
+      <strong>{settings.some(({ setting }) => setting.restartRequired) ? 'Restart pending' : 'Current'}</strong>
+      <small>{settings.some(({ setting }) => setting.overrideActive) ? 'Active override' : 'Saved defaults effective'}</small>
+      <div class="kpi-meter" aria-hidden="true"><i style:width="100%"></i></div>
     </article>
     <article>
       <span>Runtimes</span>
@@ -332,22 +293,7 @@
     </article>
   </section>
 
-  <section class="resource-section storage-section" aria-labelledby="storage-title">
-    <header><div><p class="eyebrow">Next-start configuration</p><h2 id="storage-title">Storage</h2></div><span>No data movement</span></header>
-    {#each storageSettings() as item (item.field)}
-      <article class="path-card">
-        <div><h3>{item.label}</h3>{#if item.setting.restartRequired}<span class="status warning">Restart required</span>{:else}<span class="status">Current</span>{/if}</div>
-        <dl><div><dt>Current</dt><dd><code>{item.setting.current}</code></dd></div><div><dt>Saved next start</dt><dd><code>{item.setting.savedNextStart}</code></dd></div><div><dt>Source</dt><dd>{item.setting.source}{item.setting.overrideActive ? ' · active override' : ''}</dd></div></dl>
-        <form onsubmit={(event) => { event.preventDefault(); void savePath(item.field); }}>
-          <label><span>{item.label} path</span><input value={item.field === 'applicationHome' ? applicationPath : modelPath} oninput={(event) => item.field === 'applicationHome' ? applicationPath = event.currentTarget.value : modelPath = event.currentTarget.value} spellcheck="false" /></label>
-          {#if onBrowse !== undefined}<button type="button" onclick={() => void browse(item.field)}>Browse…</button>{/if}
-          <button class="btn-primary" type="submit" disabled={pathBusy !== undefined}>{pathBusy === item.field ? 'Saving…' : 'Save next start'}</button>
-        </form>
-        {#if errors[item.field]}<p class="operation-error" role="alert">{errors[item.field]} Choose an absolute writable directory, then retry.</p>{/if}
-      </article>
-    {/each}
-    <dl class="derived-paths"><div><dt>Database</dt><dd><code>{resources.host.database.path}</code><small>{resources.host.database.source}{resources.host.database.overrideActive ? ' override' : ''}</small></dd></div><div><dt>LiteRT runtimes</dt><dd><code>{resources.host.liteRTRuntimes.path}</code><small>{resources.host.liteRTRuntimes.source}</small></dd></div><div><dt>llama.cpp runtimes</dt><dd><code>{resources.host.llamaRuntimes.path}</code><small>{resources.host.llamaRuntimes.source}{resources.host.llamaRuntimes.overrideActive ? ' override' : ''}</small></dd></div><div><dt>Backend config</dt><dd><code>{resources.host.backendConfig.path}</code><small>{resources.host.backendConfig.source}{resources.host.backendConfig.overrideActive ? ' override' : ''}</small></dd></div></dl>
-  </section>
+  <Storage {api} bind:host={resources.host} showDerived {onBrowse} {onQuit} {onActivity} {onAnnounce} />
 
   <section class="resource-section" aria-labelledby="runtimes-title">
     <header><div><p class="eyebrow">Managed installations</p><h2 id="runtimes-title">Runtimes</h2></div><span>Go-owned filesystem operations</span></header>
@@ -355,7 +301,7 @@
       {#each resources.runtimes as candidate (candidate.key)}
         {@const task = runtimeTask(candidate)}
         <article class:runtime-focus={candidate.kind === focusRuntime} class="resource-card" data-runtime-kind={candidate.kind}>
-          <header><div><h3>{candidate.label}</h3><small>{candidate.platform} · {candidate.kind}/{candidate.backend} · {candidate.version}</small></div><span class:selected={candidate.selected}>{candidate.selected ? 'Selected' : candidate.installed ? 'Installed' : candidate.unavailableReason ? 'Unavailable' : 'Available'}</span></header>
+          <header><div><h3>{candidate.label}</h3><small>{candidate.platform} · {candidate.kind}/{candidate.backend} · {candidate.version}{#if candidate.recommended} · <strong class="recommended">Recommended</strong>{/if}</small></div><span class:selected={candidate.selected}>{candidate.selected ? 'Selected' : candidate.installed ? 'Installed' : candidate.unavailableReason ? 'Unavailable' : 'Available'}</span></header>
           <p><code>{candidate.targetFolder}</code></p><p>Update: {candidate.updateState}{candidate.unavailableReason ? ` · ${candidate.unavailableReason}` : candidate.missingPrerequisites?.length ? ` · needs ${candidate.missingPrerequisites.join(', ')}` : ''}</p>
           {#if task}<div class="resource-task"><strong>{task.status}</strong><span>{resourceTaskDetail(task)}</span>{#if task.progress?.percent !== undefined}<progress max="100" value={task.progress.percent}>{task.progress.percent}%</progress>{/if}</div>{/if}
           <div class="resource-actions">
@@ -399,5 +345,6 @@
 {/if}
 
 <style>
-  .resource-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:.65rem}.resource-summary article,.resource-section,.path-card{background:color-mix(in srgb,var(--surface) 92%,transparent);border-radius:var(--radius-surface);box-shadow:var(--edge)}.resource-card{background:var(--raised);border-radius:9px;box-shadow:var(--edge)}.resource-summary article{padding:.7rem .85rem;display:grid;gap:.15rem;animation:rise 360ms cubic-bezier(.16,1,.3,1) both}.resource-summary article:nth-child(2){animation-delay:45ms}.resource-summary article:nth-child(3){animation-delay:90ms}.resource-summary span,.resource-summary small,.resource-section header>span,.resource-card small{color:var(--muted)}.resource-summary span{font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}.resource-summary strong{font-size:1.05rem;font-weight:600}.kpi-meter{height:3px;background:var(--border);margin-top:.35rem;overflow:hidden;border-radius:1rem}.kpi-meter i{display:block;height:100%;background:var(--accent);transition:width 320ms cubic-bezier(.2,.8,.2,1)}.resource-refresh-error{display:flex;align-items:center;gap:.6rem;padding:.7rem;border-radius:9px;background:color-mix(in srgb,var(--danger) 9%,transparent);box-shadow:inset 2px 0 0 var(--danger);color:var(--danger)}.resource-refresh-error span{flex:1}.resource-section{margin-top:.8rem;padding:.9rem}.resource-section>header,.resource-card>header,.path-card>div{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}.resource-section>header{padding-bottom:.55rem;border-bottom:1px solid var(--hairline);margin-bottom:.7rem}.resource-section h2,.resource-card h3,.path-card h3{margin:.05rem 0;font-size:15px}.resource-card h3{font-size:13px}.path-card{margin-top:.7rem;padding:.8rem}.path-card dl,.derived-paths,.model-card dl{display:grid;gap:.3rem}.path-card dl div,.derived-paths div,.model-card dl div{display:grid;grid-template-columns:9rem minmax(0,1fr);gap:.75rem}.path-card dd,.derived-paths dd,.model-card dd{margin:0;min-width:0}.path-card dt,.derived-paths dt,.model-card dt{color:var(--muted)}.path-card code,.derived-paths code,.resource-card code,.resource-confirm code{overflow-wrap:anywhere;font-size:11px}.path-card form{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:.55rem;align-items:end}.path-card label,.model-source label,.model-tools label{display:grid;gap:.25rem;color:var(--muted);font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}.path-card input,.model-source input,.model-tools input,.model-tools select{min-height:34px;padding:0 .6rem;border:1px solid transparent;border-radius:var(--radius-control);color:var(--primary-text);background:var(--raised);box-shadow:var(--edge);font-size:12px;letter-spacing:0;text-transform:none}.status{padding:.15rem .5rem;border-radius:999px;background:var(--raised);color:var(--muted);font-size:10px;font-weight:600;letter-spacing:.05em;text-transform:uppercase}.status.warning{color:var(--warning)}.derived-paths{grid-template-columns:1fr 1fr;margin-top:.85rem}.derived-paths div{grid-template-columns:7rem 1fr}.derived-paths small{display:block;color:var(--muted)}.resource-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;margin-top:.7rem}.resource-card{padding:.8rem}.resource-card header>span{padding:.15rem .5rem;border-radius:999px;background:color-mix(in srgb,var(--canvas) 55%,transparent);font-size:10px;font-weight:600;letter-spacing:.05em;text-transform:uppercase}.resource-card header>span.selected{color:var(--success)}.resource-actions,.selection-actions{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.7rem}.resource-actions button,.selection-actions button,.path-card button,.model-source button{min-height:30px;padding:0 11px;border-radius:var(--radius-control);font-size:12px;font-weight:500}.resource-actions .danger,.resource-confirm .danger{color:var(--danger)}.resource-task{display:grid;grid-template-columns:auto 1fr;gap:.3rem .75rem;padding:.55rem;border-radius:8px;background:var(--raised);box-shadow:var(--edge)}.resource-task progress{grid-column:1/-1;width:100%}.model-source{display:grid;grid-template-columns:minmax(15rem,1fr) auto;gap:.55rem;align-items:end;padding:.7rem;border-radius:9px;background:var(--raised);box-shadow:var(--edge);margin-top:.7rem}.model-source p{grid-column:1/-1;margin:0;color:var(--muted);font-size:11px}.model-tools{display:grid;grid-template-columns:minmax(12rem,1fr) repeat(3,9rem);gap:.55rem;margin-top:.7rem}.model-card header label{display:flex;gap:.5rem;align-items:flex-start}.model-card header label span{display:grid}.model-card dl{grid-template-columns:1fr 1fr}.model-card dl div{grid-template-columns:auto 1fr}.resource-confirm{max-width:min(34rem,calc(100vw - 2rem));border:0;border-radius:14px;background:var(--raised);color:var(--text);padding:1rem;box-shadow:var(--shadow),var(--edge);z-index:20;animation:dialog-in 220ms cubic-bezier(.16,1,.3,1)}.resource-confirm::backdrop{background:var(--overlay);backdrop-filter:blur(4px);animation:fade-in 200ms ease}.resource-error{padding:.9rem;border-radius:9px;background:color-mix(in srgb,var(--danger) 9%,transparent);box-shadow:inset 2px 0 0 var(--danger)}@media(max-width:900px){.resource-summary,.resource-grid{grid-template-columns:1fr}.resource-refresh-error{align-items:flex-start;flex-direction:column}.resource-section{padding:.75rem}.path-card form,.model-source,.model-tools,.derived-paths{grid-template-columns:1fr}.path-card dl div,.derived-paths div{grid-template-columns:1fr}.model-card dl{grid-template-columns:1fr}.resource-section>header{flex-direction:column}.resource-section header>span{text-align:left}.model-source p{grid-column:1}}
+  .recommended { color: var(--success); }
+  .resource-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:.65rem}.resource-summary article,.resource-section{background:color-mix(in srgb,var(--surface) 92%,transparent);border-radius:var(--radius-surface);box-shadow:var(--edge)}.resource-card{background:var(--raised);border-radius:9px;box-shadow:var(--edge)}.resource-summary article{padding:.7rem .85rem;display:grid;gap:.15rem;animation:rise 360ms cubic-bezier(.16,1,.3,1) both}.resource-summary article:nth-child(2){animation-delay:45ms}.resource-summary article:nth-child(3){animation-delay:90ms}.resource-summary span,.resource-summary small,.resource-section header>span,.resource-card small{color:var(--muted)}.resource-summary span{font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}.resource-summary strong{font-size:1.05rem;font-weight:600}.kpi-meter{height:3px;background:var(--border);margin-top:.35rem;overflow:hidden;border-radius:1rem}.kpi-meter i{display:block;height:100%;background:var(--accent);transition:width 320ms cubic-bezier(.2,.8,.2,1)}.resource-refresh-error{display:flex;align-items:center;gap:.6rem;padding:.7rem;border-radius:9px;background:color-mix(in srgb,var(--danger) 9%,transparent);box-shadow:inset 2px 0 0 var(--danger);color:var(--danger)}.resource-refresh-error span{flex:1}.resource-section{margin-top:.8rem;padding:.9rem}.resource-section>header,.resource-card>header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}.resource-section>header{padding-bottom:.55rem;border-bottom:1px solid var(--hairline);margin-bottom:.7rem}.resource-section h2,.resource-card h3{margin:.05rem 0;font-size:15px}.resource-card h3{font-size:13px}.model-card dl{display:grid;gap:.3rem}.model-card dl div{display:grid;grid-template-columns:9rem minmax(0,1fr);gap:.75rem}.model-card dd{margin:0;min-width:0}.model-card dt{color:var(--muted)}.resource-card code,.resource-confirm code{overflow-wrap:anywhere;font-size:11px}.model-source label,.model-tools label{display:grid;gap:.25rem;color:var(--muted);font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}.model-source input,.model-tools input,.model-tools select{min-height:34px;padding:0 .6rem;border:1px solid transparent;border-radius:var(--radius-control);color:var(--primary-text);background:var(--raised);box-shadow:var(--edge);font-size:12px;letter-spacing:0;text-transform:none}.resource-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;margin-top:.7rem}.resource-card{padding:.8rem}.resource-card header>span{padding:.15rem .5rem;border-radius:999px;background:color-mix(in srgb,var(--canvas) 55%,transparent);font-size:10px;font-weight:600;letter-spacing:.05em;text-transform:uppercase}.resource-card header>span.selected{color:var(--success)}.resource-actions,.selection-actions{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.7rem}.resource-actions button,.selection-actions button,.model-source button{min-height:30px;padding:0 11px;border-radius:var(--radius-control);font-size:12px;font-weight:500}.resource-actions .danger,.resource-confirm .danger{color:var(--danger)}.resource-task{display:grid;grid-template-columns:auto 1fr;gap:.3rem .75rem;padding:.55rem;border-radius:8px;background:var(--raised);box-shadow:var(--edge)}.resource-task progress{grid-column:1/-1;width:100%}.model-source{display:grid;grid-template-columns:minmax(15rem,1fr) auto;gap:.55rem;align-items:end;padding:.7rem;border-radius:9px;background:var(--raised);box-shadow:var(--edge);margin-top:.7rem}.model-source p{grid-column:1/-1;margin:0;color:var(--muted);font-size:11px}.model-tools{display:grid;grid-template-columns:minmax(12rem,1fr) repeat(3,9rem);gap:.55rem;margin-top:.7rem}.model-card header label{display:flex;gap:.5rem;align-items:flex-start}.model-card header label span{display:grid}.model-card dl{grid-template-columns:1fr 1fr}.model-card dl div{grid-template-columns:auto 1fr}.resource-confirm{max-width:min(34rem,calc(100vw - 2rem));border:0;border-radius:14px;background:var(--raised);color:var(--text);padding:1rem;box-shadow:var(--shadow),var(--edge);z-index:20;animation:dialog-in 220ms cubic-bezier(.16,1,.3,1)}.resource-confirm::backdrop{background:var(--overlay);backdrop-filter:blur(4px);animation:fade-in 200ms ease}.resource-error{padding:.9rem;border-radius:9px;background:color-mix(in srgb,var(--danger) 9%,transparent);box-shadow:inset 2px 0 0 var(--danger)}@media(max-width:900px){.resource-summary,.resource-grid{grid-template-columns:1fr}.resource-refresh-error{align-items:flex-start;flex-direction:column}.resource-section{padding:.75rem}.model-source,.model-tools,.model-card dl{grid-template-columns:1fr}.resource-section>header{flex-direction:column}.resource-section header>span{text-align:left}.model-source p{grid-column:1}}
 </style>

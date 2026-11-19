@@ -10,6 +10,10 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 platform="$(uname -s)"
+if [[ "$platform" != Darwin ]]; then
+  echo "desktop lifecycle E2E: skipped: run this script on macOS or use desktop-lifecycle-e2e.ps1 on Windows"
+  exit 0
+fi
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/g0litellama-desktop-e2e.XXXXXX")"
 binary="$tmp/g0litellama-desktop"
 build_log="$tmp/build.log"
@@ -43,22 +47,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-platform_ready() {
-  case "$platform" in
-    Darwin)
-      command -v clang >/dev/null 2>&1 || return 1
-      xcrun --find clang >/dev/null 2>&1 || return 1
-      ;;
-    Linux)
-      command -v pkg-config >/dev/null 2>&1 || return 1
-      pkg-config --exists gtk4 webkitgtk-6.0 2>/dev/null || return 1
-      ;;
-    *) return 1 ;;
-  esac
-}
-
 command -v go >/dev/null 2>&1 || skip "the Go toolchain is not installed"
-platform_ready || skip "the Wails platform libraries are not installed on $platform"
+xcrun --find clang >/dev/null 2>&1 || skip "the macOS build toolchain is not installed"
 
 echo "desktop lifecycle E2E: building the shell from source"
 if ! (cd "$root/desktop/wails" && GOWORK=off go build -tags production -trimpath -o "$binary" .) >"$build_log" 2>&1; then
@@ -71,7 +61,7 @@ if ! (cd "$root/desktop/wails" && GOWORK=off go build -tags production -trimpath
 fi
 [[ -x "$binary" ]] || die "the desktop shell binary is missing"
 
-G0LITELLAMA_HOME="$tmp/home" G0LITELLAMA_BACKGROUND_TEST=1 "$binary" >"$log" 2>&1 &
+G0LITELLAMA_HOME="$tmp/home" G0LITELLAMA_DB_PATH="$tmp/home/state.db" G0LITELLAMA_BACKGROUND_TEST=1 "$binary" >"$log" 2>&1 &
 pid=$!
 
 url=""
@@ -90,10 +80,7 @@ if [[ -z "$url" ]]; then
   die "the desktop core did not report a loopback listener"
 fi
 
-case "$url" in
-  http://127.0.0.1:*|http://\[::1\]:*) ;;
-  *) die "the core reported a non-loopback origin: $url" ;;
-esac
+[[ "$url" == http://127.0.0.1:9379 ]] || die "the core reported an unexpected origin: $url"
 port="${url##*:}"
 echo "desktop lifecycle E2E: core listening at $url"
 
@@ -118,10 +105,14 @@ if command -v lsof >/dev/null 2>&1; then
   }
   echo "$listeners" | grep -q "127.0.0.1:$port" || die "the listener does not own $url"
 elif command -v curl >/dev/null 2>&1; then
-  curl -fsS -o /dev/null --max-time 2 "$url/g0litellama/v1/health" || true
   echo "desktop lifecycle E2E: lsof is missing; listener count was not asserted"
 else
   echo "desktop lifecycle E2E: lsof and curl are missing; listener count was not asserted"
+fi
+
+if command -v curl >/dev/null 2>&1; then
+  curl -fsS -o /dev/null --max-time 2 "$url/g0litellama/v1/health" || die "public health did not respond"
+  [[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "$url/g0litellama/v1/status")" == 401 ]] || die "the core did not reject unauthenticated status"
 fi
 
 if grep -qE '(^panic:|^fatal error:|goroutine [0-9]+ \[running\]:)' "$log"; then

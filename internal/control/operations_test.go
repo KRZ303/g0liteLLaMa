@@ -431,6 +431,8 @@ type blockingStatePathRuntimeInstaller struct {
 	once    sync.Once
 }
 
+func (i *blockingStatePathRuntimeInstaller) UVState() string { return "first-install" }
+
 func (i *blockingStatePathRuntimeInstaller) List(context.Context) ([]runtimeinstaller.Candidate, error) {
 	return []runtimeinstaller.Candidate{{Key: "macos-arm64"}}, nil
 }

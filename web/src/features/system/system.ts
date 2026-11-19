@@ -48,7 +48,11 @@ export async function readSystem(api: ApiClient): Promise<SystemState> {
 
 export function startProbe(api: ApiClient, markFailed: boolean): Promise<TaskMutation> {
   return api.request('/g0litellama/v1/backend-probes', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ markFailed }),
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      managed: [{ runtime: 'litert', backend: 'cpu' }, { runtime: 'litert', backend: 'gpu' }],
+      markFailed,
+    }),
   });
 }
 

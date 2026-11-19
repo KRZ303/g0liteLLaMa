@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+printf '%s\n' 'This script writes probe results for the E2E suite. The app does not read them.'
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 config_path="${RUNTIME_BACKEND_CONFIG:-$repo_root/runtime-config/backends.json}"
 litert_test_model="${LITERT_TEST_MODEL:-}"

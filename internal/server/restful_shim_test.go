@@ -156,10 +156,10 @@ func TestRESTChatPatchAndTUIRevisionConflictPreserveCanonicalSession(t *testing.
 	stale := uint64(1)
 	_, err := bus.Dispatch(context.Background(), store.ActionEnvelope{Type: store.ActionTypeUpdateChatSession, Source: store.SourceTUI, Payload: store.MustPayload(store.UpdateChatSessionPayload{ID: "s", ExpectedRevision: &stale, Messages: nil})})
 	if !errors.Is(err, store.ErrChatRevisionConflict) {
-		t.Fatalf("stale TUI error = %v", err)
+		t.Fatalf("stale action error = %v", err)
 	}
 	if got := bus.State().Chat.Sessions["s"]; len(got.Messages) != 1 || got.Draft != "browser" {
-		t.Fatalf("stale TUI update changed state: %#v", got)
+		t.Fatalf("stale action changed state: %#v", got)
 	}
 
 	recorder = httptest.NewRecorder()
@@ -336,7 +336,16 @@ func TestRESTReadsUseStateProjections(t *testing.T) {
 	}).Handler()
 
 	assertSameJSON(t, handler, "/g0litellama/v1/runners", "/g0litellama/v1/state/runners")
-	assertSameJSON(t, handler, "/g0litellama/v1/models", "/g0litellama/v1/state/models")
+	var restModels, projectedModels store.ModelsState
+	if err := json.Unmarshal(getJSONBody(t, handler, "/g0litellama/v1/models"), &restModels); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(getJSONBody(t, handler, "/g0litellama/v1/state/models"), &projectedModels); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restModels, projectedModels) {
+		t.Fatal("the model route and the state projection returned different entries")
+	}
 }
 
 func TestRESTShimDoesNotChangeOpenAIV1Proxy(t *testing.T) {

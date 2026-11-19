@@ -25,6 +25,8 @@ const runner = {
   modelId: 'qwen-main',
 };
 
+/** @param {Partial<import('./chat').ChatSession>} overrides
+ * @returns {import('./chat').ChatSession} */
 function session(overrides = {}) {
   return {
     id: 'chat-1',
@@ -38,6 +40,7 @@ function session(overrides = {}) {
     runnerId: 'main-runner',
     stream: true,
     thinking: false,
+    reasoningEffort: '',
     thinkingText: '',
     showThinking: true,
     busy: false,
@@ -80,6 +83,7 @@ describe('chat workspace contracts', () => {
   });
 
   test('builds only an OpenAI body for the fixed typed route', () => {
+    const untrustedRunner = { ...runner, upstream: 'https://user:pass@example.test/v1?token=secret' };
     const body = buildChatCompletionRequest(session({
       systemPrompt: 'Be concise.',
       thinking: true,
@@ -93,7 +97,7 @@ describe('chat workspace contracts', () => {
         { role: 'assistant', content: 'failed answer', status: 'error' },
         { role: 'user', content: 'partial prompt', status: 'partial' },
       ],
-    }), { ...runner, upstream: 'https://user:pass@example.test/v1?token=secret' });
+    }), untrustedRunner);
     expect(body).toEqual({
       model: 'qwen-main',
       messages: [{ role: 'system', content: 'Be concise.' }, { role: 'user', content: 'Hello' }],
@@ -157,7 +161,7 @@ describe('chat workspace contracts', () => {
     const batcher = createStreamBatcher({
       schedule(callback, delay) {
         jobs.push({ callback, delay });
-        return jobs.length;
+        return /** @type {ReturnType<typeof setTimeout>} */ (/** @type {unknown} */ (jobs.length));
       },
       cancel(timer) { cancelled.add(timer); },
       onPaint(content, reasoning) { painted.push({ content, reasoning }); },
@@ -181,11 +185,14 @@ describe('chat workspace contracts', () => {
   });
 
   test('preserves a divergent remote turn and the active local partial turn on reconnect', () => {
+    /** @type {import('./chat').ChatMessage} */
     const base = { role: 'user', content: 'base', status: 'final' };
+    /** @type {import('./chat').ChatMessage[]} */
     const remoteTurn = [
       { role: 'user', content: 'remote prompt', status: 'final' },
       { role: 'assistant', content: 'remote answer', status: 'final' },
     ];
+    /** @type {import('./chat').ChatMessage[]} */
     const localTurn = [
       { role: 'user', content: 'local prompt', status: 'final' },
       { role: 'assistant', content: '', status: 'partial' },
@@ -268,6 +275,7 @@ describe('chat workspace contracts', () => {
   });
 
   test('removes only the pending local turn after a divergent remote turn', () => {
+    /** @type {import('./chat').ChatMessage[]} */
     const remote = [
       { role: 'user', content: 'base', status: 'final' },
       { role: 'user', content: 'remote prompt', status: 'final' },

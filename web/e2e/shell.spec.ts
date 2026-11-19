@@ -1,8 +1,9 @@
 import { appendFile, mkdir } from 'node:fs/promises';
 
 import { expect, test, type Page, type Route } from '@playwright/test';
+import type { RuntimeCandidate, UVState } from '../src/features/resources/resources';
 
-type HealthReply = 'online' | 'offline' | 'unauthorized' | 'degraded' | 'invalid';
+type HealthReply = 'online' | 'offline' | 'degraded' | 'invalid';
 
 const backendOrigin = 'http://127.0.0.1:4174';
 const frontendOrigin = 'http://127.0.0.1:4173';
@@ -61,6 +62,7 @@ interface WorkspaceOptions {
 	 chatRuntime?: 'litert' | 'llamacpp';
   failAction?: string;
   modelState?: string;
+  setupFresh?: boolean;
   removeOnClose?: boolean;
   sseAction?: { id: string; type: string; source: string; payload?: unknown };
   sseUniqueRevisions?: boolean;
@@ -82,6 +84,7 @@ async function mockHealth(
   replies: HealthReply[] = ['online'],
   delayAfterFirstMs = 0,
 ): Promise<void> {
+  await mockAccount(page);
   let call = 0;
   await page.route(`${backendOrigin}/g0litellama/v1/health`, async (route) => {
     const reply = replies[Math.min(call, replies.length - 1)];
@@ -93,7 +96,7 @@ async function mockHealth(
       await route.abort('connectionfailed');
       return;
     }
-    const status = reply === 'unauthorized' ? 401 : reply === 'degraded' ? 503 : 200;
+    const status = reply === 'degraded' ? 503 : 200;
     const body =
       reply === 'online'
         ? { ok: true }
@@ -112,11 +115,23 @@ async function mockHealth(
   });
 }
 
+async function mockAccount(page: Page, authorize: () => boolean = () => true): Promise<void> {
+  await page.route(`${backendOrigin}/g0litellama/v1/account`, (route) => {
+    const authorized = authorize();
+    return route.fulfill({
+      status: authorized ? 200 : 401,
+      headers: { 'access-control-allow-origin': frontendOrigin, 'access-control-allow-credentials': 'true' },
+      json: authorized ? { configured: true, username: 'operator' } : { error: 'unauthorized' },
+    });
+  });
+}
+
 async function installMockWebSocket(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const host = window as typeof window & {
       __wsConnections: number;
       __emitLog: (entry: unknown) => void;
+      __emitStatus: () => void;
       __disconnectWS: () => void;
     };
     const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; onclose: (() => void) | null }> = [];
@@ -141,6 +156,7 @@ async function installMockWebSocket(page: Page): Promise<void> {
       close() { this.readyState = 3; }
     }
     host.__emitLog = (entry) => sockets.at(-1)?.onmessage?.({ data: JSON.stringify({ type: 'log', entry }) });
+    host.__emitStatus = () => sockets.at(-1)?.onmessage?.({ data: JSON.stringify({ type: 'status', status: {} }) });
     host.__disconnectWS = () => sockets.at(-1)?.onclose?.();
     Object.defineProperty(window, 'WebSocket', { configurable: true, value: MockWebSocket });
   });
@@ -220,8 +236,15 @@ async function mockWorkspace(page: Page, options: WorkspaceOptions = {}) {
     { runtime: 'llamacpp', backend: 'openvino', state: 'unknown', reason: 'OpenVINO support was not reported.', sources: ['fixture'] },
     { runtime: 'litert', backend: 'cpu', state: 'available', reason: 'fixture', sources: ['fixture'] },
   ], doctorMessages: [] }));
-  await page.route(`${backendOrigin}/g0litellama/v1/state/runners`, (route) => { calls.runners += 1; return json(route, runnerState); });
-  await page.route(`${backendOrigin}/g0litellama/v1/state/models`, (route) => json(route, { models: [{ id: 'qwen-main', role: 'main', runtime: 'llamacpp', state: options.allRecoveryFailures ? 'missing' : options.modelState ?? 'present', required: true }] }));
+  await page.route(`${backendOrigin}/g0litellama/v1/state/runners`, (route) => {
+    calls.runners += 1;
+    return json(route, options.setupFresh ? {
+      runners: [{ id: 'main-litert', role: 'main', runtime: 'litert', backend: 'cpu', state: 'external', launch: false, implicit: true, health: 'unknown' }],
+      routes: { main: 'main-litert' },
+    } : runnerState);
+  });
+  await page.route(`${backendOrigin}/g0litellama/v1/state/models`, (route) => json(route, { models: [{ id: 'qwen-main', role: 'main', runtime: 'llamacpp', state: options.allRecoveryFailures || options.setupFresh ? 'missing' : options.modelState ?? 'present', required: true }] }));
+  await page.route(`${backendOrigin}/g0litellama/v1/runtime-installs`, (route) => json(route, { candidates: [{ key: 'macos-arm64', kind: 'llamacpp', label: 'llama.cpp Metal', installed: true }] }));
   await page.route(`${backendOrigin}/g0litellama/v1/tasks/**`, async (route) => {
     calls.tasks += 1;
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
@@ -414,7 +437,7 @@ async function mockWorkspace(page: Page, options: WorkspaceOptions = {}) {
           session.messages.push({ role: 'assistant', content: 'Remote SSE update.', status: 'final' });
         }
       }
-      action = { id: 'remote-chat-update', type: 'chat:update-session', source: 'tui', payload: { id: 'chat-1' } };
+      action = { id: 'remote-chat-update', type: 'chat:update-session', source: 'api', payload: { id: 'chat-1' } };
       revision = 3;
     }
     await route.fulfill({ status: 200, contentType: 'text/event-stream', headers: { 'access-control-allow-origin': frontendOrigin, 'access-control-allow-credentials': 'true', 'X-G0LiteLLaMa-Event-Stream-Mode': 'replayable' }, body: `event: event\ndata: ${JSON.stringify({ action, revision })}\n\n` });
@@ -465,7 +488,7 @@ async function mockLaunch(
     left.runtime === right.runtime && left.backend === right.backend && left.device === right.device && left.role === right.role;
   const discovery = {
     runtimes: [
-      { id: 'litert', label: 'LiteRT-LM', installed: true, ready: true, supportedRoles: ['main'], backends: ['cpu', 'gpu'], error: '' },
+      { id: 'litert', label: 'LiteRT-LM', installed: true, ready: true, supportedRoles: ['main', 'embedding'], backends: ['cpu', 'gpu'], error: '' },
       { id: 'llamacpp', label: 'llama.cpp', installed: true, ready: true, supportedRoles: ['main', 'embedding', 'reranking'], backends: ['cpu', 'metal', 'cuda12', 'vulkan', 'openvino'], error: '' },
       { id: 'missing', label: 'Missing runtime', installed: false, ready: false, supportedRoles: ['main'], backends: [], error: 'Install this runtime first.' },
     ],
@@ -482,6 +505,9 @@ async function mockLaunch(
     models: [
       { id: 'qwen-main', filename: 'qwen-main.gguf', targetPath: '/models/qwen-main.gguf', runtime: 'llamacpp', role: 'main', state: 'present', required: true },
       { id: 'gemma-main', filename: 'gemma-main.litertlm', targetPath: '/models/gemma-main.litertlm', runtime: 'litert', role: 'main', state: 'present', required: true },
+      { id: 'embeddinggemma2-litert', filename: 'embeddinggemma-2-740m.litertlm', targetPath: '/models/embeddinggemma-2-740m.litertlm', runtime: 'litert', role: 'embedding', state: 'present', required: false, inputModalities: ['text', 'image', 'audio'] },
+      { id: 'embeddinggemma2-440m-litert', filename: 'embeddinggemma-2-text-vision-440m.litertlm', targetPath: '/models/embeddinggemma-2-text-vision-440m.litertlm', runtime: 'litert', role: 'embedding', state: 'present', required: false, inputModalities: ['text', 'image'] },
+      { id: 'embeddinggemma2-270m-litert', filename: 'embeddinggemma-2-text-270m.litertlm', targetPath: '/models/embeddinggemma-2-text-270m.litertlm', runtime: 'litert', role: 'embedding', state: 'present', required: false, inputModalities: ['text'] },
       { id: 'qwen-embed', filename: 'qwen-embed.gguf', targetPath: '/models/qwen-embed.gguf', runtime: 'llamacpp', role: 'embedding', state: 'present', required: true },
       { id: 'qwen-rerank', filename: 'qwen-rerank.gguf', targetPath: '/models/qwen-rerank.gguf', runtime: 'llamacpp', role: 'reranking', state: 'present', required: true },
       { id: 'pending-main', filename: 'pending.gguf', targetPath: '/models/pending.gguf', runtime: 'llamacpp', role: 'main', state: 'downloading', required: false },
@@ -494,6 +520,8 @@ async function mockLaunch(
       { id: 'cpu-thread-count', runtime: 'litert', backends: [], roles: ['main', 'embedding'], short: '', long: '', kind: 'int', defaultText: 'upstream default', enums: [], description: 'CPU worker thread count.' },
 	  { id: 'speculative-decoding', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'bool', defaultText: 'upstream default', enums: [], description: 'LiteRT-LM speculative decoding mode.' },
 	  { id: 'audio-backend', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'enum', defaultText: 'upstream default', enums: ['cpu', 'gpu', 'npu'], description: 'Audio encoder backend.' },
+      { id: 'vision-on-cpu', runtime: 'litert', backends: ['gpu'], roles: ['embedding'], short: '', long: '', kind: 'bool', defaultText: 'off', enums: [], description: 'Keep the vision encoder on CPU.' },
+      { id: 'audio-on-cpu', runtime: 'litert', backends: ['gpu'], roles: ['embedding'], short: '', long: '', kind: 'bool', defaultText: 'off', enums: [], description: 'Keep the audio encoder on CPU.' },
 	  { id: 'thinking', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'bool', defaultText: 'upstream default', enums: [], description: 'Default thinking mode.' },
 	  { id: 'thinking-budget', runtime: 'litert', backends: [], roles: [], short: '', long: '', kind: 'int', defaultText: 'upstream default', enums: [], description: 'Default thinking token budget.' },
     ],
@@ -557,6 +585,8 @@ async function mockLaunch(
 		variant: selection.variant, modelId: selection.modelId, device: selection.device,
 		host: '127.0.0.1', port: plannedPort,
 		...(selection.runtime === 'litert' ? { litert: {
+			visionBackend: optionOverrides?.['vision-on-cpu'] === 'true' ? 'cpu' : selection.backend,
+			audioBackend: optionOverrides?.['audio-on-cpu'] === 'true' ? 'cpu' : selection.backend,
 			thinking: optionOverrides?.thinking === 'true',
 			speculativeDecoding: optionOverrides?.['speculative-decoding'] === 'true',
 			gpuDecodeStepsPerSync: 0,
@@ -609,7 +639,7 @@ async function mockLaunch(
   return { calls, discovery };
 }
 
-async function mockResources(page: Page, workspace: Awaited<ReturnType<typeof mockWorkspace>>) {
+async function mockResources(page: Page, workspace: Awaited<ReturnType<typeof mockWorkspace>>, fresh = false) {
   const json = async (route: Route, body: unknown, status = 200) => route.fulfill({
     status,
     contentType: 'application/json',
@@ -619,13 +649,17 @@ async function mockResources(page: Page, workspace: Awaited<ReturnType<typeof mo
   const host = {
     applicationHome: { current: '/Users/example/override-home', savedNextStart: '/Users/example/.g0liteLLaMa', source: 'environment', overrideActive: true, restartRequired: true },
     modelFolder: { current: '/Users/example/models current', savedNextStart: '/Volumes/Model Store', source: 'config', overrideActive: false, restartRequired: true },
+    runtimeFolder: { current: '/Users/example/override-home', savedNextStart: '/Users/example/.g0liteLLaMa', source: 'application home', overrideActive: false, restartRequired: true },
+    runtimeFolderFollowsApplicationHome: true,
+    liteRTCacheFolder: { current: '/Volumes/Override LiteRT Cache', savedNextStart: '/Users/example/.litert-lm', source: 'environment', overrideActive: true, restartRequired: false },
+    llamaCacheFolder: { current: '/Users/example/Library/Caches/llama.cpp', savedNextStart: '/Users/example/Library/Caches/llama.cpp', source: 'default', overrideActive: false, restartRequired: false },
     database: { path: '/Users/example/override-home/g0litellama.db', source: 'application home', overrideActive: false },
     liteRTRuntimes: { path: '/Users/example/override-home/litert-runtimes', source: 'application home', overrideActive: false },
     llamaRuntimes: { path: '/Volumes/Runtime Store', source: 'environment', overrideActive: true },
     backendConfig: { path: '/Users/example/override-home/runtime-config/backends.json', source: 'application home', overrideActive: false },
     configPath: '/Users/example/.g0liteLLaMa/config.json',
   };
-  const runtimes = [
+  const runtimes: RuntimeCandidate[] = [
     { key: 'litert-macos-arm64', kind: 'litert', backend: 'cpu', platform: 'darwin/arm64', version: '0.18.1', updateState: 'current', label: 'LiteRT-LM Apple Silicon', targetFolder: '/Users/example/override-home/litert-runtimes/litert-macos-arm64', sourcePackage: 'litert-lm==0.18.1', installed: true, selected: true, missingPrerequisites: [] },
     { key: 'macos-arm64', kind: 'llamacpp', backend: 'metal', platform: 'darwin/arm64', version: 'b11669', updateState: 'current', label: 'llama.cpp Metal', targetFolder: '/Volumes/Runtime Store/llama-macos-arm64', installed: true, selected: false, missingPrerequisites: [] },
     { key: 'macos-vulkan-arm64', kind: 'llamacpp', backend: 'vulkan', platform: 'darwin/arm64', version: 'latest', updateState: 'not-installed', label: 'llama.cpp Vulkan', targetFolder: '/Volumes/Runtime Store/llama-macos-vulkan-arm64', installed: false, selected: false, missingPrerequisites: [] },
@@ -646,6 +680,17 @@ async function mockResources(page: Page, workspace: Awaited<ReturnType<typeof mo
     modelDownloads: [] as Array<Record<string, unknown>>, modelDeletes: [] as Array<Record<string, unknown>>,
   };
   let failHostReadOnce = false;
+  const inventory = { candidates: runtimes, uvState: 'path' as UVState };
+  const defaultSetupModelIDs = models.map((model) => model.id);
+  runtimes[0].recommended = true;
+  runtimes[1].recommended = true;
+  if (fresh) {
+    for (const candidate of runtimes) { candidate.installed = false; candidate.selected = false; }
+    for (const model of models) { model.state = 'missing'; model.bytesDownloaded = 0; model.lastError = ''; }
+    for (const id of Object.keys(tasks)) delete tasks[id];
+    inventory.uvState = 'first-install';
+    await page.route(`${backendOrigin}/g0litellama/v1/state/models`, (route) => json(route, { models }));
+  }
 
   await page.route(`${backendOrigin}/g0litellama/v1/host-configuration`, async (route) => {
     if (route.request().method() === 'GET') {
@@ -657,7 +702,7 @@ async function mockResources(page: Page, workspace: Awaited<ReturnType<typeof mo
     }
     const body = route.request().postDataJSON() as Record<string, string>;
     calls.hostPatches.push(body);
-    for (const field of ['applicationHome', 'modelFolder'] as const) {
+    for (const field of ['applicationHome', 'modelFolder', 'runtimeFolder', 'liteRTCacheFolder', 'llamaCacheFolder'] as const) {
       if (body[field] !== undefined) {
         host[field].savedNextStart = body[field];
         host[field].restartRequired = host[field].current !== body[field];
@@ -665,7 +710,7 @@ async function mockResources(page: Page, workspace: Awaited<ReturnType<typeof mo
     }
     return json(route, host);
   });
-  await page.route(`${backendOrigin}/g0litellama/v1/runtime-installs`, (route) => json(route, { candidates: runtimes }));
+  await page.route(`${backendOrigin}/g0litellama/v1/runtime-installs`, (route) => json(route, inventory));
   await page.route(`${backendOrigin}/g0litellama/v1/runtime-installs/**`, async (route) => {
     const request = route.request();
     const parts = new URL(request.url()).pathname.split('/').filter(Boolean);
@@ -688,12 +733,12 @@ async function mockResources(page: Page, workspace: Awaited<ReturnType<typeof mo
     const activeTask = Object.values(tasks).find((task) => task.statePath === `runtimeInstalls.${key}` && (task.status === 'running' || task.status === 'pending'));
     if (activeTask !== undefined) return json(route, { code: 'conflict', error: 'runtime operation already active' }, 409);
     calls.runtimeInstalls.push(key);
-    candidate.installed = true;
+    if (!fresh) candidate.installed = true;
     const id = `runtime-${key}-${calls.runtimeInstalls.length}`;
     tasks[id] = { id, kind: 'runtimeInstall', status: 'running', statePath: `runtimeInstalls.${key}`, progress: { percent: 12, message: 'Runtime download started' }, events: [] };
     return json(route, { actionId: id, taskId: id, revision: 11 }, 202);
   });
-  await page.route(`${backendOrigin}/g0litellama/v1/models`, (route) => json(route, { models }));
+  await page.route(`${backendOrigin}/g0litellama/v1/models`, (route) => json(route, { models, defaultSetupModelIDs }));
   await page.route(`${backendOrigin}/g0litellama/v1/models/download`, async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
     const id = String(body.id ?? '');
@@ -713,7 +758,7 @@ async function mockResources(page: Page, workspace: Awaited<ReturnType<typeof mo
     for (const model of models) if (ids.includes(model.id)) { model.state = 'missing'; model.bytesDownloaded = 0; }
     return json(route, { models });
   });
-  return { calls, host, runtimes, models, tasks, failNextRead: () => { failHostReadOnce = true; } };
+  return { calls, host, runtimes, models, tasks, inventory, defaultSetupModelIDs, failNextRead: () => { failHostReadOnce = true; } };
 }
 
 async function openOnlineShell(page: Page, options: WorkspaceOptions = {}) {
@@ -787,7 +832,6 @@ async function installNativeDirectoryMock(page: Page, results: string[]) {
     calls.exchanges += 1;
     await page.context().addCookies([
       { name: 'g0litellama_session', value: nativeTestToken, url: backendOrigin, httpOnly: true, sameSite: 'Strict' },
-      { name: 'g0litellama_desktop', value: '1', url: backendOrigin, sameSite: 'Strict' },
     ]);
     await route.fulfill({ status: 204, headers });
   });
@@ -844,7 +888,7 @@ async function mockSystem(page: Page, workspace: Awaited<ReturnType<typeof mockW
     { confirmationId: 'recover-system', expiresAt: '2026-07-23T12:05:00Z', port: 9482, pid: 7331, command: 'llama-server [arguments redacted]', killable: true, reason: 'recognized runner' },
     { port: 9483, pid: 8112, command: 'python unrelated.py', killable: false, reason: 'executable_not_allowed' },
   ];
-  const calls = { probes: [] as boolean[], overrides: [] as Array<Record<string, unknown>>, recoveries: [] as string[], resets: 0 };
+  const calls = { probes: [] as Array<{ managed?: Array<{ runtime: string; backend: string }>; markFailed?: boolean }>, overrides: [] as Array<Record<string, unknown>>, recoveries: [] as string[], resets: 0 };
   let failReset = false;
   let failRecovery = false;
   const tasks = workspace.state.tasks.items as Record<string, Record<string, unknown>>;
@@ -862,7 +906,7 @@ async function mockSystem(page: Page, workspace: Awaited<ReturnType<typeof mockW
     return json(route, { runtime: body.runtime, backend: body.backend, override: backend.operatorOverride, revision: readiness.revision });
   });
   await page.route(`${backendOrigin}/g0litellama/v1/backend-probes`, async (route) => {
-    const body = route.request().postDataJSON() as { markFailed?: boolean }; calls.probes.push(body.markFailed === true);
+    const body = route.request().postDataJSON() as { managed?: Array<{ runtime: string; backend: string }>; markFailed?: boolean }; calls.probes.push(body);
     const id = `probe-${calls.probes.length}`; tasks[id] = { id, kind: 'backendProbe', status: 'running', statePath: 'backendProbes', progress: { percent: 10, message: body.markFailed ? 'Probe started; failures will be recorded' : 'Probe started' }, updatedAt: new Date().toISOString(), events: [] };
     return json(route, { actionId: id, taskId: id, revision: 8 }, 202);
   });
@@ -898,6 +942,176 @@ async function closeShellPanels(page: Page): Promise<void> {
   const logs = page.locator('.topbar').getByRole('button', { name: 'Close Activity & Logs' });
   if (await logs.isVisible()) await logs.click();
 }
+
+test('Setup shows all open steps and updates runtime and uv readiness', async ({ page }) => {
+  await installMockWebSocket(page);
+  await mockHealth(page);
+  const workspace = await mockWorkspace(page, { setupFresh: true });
+  const resources = await mockResources(page, workspace);
+  await mockLaunch(page, workspace);
+  for (const candidate of resources.runtimes) candidate.installed = false;
+  resources.inventory.uvState = 'first-install';
+  resources.runtimes[2].unavailableReason = 'Vulkan loader missing';
+
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/setup$/);
+  const storage = page.getByRole('region', { name: 'Storage' });
+  const checks = page.getByRole('region', { name: 'Checks' });
+  const steps = page.getByRole('region', { name: 'Steps' });
+  await expect(storage.getByRole('article')).toHaveCount(5);
+  const cache = storage.getByRole('article').filter({ has: page.getByRole('heading', { name: 'LiteRT-LM cache folder' }) });
+  await expect(cache.getByText('/Volumes/Override LiteRT Cache', { exact: true })).toBeVisible();
+  await expect(cache).toContainText('environment · active override');
+  await expect(storage).toContainText('probe results, and runtimes stored in this home.');
+  await expect(storage).toContainText('Run g0litellama set-password for the new home before the next start.');
+  await expect(storage.getByText('Restart the core to apply.')).toBeVisible();
+  await expect(storage.getByRole('button', { name: 'Quit', exact: true })).toHaveCount(0);
+  await expect(checks.getByText('Downloaded on the first LiteRT-LM install', { exact: true })).toBeVisible();
+  await expect(checks).toContainText('darwin arm64');
+  await expect(checks).toContainText('Vulkan loader missing');
+  await expect(steps.getByText('Open', { exact: true })).toHaveCount(3);
+
+  resources.runtimes[0].installed = true;
+  resources.inventory.uvState = 'path';
+  await page.reload();
+  await expect(checks.getByText('On the path', { exact: true })).toBeVisible();
+  const runtime = steps.getByRole('listitem').filter({ hasText: 'Install a runtime' });
+  const model = steps.getByRole('listitem').filter({ hasText: 'Download a model' });
+  await expect(runtime.getByText('Done', { exact: true })).toBeVisible();
+  await expect(steps.getByText('Open', { exact: true })).toHaveCount(2);
+
+  for (const step of [runtime, model]) {
+    await step.getByRole('button', { name: 'Open Resources' }).click();
+    await expect(page).toHaveURL(/\/resources$/);
+    await expect(storage.getByRole('article')).toHaveCount(5);
+    await page.getByRole('button', { name: 'Setup', exact: true }).click();
+  }
+  await steps.getByRole('button', { name: 'Open Launch' }).click();
+  await expect(page).toHaveURL(/\/launch$/);
+  await expect(page.getByLabel('Launch Runner workspace')).toBeVisible();
+});
+
+test('a complete setup opens Dashboard and remains reachable from navigation', async ({ page }) => {
+  await installMockWebSocket(page);
+  await mockHealth(page);
+  const workspace = await mockWorkspace(page);
+  const resources = await mockResources(page, workspace);
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Dashboard', exact: true, level: 1 })).toBeVisible();
+  await expect(page).toHaveURL(`${frontendOrigin}/`);
+  await page.getByRole('button', { name: 'Setup', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Steps' }).getByText('Done', { exact: true })).toHaveCount(3);
+
+  for (const candidate of resources.runtimes) candidate.installed = false;
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/setup$/);
+  await expect(page.getByRole('region', { name: 'Steps' }).getByText('Done', { exact: true })).toHaveCount(2);
+});
+
+test('Install recommended starts independent tasks, reattaches after reload, and retries only the failed model', async ({ page }, testInfo) => {
+  await installMockWebSocket(page);
+  await mockHealth(page);
+  const workspace = await mockWorkspace(page, { setupFresh: true });
+  const { calls, inventory, runtimes, models, tasks, defaultSetupModelIDs } = await mockResources(page, workspace, true);
+  models.push({ ...models[0], id: 'non-default-fixture' });
+  const publish = () => page.evaluate(() => (window as typeof window & { __emitStatus: () => void }).__emitStatus());
+
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/setup$/);
+  const recommended = page.getByRole('region', { name: 'Recommended', exact: true });
+  const steps = page.getByRole('region', { name: 'Steps' });
+  const checks = page.getByRole('region', { name: 'Checks' });
+  const install = recommended.getByRole('button', { name: 'Install recommended' });
+  await expect(recommended.getByText('Missing', { exact: true })).toHaveCount(5);
+  await expect(recommended).toContainText('2.2 GiB');
+  await expect(recommended).not.toContainText('non-default-fixture');
+  await expect(recommended).not.toContainText('llama.cpp Vulkan');
+  await recommended.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('browser-guided-install-fresh.png') });
+  await install.click();
+  await expect.poll(() => [...calls.runtimeInstalls].sort()).toEqual(['litert-macos-arm64', 'macos-arm64']);
+  await expect.poll(() => calls.modelDownloads.map((call) => String(call.id)).sort()).toEqual([...defaultSetupModelIDs].sort());
+  expect(Object.values(tasks)).toHaveLength(5);
+  await expect(recommended.getByText('Running', { exact: true })).toHaveCount(5);
+  await expect(install).toBeDisabled();
+
+  await page.reload();
+  await expect(recommended.getByText('Running', { exact: true })).toHaveCount(5);
+  await expect(install).toBeDisabled();
+  expect(calls.runtimeInstalls).toHaveLength(2);
+  expect(calls.modelDownloads).toHaveLength(3);
+
+  const gatedModel = models[0];
+  const gatedTask = Object.values(tasks).find((task) => task.statePath === `models.${gatedModel.id}.download`)!;
+  const failure = 'Hugging Face token is required for this gated model.';
+  gatedTask.status = 'failed';
+  gatedTask.error = failure;
+  gatedModel.state = 'error';
+  gatedModel.lastError = failure;
+  await publish();
+  const failed = recommended.getByRole('listitem').filter({ hasText: gatedModel.id });
+  await expect(failed.getByText('Failed', { exact: true })).toBeVisible();
+  await expect(failed.getByText(failure, { exact: true })).toBeVisible();
+  await expect(recommended.getByText('Running', { exact: true })).toHaveCount(4);
+
+  for (const task of Object.values(tasks)) if (task !== gatedTask) task.status = 'completed';
+  for (const candidate of runtimes) candidate.installed = candidate.recommended === true;
+  for (const model of models) if (model !== gatedModel && defaultSetupModelIDs.includes(model.id)) model.state = 'present';
+  inventory.uvState = 'managed';
+  await publish();
+  await expect(recommended.getByText('Installed', { exact: true })).toHaveCount(4);
+  await expect(checks.getByText('Managed copy present', { exact: true })).toBeVisible();
+  await expect(steps.getByText('Done', { exact: true })).toHaveCount(2);
+  await expect(steps.getByText('Open', { exact: true })).toHaveCount(1);
+  await recommended.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('browser-guided-install-partial-failure.png') });
+
+  await failed.getByRole('button', { name: `Retry ${gatedModel.id}` }).click();
+  await expect.poll(() => calls.modelDownloads.length).toBe(4);
+  expect(calls.modelDownloads.at(-1)).toEqual({ id: gatedModel.id, source: { type: 'huggingface' } });
+  expect(calls.runtimeInstalls).toHaveLength(2);
+  await expect(failed.getByText('Running', { exact: true })).toBeVisible();
+  const retryTask = Object.values(tasks).find((task) => task.statePath === gatedTask.statePath && task !== gatedTask)!;
+  retryTask.status = 'completed';
+  gatedModel.state = 'present';
+  await publish();
+  await expect(recommended.getByText('Installed', { exact: true })).toHaveCount(5);
+  await expect(install).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Resources', exact: true }).click();
+  const candidates = page.getByRole('region', { name: 'Runtimes', exact: true });
+  await expect(candidates.getByText('Recommended', { exact: true })).toHaveCount(2);
+});
+
+test('a startup data failure keeps landing pending until the checks can run', async ({ page }) => {
+  await installMockWebSocket(page);
+  await mockHealth(page);
+  const workspace = await mockWorkspace(page);
+  const resources = await mockResources(page, workspace);
+  for (const candidate of resources.runtimes) candidate.installed = false;
+  const headers = { 'access-control-allow-origin': frontendOrigin, 'access-control-allow-credentials': 'true' };
+  let failStatus = true;
+  let failRuntimes = true;
+  await page.route(`${backendOrigin}/g0litellama/v1/status`, (route) => failStatus
+    ? route.fulfill({ status: 503, headers, json: { error: 'Fixture status unavailable' } }) : route.fallback());
+  await page.route(`${backendOrigin}/g0litellama/v1/runtime-installs`, (route) => failRuntimes
+    ? route.fulfill({ status: 503, headers, json: { error: 'Fixture runtime inventory unavailable' } }) : route.fallback());
+
+  await page.goto('/');
+  const retry = page.getByRole('button', { name: 'Retry setup checks' });
+  await expect(page.getByText('Workspace data could not be loaded.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dashboard', level: 1 })).toHaveCount(0);
+  failStatus = false;
+  await retry.click();
+  await expect(page.getByText(/Setup checks could not be loaded:.*Fixture runtime inventory unavailable/)).toBeVisible();
+  failRuntimes = false;
+  await page.evaluate(() => (window as typeof window & { __emitStatus: () => void }).__emitStatus());
+  await expect(page).toHaveURL(/\/setup$/);
+  const runtimeStep = page.getByRole('region', { name: 'Steps' }).getByRole('listitem').filter({ hasText: 'Install a runtime' });
+  await expect(runtimeStep.getByText('Open', { exact: true })).toBeVisible();
+  await page.goto('/runners');
+  await expect(page.getByRole('heading', { name: 'Dashboard', level: 1 })).toBeVisible();
+});
 
 test('System screenshots show readiness and confirmation at supported landscape sizes', async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
@@ -996,11 +1210,18 @@ test('System handles probe lifecycle, overrides, restricted recovery, reset fail
   await expect(matrix.getByLabel('Effective state degraded')).toBeVisible();
   await expect(page.getByText('disk unavailable')).toBeVisible();
 
+  await expect(page.getByText('Both actions run managed LiteRT CPU and GPU probes with the selected runtime and default main model.')).toBeVisible();
   const cancel = page.getByRole('button', { name: 'Cancel probe' });
+  const cancellation = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/tasks/probe-visible/cancel'));
   await cancel.focus(); await page.keyboard.press('Enter');
+  await cancellation;
+  await expect.poll(() => system.tasks['probe-visible'].status).toBe('cancelled');
+  expect(system.calls.probes).toEqual([]);
   await expect(page.getByRole('button', { name: 'Run probes' })).toBeVisible();
   await page.getByRole('button', { name: 'Run and mark failed' }).click();
-  await expect.poll(() => system.calls.probes).toEqual([true]);
+  await expect.poll(() => system.calls.probes).toEqual([{
+    managed: [{ runtime: 'litert', backend: 'cpu' }, { runtime: 'litert', backend: 'gpu' }], markFailed: true,
+  }]);
   const activeTask = Object.values(system.tasks).find((task) => task.kind === 'backendProbe' && task.id !== 'probe-visible')!;
   activeTask.status = 'failed'; activeTask.progress = { percent: 32, message: 'stale progress' }; activeTask.error = 'Metal probe failed; inspect runtime path and retry'; activeTask.updatedAt = '2026-07-23T12:00:00Z';
   system.readiness.backends[2].probeState = 'missing'; system.readiness.backends[2].probeDetail = 'CPU probe failed'; system.readiness.backends[2].effectiveState = 'degraded'; system.readiness.backends[2].state = 'degraded';
@@ -1008,8 +1229,14 @@ test('System handles probe lifecycle, overrides, restricted recovery, reset fail
   await expect(page.locator('.probe-task')).toContainText('Metal probe failed; inspect runtime path and retry');
   await expect(page.locator('.probe-task')).not.toContainText('stale progress');
   await expect(matrix.getByText('CPU probe failed')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Cancel probe' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Run probes' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Run and mark failed' })).toBeEnabled();
   await page.getByRole('button', { name: 'Run probes' }).click();
-  await expect.poll(() => system.calls.probes).toEqual([true, false]);
+  await expect.poll(() => system.calls.probes).toEqual([
+    { managed: [{ runtime: 'litert', backend: 'cpu' }, { runtime: 'litert', backend: 'gpu' }], markFailed: true },
+    { managed: [{ runtime: 'litert', backend: 'cpu' }, { runtime: 'litert', backend: 'gpu' }], markFailed: false },
+  ]);
   const successTask = Object.values(system.tasks).find((task) => task.id === 'probe-2')!; successTask.status = 'completed'; successTask.progress = { percent: 100, message: 'All selected probes passed' }; successTask.updatedAt = '2026-07-23T13:00:00Z';
   system.readiness.backends[2].probeState = 'available'; system.readiness.backends[2].probeDetail = 'CPU probe passed'; system.readiness.backends[2].effectiveState = 'available'; system.readiness.backends[2].state = 'available';
   workspace.emitSSE({ id: 'probe-completed', type: 'task:complete', source: 'task', payload: { taskId: successTask.id } });
@@ -1051,7 +1278,7 @@ test('System handles probe lifecycle, overrides, restricted recovery, reset fail
   await expect(page.getByText('Service connected', { exact: true })).toBeVisible();
 });
 
-test('mounted Launch refreshes backend choices after a TUI override event', async ({ page }) => {
+test('mounted Launch refreshes backend choices after an API override event', async ({ page }) => {
   await installMockWebSocket(page); await mockHealth(page);
   const workspace = await mockWorkspace(page);
   const launch = await mockLaunch(page, workspace);
@@ -1066,7 +1293,7 @@ test('mounted Launch refreshes backend choices after a TUI override event', asyn
   launch.discovery.defaultSelection.backend = 'cpu';
   launch.discovery.defaultSelection.variant = '';
   launch.discovery.defaultSelection.device = '';
-  workspace.emitSSE({ id: 'tui-override', type: 'backend:override', source: 'tui', payload: { runtime: 'llamacpp', backend: 'metal', override: 'disabled' } });
+  workspace.emitSSE({ id: 'api-override', type: 'backend:override', source: 'api', payload: { runtime: 'llamacpp', backend: 'metal', override: 'disabled' } });
   await expect.poll(() => launch.calls.discoveries).toBeGreaterThan(discoveries);
   await expect(backend).toHaveValue('');
   await expect(backend.locator('option[value="cpu"]')).toHaveCount(1);
@@ -1078,7 +1305,8 @@ test('Resources renders storage override and active download at supported landsc
   await openResources(page);
   await closeShellPanels(page);
   await expect(page.getByText('Restart required').first()).toBeVisible();
-  await expect(page.getByText('environment · active override')).toBeVisible();
+  const applicationHome = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Application home' }) });
+  await expect(applicationHome.getByText('environment · active override')).toBeVisible();
   await expect(page.locator('.resource-section').filter({ has: page.getByRole('heading', { name: 'Models' }) }).getByText('Verifying model bytes')).toBeVisible();
   await mkdir(resourceScreenshotDir, { recursive: true });
   await page.screenshot({ path: `${resourceScreenshotDir}/resources-full-hd.png`, fullPage: true, animations: 'disabled' });
@@ -1242,11 +1470,68 @@ test('desktop session survives reload without exposing the session cookie', asyn
   expect(native.selections[0].cookie).toContain(`g0litellama_session=${nativeTestToken}`);
 });
 
+test('desktop recovery retains native Quit after an invalid health response', async ({ page }) => {
+  await installNativeDirectoryMock(page, []);
+  await mockHealth(page, ['invalid']);
+  await page.goto(`/#g0token=${nativeTestToken}`);
+  await expect(page.getByRole('button', { name: 'Quit', exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Quit', exact: true })).toBeVisible();
+});
+
+test('requires account creation before the workspace loads', async ({ page }) => {
+  await installNativeDirectoryMock(page, []);
+  await installMockWebSocket(page);
+  await mockHealth(page);
+  const workspace = await mockWorkspace(page, { setupFresh: true });
+  const resources = await mockResources(page, workspace);
+  for (const candidate of resources.runtimes) candidate.installed = false;
+  let configured = false;
+  let prematureRequests = 0;
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (!configured && path.startsWith('/g0litellama/v1/') && !path.endsWith('/account') && !path.endsWith('/desktop/session')) {
+      prematureRequests += 1;
+    }
+  });
+  await page.route(`${backendOrigin}/g0litellama/v1/account`, async (route) => {
+    const headers = {
+      'access-control-allow-origin': frontendOrigin,
+      'access-control-allow-credentials': 'true',
+      'access-control-allow-headers': 'authorization',
+      'access-control-allow-methods': 'GET,OPTIONS',
+    };
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers });
+    } else {
+      await route.fulfill({ headers, json: configured ? { configured, username: 'operator' } : { configured } });
+    }
+  });
+  await page.goto(`/#g0token=${nativeTestToken}`);
+  await expect(page.getByRole('heading', { name: 'Create account' })).toBeVisible();
+  await expect(page.getByLabel('Password', { exact: true })).toHaveAccessibleDescription('Use at least 8 characters.');
+  await expect(page.getByRole('navigation', { name: 'Workspaces' })).toHaveCount(0);
+  expect(prematureRequests).toBe(0);
+
+  configured = true;
+  await page.reload();
+  await expect(page.getByText('Service connected', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Create account|Sign in/ })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/setup$/);
+  const storage = page.getByRole('region', { name: 'Storage' });
+  await expect(storage.getByRole('article')).toHaveCount(5);
+  await expect(storage.getByText('Start the app again to apply.')).toBeVisible();
+  await expect(storage.getByRole('button', { name: 'Quit', exact: true })).toBeVisible();
+  await expect(storage.getByText('Run g0litellama set-password', { exact: false })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Steps' }).getByText('Open', { exact: true })).toHaveCount(3);
+});
+
 test('keyboard-only navigation reaches every stable destination', async ({ page }) => {
   await openOnlineShell(page);
   for (const destination of [
     { name: 'Chat', description: 'Runner-targeted conversations' },
     { name: 'Benchmarks', description: 'Retrieval and latency evidence' },
+    { name: 'Setup', description: 'Storage folders, host checks, and first-run steps' },
     { name: 'Resources', description: 'Models, runtimes, and host resources' },
     { name: 'System', description: 'Service readiness and maintenance' },
     { name: 'Dashboard', description: 'Hardware, runtimes, models, and active routes' },
@@ -1480,6 +1765,75 @@ test('LiteRT advanced controls omit GPU decode tuning and save supported CPU thr
 	await input.fill('');
 	await expect.poll(() => fixture.launch.calls.plans.at(-1)?.optionOverrides).toEqual({});
 	await expect(launch.getByLabel('gpu-decode-steps-per-sync')).toHaveCount(0);
+});
+
+test('LiteRT embedding GPU controls preserve independent CPU choices across model and profile changes', async ({ page }) => {
+  const fixture = await openLaunchForRuntime(page, 'litert');
+  const launch = page.getByLabel('Launch Runner workspace');
+  await launch.getByLabel('Role', { exact: true }).selectOption('embedding');
+  await launch.getByLabel('Local model', { exact: true }).selectOption('embeddinggemma2-litert');
+  await launch.getByLabel('Backend', { exact: true }).selectOption('gpu');
+  await launch.getByText(/Advanced options/).click();
+  const vision = launch.getByRole('checkbox', { name: 'Keep the vision encoder on CPU.' });
+  const audio = launch.getByRole('checkbox', { name: 'Keep the audio encoder on CPU.' });
+  await expect(vision).not.toBeChecked();
+  await expect(audio).not.toBeChecked();
+  await expect.poll(() => fixture.launch.calls.planResponses.at(-1)).toMatchObject({
+    spec: { backend: 'gpu', litert: { visionBackend: 'gpu', audioBackend: 'gpu' } },
+  });
+
+  await vision.check();
+  await expect.poll(() => fixture.launch.calls.plans.at(-1)).toMatchObject({
+    optionOverrides: { 'vision-on-cpu': 'true' },
+  });
+  await expect.poll(() => fixture.launch.calls.planResponses.at(-1)).toMatchObject({
+    spec: { litert: { visionBackend: 'cpu', audioBackend: 'gpu' } },
+  });
+  await audio.focus();
+  await page.keyboard.press('Space');
+  await expect(audio).toBeChecked();
+  await expect.poll(() => fixture.launch.calls.planResponses.at(-1)).toMatchObject({
+    spec: { litert: { visionBackend: 'cpu', audioBackend: 'cpu' } },
+  });
+  await launch.getByLabel('Local model', { exact: true }).selectOption('embeddinggemma2-440m-litert');
+  await expect(vision).toBeChecked();
+  await expect(audio).toHaveCount(0);
+  await launch.getByLabel('Local model', { exact: true }).selectOption('embeddinggemma2-270m-litert');
+  await expect(vision).toHaveCount(0);
+  await expect(audio).toHaveCount(0);
+  await launch.getByLabel('Local model', { exact: true }).selectOption('embeddinggemma2-litert');
+  await expect(vision).toBeChecked();
+  await expect(audio).toBeChecked();
+
+  await vision.uncheck();
+  await expect.poll(() => fixture.launch.calls.planResponses.at(-1)).toMatchObject({
+    spec: { litert: { visionBackend: 'gpu', audioBackend: 'cpu' } },
+  });
+  await launch.getByRole('button', { name: 'Save profile' }).click();
+  await expect(launch.getByText('Selected profile saved.')).toBeVisible();
+  expect(fixture.launch.calls.profileSaves.at(-1)).toMatchObject({
+    runtime: 'litert', backend: 'gpu', role: 'embedding', modelId: 'embeddinggemma2-litert',
+    optionOverrides: { 'vision-on-cpu': 'false', 'audio-on-cpu': 'true' },
+  });
+  await launch.getByLabel('Backend', { exact: true }).selectOption('cpu');
+  await expect(vision).toHaveCount(0);
+  await expect(audio).toHaveCount(0);
+  await launch.getByLabel('Backend', { exact: true }).selectOption('gpu');
+  await expect(vision).not.toBeChecked();
+  await expect(audio).toBeChecked();
+
+  const savedProfile = fixture.launch.discovery.profiles.find((profile) => profile.runtime === 'litert' && profile.role === 'embedding');
+  expect(savedProfile).toBeDefined();
+  if (savedProfile === undefined) throw new Error('Saved embedding profile is missing');
+  savedProfile.optionOverrides = { 'vision-on-cpu': ' TRUE ', 'audio-on-cpu': ' On ' };
+  await page.getByRole('button', { name: 'Close launch modal' }).click();
+  await page.getByRole('button', { name: 'Launch LiteRT-LM' }).click();
+  await launch.getByLabel('Role', { exact: true }).selectOption('embedding');
+  await launch.getByLabel('Local model', { exact: true }).selectOption('embeddinggemma2-litert');
+  await launch.getByLabel('Backend', { exact: true }).selectOption('gpu');
+  await launch.getByText(/Advanced options/).click();
+  await expect(vision).toBeChecked();
+  await expect(audio).toBeChecked();
 });
 
 test('stale plans replan and successful task completion opens the exact new runner', async ({ page }) => {
@@ -1947,6 +2301,7 @@ test('chat abort marks partial output and a later stream continues while hidden'
   const composer = chat.getByLabel('Message');
   await composer.fill('abort this generation');
   await chat.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect.poll(() => fixture.calls.chatRequests.length).toBe(1);
   await chat.getByRole('button', { name: 'Abort', exact: true }).click();
   await expect(chat.getByRole('alert')).toContainText('partial output is marked interrupted');
   await expect(chat.locator('.chat-message.status-interrupted')).toBeVisible();
@@ -2052,6 +2407,8 @@ test('backend failures stay explicit while active route models remain selectable
   await mockHealth(page);
   await mockWorkspace(page, { backendState: 'missing', modelState: 'missing' });
   await page.goto('/');
+  await expect(page).toHaveURL(/\/setup$/);
+  await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
   await expect(page.locator('.runtime-ledger').filter({ hasText: 'llama.cpp' }).locator('li.muted')).toContainText('missing');
   await expect(page.locator('.runtime-ledger').filter({ hasText: 'llama.cpp' }).locator('li.unsupported')).toContainText('openvino');
   await expect(page.getByLabel('Main agent model').locator('option')).toHaveCount(2);
@@ -2063,6 +2420,8 @@ test('all runtime and runner failures stay visible without extra dashboard panel
   await mockHealth(page);
   await mockWorkspace(page, { allRecoveryFailures: true });
   await page.goto('/');
+  await expect(page).toHaveURL(/\/setup$/);
+  await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
   await expect(page.locator('.dashboard-tile')).toHaveCount(2);
   const runtimeRows = await page.locator('.runtime-ledger').evaluateAll((sections) =>
     sections.map((section) => section.getBoundingClientRect().top),
@@ -2609,7 +2968,10 @@ test('service disconnect reconnect and session expiry have recovery actions', as
   await expect(page.getByText('Service connected', { exact: true })).toBeVisible();
 
   const expired = await page.context().newPage();
-  await mockHealth(expired, ['unauthorized', 'online'], 100);
+  await mockHealth(expired);
+  await expired.addInitScript((origin) => sessionStorage.setItem('g0litellama.desktop.origin', origin), backendOrigin);
+  let exchanged = false;
+  await mockAccount(expired, () => exchanged);
   await expired.route(`${backendOrigin}/g0litellama/v1/desktop/session`, async (route) => {
     if (route.request().method() === 'OPTIONS') {
       await route.fulfill({
@@ -2624,6 +2986,7 @@ test('service disconnect reconnect and session expiry have recovery actions', as
       return;
     }
     expect(route.request().postDataJSON()).toEqual({ capability: 'one-time-capability' });
+    exchanged = true;
     await route.fulfill({
       status: 204,
       headers: {

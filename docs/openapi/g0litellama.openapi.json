@@ -3,60 +3,76 @@
   "info": {
     "title": "g0liteLLaMa API",
     "version": "0.3.0",
-    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic is transparent except for the documented main-model rerank adapter. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. Every non-empty disallowed Origin is rejected before route handling. TUI/headless modes retain the unauthenticated localhost compatibility contract. The desktop shell is a single in-process Wails host: it mints the session token itself, fails closed on persistence degradation, and accepts DesktopSessionBearer or DesktopSessionCookie authentication for native REST, SSE, WebSocket, and /v1 routes. The page exchanges its fragment token for an HttpOnly session cookie before starting API consumers. Initial WebSocket connections may offer g0session.<token>; reloaded documents use the cookie. An explicit Vite development origin must be exact HTTP loopback with the same host literal as the core listener."
+    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic is transparent except for the documented main-model rerank and canonical media embedding adapters. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, embeddings, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. A browser Origin must match the request Host or an explicitly configured origin. A headless core without embedded UI assets uses the two loopback Vite origins on port 5173 when no origins are configured. The desktop shell allows its configured Vite origin only in development mode. Other origins return 403 before route handling. Static UI, account login, and health are public. All other native control routes require a session and return 401 if it is missing or invalid. The /v1 proxy accepts an API key bearer or a session and strips credentials before forwarding. The HTTP and WebSocket proxy handlers return 400 before contacting a runner if the cleaned, decoded path falls outside /v1. Both modes refuse to serve if the resolved database cannot be locked, opened, or replayed. The desktop shell mints its in-process handoff token and exchanges it for an HttpOnly session cookie. A WebSocket handshake accepts the session cookie or a desktop session subprotocol."
   },
   "servers": [
     {
       "url": "http://127.0.0.1:9379",
-      "description": "Default TUI/headless listener. The desktop shell loads the ephemeral loopback origin the core announces when it starts listening."
+      "description": "Default listener and web UI origin for the headless core and desktop app."
     }
   ],
-  "x-g0litellama-mode-security": {
-    "tui-headless": "No authentication; loopback-only compatibility surface.",
-    "desktop": {
-      "security": [
-        {
-          "DesktopSessionBearer": []
-        },
-        {
-          "DesktopSessionCookie": []
-        }
-      ],
-      "appliesTo": "Native REST, SSE, WebSocket, and /v1 proxy routes. Static UI GET/HEAD and POST /g0litellama/v1/desktop/session are exempt. WebSocket clients authenticate with the HttpOnly session cookie or offer the token as the g0session.<token> subprotocol."
-    }
+  "security": [
+    { "SessionCookie": [] },
+    { "DesktopSessionBearer": [] }
+  ],
+  "x-g0litellama-access": {
+    "public": "Static UI, GET /g0litellama/v1/health, and POST /g0litellama/v1/account/login.",
+    "native": "All other native control endpoints require a session. A missing or invalid session returns structured 401. Desktop handoff and native commands require a desktop session.",
+    "proxy": "Every /v1 request requires a session or OpenAIAPIKeyBearer. A missing or invalid credential returns 401 with OpenAIError. The proxy handler rejects a cleaned, decoded path outside /v1 with 400.",
+    "websocket": "The upgrade accepts a session cookie or a desktop handoff token as the g0session.<token> subprotocol. Account routes are available over HTTP only."
   },
   "x-g0litellama-litert-embedding": {
-    "runtime": "Native LiteRT-LM 0.18.1 serves embeddinggemma2-litert. Legacy embeddinggemma-litert uses Core LiteRT CompiledModel (ai-edge-litert 2.2.0) with SentencePiece 0.2.2, run by the managed LiteRT-LM runtime Python as a supervisor-owned embedding server script.",
+    "runtime": "Native LiteRT-LM 0.19.2 serves the 270M, 440M, and 740M EmbeddingGemma 2 catalog models. Existing runners with direct .tflite paths retain the supervisor-owned legacy Core LiteRT server.",
     "route": "POST /v1/embeddings is proxied to the active embedding runner. Native EmbeddingGemma 2 preserves upstream request/response behavior, including zero usage counts meaning unavailable token accounting. Legacy seq512 inputs get BOS/EOS, truncation and padding.",
-    "model": "embeddinggemma2-litert: litert-community/embeddinggemma-2-740m-litert-lm, generic .litertlm with its own model identity; existing indexes need re-embedding before switching. embeddinggemma-litert: litert-community/embeddinggemma-300m seq512 mixed-precision .tflite plus its sentencepiece.model companion. The repository is gated; downloads need HF_TOKEN.",
-    "backends": "cpu or gpu for both models; only the legacy core LiteRT path forces FP32 because FP16 GPU math returns zero vectors for this model.",
+    "model": "embeddinggemma2-270m-litert, embeddinggemma2-440m-litert, and embeddinggemma2-litert (740M) are distinct .litertlm model identities. Re-embed existing indexes before switching models. The 300M embeddinggemma-litert model is retired from the catalog.",
+    "backends": "GPU embedding plans use GPU for the backbone and the vision/audio encoders present in the model. Set vision-on-cpu or audio-on-cpu in optionOverrides to true to keep that encoder on CPU. CPU plans use CPU throughout. The legacy Core LiteRT path forces FP32 on GPU.",
     "rerank": "Unsupported. LiteRT has no /v1/rerank endpoint, and dedicated LiteRT reranking runners are rejected.",
     "productionAvailability": "available"
+  },
+  "x-g0litellama-media-embedding": {
+    "schema": {"$ref": "#/components/schemas/MediaEmbeddingRequest"},
+    "models": {
+      "embeddinggemma2-gguf": ["text", "image", "audio", "video"],
+      "embeddinggemma2-litert": ["text", "image", "audio"],
+      "embeddinggemma2-270m-litert": ["text"],
+      "embeddinggemma2-440m-litert": ["text", "image"]
+    },
+    "request": "Canonical input is an ordered list of content wrappers. Each wrapper produces one joint embedding. llama.cpp preserves wrappers; LiteRT converts wrappers into nested content lists. Managed global routes freeze target, runtime, and model identity together. Canonical requests fill an omitted model from the selected runner and reject a different model, including a LiteRT backend suffix. Existing text and token inputs retain upstream behavior.",
+    "formats": "Use a catalog launch plan for managed embeddinggemma2-gguf; direct creation without a command returns 400. Explicit manual commands remain the caller's responsibility. CPU plans disable both text and projector offload. Inline base64 PNG/JPEG images, WAV audio, and MP4 video only. Reject remote and filesystem URLs. Validate MIME, strict base64, and format signatures before runtime decoding. LiteRT video returns 400. llama.cpp video requires FFmpeg and FFprobe, samples one frame per second, and embeds visual frames without automatic soundtrack extraction.",
+    "limits": {
+      "jsonBytes": 33554432,
+      "decodedBytes": 20971520,
+      "batchItems": 16,
+      "partsPerItem": 16,
+      "webSocketFrameBytes": 16777216,
+      "concreteResponseBytes": 1048576
+    },
+    "errors": "400 invalid media, unsupported model/runtime or input type for the selected model, or managed embeddinggemma2-gguf dimensions other than 768; 413 body or decoded input limit; 415 unsupported content type. WebSocket frame cap includes envelope and base64 overhead.",
+    "runtimeLimits": "Model-level context limits do not establish installed package limits. LiteRT keeps the vision/audio adapters on CPU even when their encoders run on GPU. Metadata declares inputs; it does not prove physical capability acceptance. No persistent index or media storage is added."
+  },
+  "x-g0litellama-web-ui": {
+    "origin": "The embedded web UI is served from the core listener in desktop and headless modes.",
+    "root": "GET or HEAD / serves the web UI entry document. Without -tags webassets, the server returns 503 with a message that the web UI is not embedded. API routes remain available."
   },
   "x-g0litellama-launch-modes": {
     "mutuallyExclusive": true,
     "packaging": "One installation and user-facing app/CLI may contain the g0litellama service executable plus the g0litellama-desktop companion executable. The companion links Wails and embeds the service; it starts no child process.",
     "modes": [
       {
-        "name": "tui",
-        "flag": "none",
-        "behavior": "Existing interactive Bubble Tea UI with lazy runner startup."
-      },
-      {
         "name": "headless",
         "flag": "--headless",
-        "behavior": "Existing automation mode with legacy default-runner startup."
+        "behavior": "Default for the standalone core and the Linux launcher. Requires an account created with g0litellama set-password. Serves the embedded web UI and starts the default runner. Pass -launch-runtime=false for a lazy start."
       },
       {
         "name": "desktop",
         "flag": "--desktop",
-        "behavior": "Locate and start g0litellama-desktop relative to the executable/application bundle before PATH, then exit."
+        "behavior": "Open the Wails desktop app on macOS or Windows. Linux reports the default headless UI address and exits with an error."
       }
     ],
     "desktopSession": {
-      "boot": "The shell calls g0litellama/pkg/desktopboot.Run in its own process on an ephemeral loopback port. There is no child service, readiness record, stdin shutdown, capability exchange, or session cookie.",
+      "boot": "The shell calls g0litellama/pkg/desktopboot.Run in its own process on 127.0.0.1:9379. The desktop shell starts no child process. The headless core can emit a readiness record for a supervising process.",
       "tokenHandoff": "The core mints one raw base64url token, keeps only its SHA-256 hash, and reports origin plus token to the shell in-process. The shell loads <origin>/#g0token=<token>; the page strips the fragment from history before its first request and keeps the token in memory.",
-      "authentication": "HTTP sends Authorization: Bearer <token>. A WebSocket handshake offers g0session.<token> as Sec-WebSocket-Protocol and the server echoes it on 101.",
+      "authentication": "The page exchanges the bearer token for an HttpOnly session cookie. HTTP and WebSocket accept the cookie; initial connections can use the bearer header or g0session.<token> WebSocket subprotocol.",
       "developmentOrigin": "G0LITELLAMA_DESKTOP_DEV=1 loads http://127.0.0.1:5173 and boots the core with that exact HTTP loopback origin allowed; the host literal must match the core listener."
     },
     "desktopNativeRoutes": "Conditional routes registered only while a native host is present: POST /g0litellama/v1/desktop/native/select-directory and POST /g0litellama/v1/desktop/native/quit. See x-g0litellama-desktop-native-routes."
@@ -65,7 +81,7 @@
     {
       "path": "/g0litellama/v1/desktop/native/select-directory",
       "method": "POST",
-      "registration": "Only when the desktop shell registers a native host. Unregistered in every TUI and headless boot.",
+      "registration": "Only when the desktop shell registers a native host. Unavailable in headless mode.",
       "authentication": "Desktop session required.",
       "requestBody": "Empty.",
       "responses": {
@@ -112,7 +128,7 @@
     {
       "path": "/g0litellama/v1/desktop/native/quit",
       "method": "POST",
-      "registration": "Only when the desktop shell registers a native host. Unregistered in every TUI and headless boot.",
+      "registration": "Only when the desktop shell registers a native host. Unavailable in headless mode.",
       "authentication": "Desktop session required.",
       "requestBody": "Empty.",
       "responses": {
@@ -142,7 +158,7 @@
     {
       "path": "/v1/embeddings",
       "role": "embedding",
-      "behavior": "Proxied to the active embedding runner. Managed LiteRT embeddings use native or legacy core LiteRT serving as documented in x-g0litellama-litert-embedding."
+      "behavior": "Proxied to the active embedding runner. Managed LiteRT embeddings use native or legacy core LiteRT serving as documented in x-g0litellama-litert-embedding. Canonical media uses x-g0litellama-media-embedding."
     },
     {
       "path": "/v1/rerank",
@@ -159,7 +175,7 @@
     "/g0litellama/v1/desktop/session": {
       "post": {
         "summary": "Establish the desktop browser session",
-        "description": "Registered only when a desktop session exists. The Wails shell posts Authorization: Bearer <session token> to establish an HttpOnly SameSite=Strict g0litellama_session cookie and a nonsecret g0litellama_desktop=1 marker, both host-only with Path=/. Returns 204 and Cache-Control: no-store. Reloaded documents authenticate through the cookie. Missing, invalid, and closed tokens return 401 without cookies. Compatibility sessions retain the bounded legacy one-time capability exchange. This route is unavailable through WebSocket api.request.",
+        "description": "Registered only when a desktop session exists. The Wails shell posts Authorization: Bearer <session token> to establish an HttpOnly SameSite=Strict g0litellama_session cookie with a host-only Path=/ scope. Returns 204 and Cache-Control: no-store. Reloaded documents authenticate through the cookie. Missing, invalid, and closed tokens return 401 without cookies. Compatibility sessions retain the bounded legacy one-time capability exchange. This route is unavailable through WebSocket api.request.",
         "security": [],
         "parameters": [
           {
@@ -185,10 +201,10 @@
         },
         "responses": {
           "204": {
-            "description": "The desktop session cookies were established. The response has no body and uses Cache-Control: no-store.",
+            "description": "The desktop session cookie was established. The response has no body and uses Cache-Control: no-store.",
             "headers": {
               "Set-Cookie": {
-                "description": "Host-only HttpOnly SameSite=Strict g0litellama_session cookie and nonsecret g0litellama_desktop=1 marker, with Path=/ and no persistent expiry.",
+                "description": "Host-only HttpOnly SameSite=Strict g0litellama_session cookie, with Path=/ and no persistent expiry.",
                 "schema": {
                   "type": "string"
                 }
@@ -207,10 +223,233 @@
         }
       }
     },
+    "/g0litellama/v1/account": {
+      "get": {
+        "summary": "Read account status and username",
+        "responses": {
+          "200": {
+            "description": "Account status. The authenticated desktop can read this before account creation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/PlainTextError"
+          },
+          "500": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        },
+        "description": "HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
+      },
+      "post": {
+        "summary": "Create the account from the desktop session",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountCredentials"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Account created."
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "A desktop session is required, or the Origin is forbidden."
+          },
+          "409": {
+            "description": "An account already exists."
+          },
+          "413": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "500": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        },
+        "description": "New passwords require at least eight Unicode code points. HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
+      }
+    },
+    "/g0litellama/v1/account/login": {
+      "post": {
+        "summary": "Create a login session",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountCredentials"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Login accepted.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Host-only HttpOnly SameSite=Strict g0litellama_session cookie with Path=/. Secure for TLS or an allowed HTTPS Origin matching Host.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/PlainTextError"
+          },
+          "413": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "500": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        },
+        "description": "HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
+      }
+    },
+    "/g0litellama/v1/account/logout": {
+      "post": {
+        "summary": "End the current login session",
+        "responses": {
+          "204": {
+            "description": "Login session ended.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Clears the session cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Requires a login session, or the Origin is forbidden."
+          }
+        },
+        "description": "HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
+      }
+    },
+    "/g0litellama/v1/account/password": {
+      "patch": {
+        "summary": "Change the password and end all login sessions",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountPasswordChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Password updated."
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The current password is invalid, or the Origin is forbidden."
+          },
+          "413": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "500": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        },
+        "description": "HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
+      }
+    },
+    "/g0litellama/v1/account/api-key": {
+      "get": {
+        "summary": "Read the API key",
+        "responses": {
+          "200": {
+            "description": "Current API key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAPIKey"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/PlainTextError"
+          },
+          "500": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        },
+        "description": "HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
+      },
+      "post": {
+        "summary": "Replace the API key",
+        "responses": {
+          "200": {
+            "description": "New API key. The old key is invalid immediately.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAPIKey"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/PlainTextError"
+          },
+          "500": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        },
+        "description": "HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
+      }
+    },
     "/g0litellama/v1/health": {
       "get": {
         "summary": "Read cheap local liveness",
-        "description": "Reports only that the local process is serving requests. Does not probe runners, hardware, files, or model catalogs.",
+        "security": [],
+        "description": "Reports only that the local process is serving requests. Does not probe runners, hardware, files, or model catalogs. This endpoint is public.",
         "responses": {
           "200": {
             "description": "Local process liveness",
@@ -250,8 +489,8 @@
         }
       },
       "patch": {
-        "summary": "Save next-start application or model paths",
-        "description": "Validates and saves absolute host paths without creating directories or moving current data. The current process paths stay unchanged until restart.",
+        "summary": "Save next-start storage paths",
+        "description": "Validates and saves the named absolute storage paths. The runtime folder must permit file execution. Saved paths apply after restart, subject to active environment and flag overrides.",
         "requestBody": {
           "required": true,
           "content": {
@@ -343,7 +582,7 @@
     "/g0litellama/v1/backend-probes": {
       "post": {
         "summary": "Run release-owned backend probes",
-        "description": "Creates a cancellable backendProbe task. Managed LiteRT probes import the exact application-selected model under a digest-derived temporary ID, clean that registration, and can create sealed capability evidence. Evidence expires after 24 hours, rechecks current executable and model digests, and clears after failed authoritative probes. Caller-supplied diagnostics, including the legacy probes alias, never create authoritative evidence. Each command has a two-minute default deadline.",
+        "description": "Creates a cancellable backendProbe task. The desktop System actions explicitly request managed LiteRT CPU and GPU checks even when readiness is missing or stale, preserving the chosen markFailed value. Managed LiteRT probes verify the configured registry ID against the exact application-selected model file before inference and can create sealed capability evidence. Missing registrations are imported under that ID. Mismatched registrations are deleted and replaced under that ID. Successful probes retain the registration. Evidence expires after 24 hours, rechecks current executable and model digests, and clears after failed authoritative probes. Caller-supplied diagnostics, including the legacy probes alias, never create authoritative evidence. Each command has a two-minute default deadline.",
         "requestBody": {
           "required": false,
           "content": {
@@ -541,7 +780,7 @@
     "/g0litellama/v1/models/download": {
       "post": {
         "summary": "Download one catalog model",
-        "description": "Starts one asynchronous shared modelDownload operation. HTTP, desktop, and TUI observe the same task progress, cancellation, and terminal state; hiding or reloading a renderer does not cancel it. A permanently unavailable model returns 409 with its exact unavailableReason before task creation or network use. Ordinary failed downloads remain retryable.",
+        "description": "Starts one asynchronous shared modelDownload operation. Clients observe task progress, cancellation, and terminal state. Downloads continue while the web UI is hidden or reloading. A permanently unavailable model returns 409 with its exact unavailableReason before task creation or network use. Ordinary failed downloads remain retryable.",
         "requestBody": {
           "required": true,
           "content": {
@@ -653,7 +892,7 @@
     "/g0litellama/v1/runtime-installs": {
       "get": {
         "summary": "List platform runtime install candidates",
-        "description": "Returns Go-owned application-home-local LiteRT-LM and llama.cpp runtime install definitions. These routes do not call install.sh, install.ps1, configure.sh, or configure.ps1.",
+        "description": "Returns managed LiteRT-LM and llama.cpp candidates, their hardware recommendations, and the uv lookup state. A malformed or version-incompatible completion receipt makes its selected LiteRT generation unavailable and adds a diagnostic. Other candidates and llama.cpp launch discovery remain available. Listing preserves the selection marker. Selection and execution validate the generation. Filesystem errors, cancellation, and invalid selection markers fail listing.",
         "responses": {
           "200": {
             "description": "Runtime install candidates",
@@ -667,8 +906,8 @@
     "/g0litellama/v1/runtime-installs/{key}/install": {
       "parameters": [ { "$ref": "#/components/parameters/RuntimeInstallKey" } ],
       "post": {
-        "summary": "Install one application-home-local runtime",
-        "description": "Creates a cancellable runtimeInstall task. LiteRT-LM installs through uv into one immutable generation, validates it, then atomically switches the selection marker. llama.cpp downloads assets, verifies SHA256, extracts through a temporary directory, then moves into llama-runtimes.",
+        "summary": "Install one managed runtime",
+        "description": "Creates a cancellable runtimeInstall task. LiteRT-LM uses uv on PATH, a managed copy, or a checksum-verified release download. It installs and validates one immutable generation, then atomically switches the selection marker. llama.cpp verifies release archives before extracting and moving them into llama-runtimes.",
         "responses": {
           "200": { "description": "Runtime install task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
           "400": { "$ref": "#/components/responses/StructuredError" },
@@ -681,7 +920,7 @@
     "/g0litellama/v1/runtime-installs/{key}/select": {
       "parameters": [ { "$ref": "#/components/parameters/RuntimeInstallKey" } ],
       "post": {
-        "summary": "Select one installed application-home-local runtime",
+        "summary": "Select one installed managed runtime",
         "description": "Writes the matching runtime root .selected marker only for an installed candidate.",
         "responses": {
           "200": { "description": "Selected runtime candidate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RuntimeInstallCandidateResponse" } } } },
@@ -694,7 +933,7 @@
     "/g0litellama/v1/runtime-installs/{key}": {
       "parameters": [ { "$ref": "#/components/parameters/RuntimeInstallKey" } ],
       "delete": {
-        "summary": "Delete one application-home-local runtime",
+        "summary": "Delete one managed runtime",
         "description": "Requires confirm=DELETE RUNTIME. Creates a cancellable runtimeDelete task. Delete is confined to the candidate target folder under litert-runtimes or llama-runtimes and clears .selected only when it points at that folder. Rejects active managed runners.",
         "requestBody": {
           "required": true,
@@ -892,7 +1131,7 @@
       ],
       "post": {
         "summary": "Run embeddings against one exact managed embedding runner",
-        "description": "Requires one managed, running runner whose health is healthy or transiently degraded; reaching the supervisor's failure threshold makes it unavailable and ineligible. Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/embeddings path without consulting or changing global role routes. Listener origins, loopback aliases on the listener port, and recursive native targets return 409 runner_self_route before dialing. Managed LiteRT embedding runners use native or legacy core LiteRT serving as described in x-g0litellama-litert-embedding. The targeted proxy waits at most 30 seconds for response headers. The response is bounded non-stream JSON even if the request contains stream=true. An upstream non-success status is discarded and mapped to a safe structured 502.",
+        "description": "Requires one managed, running runner whose health is healthy or transiently degraded; reaching the supervisor's failure threshold makes it unavailable and ineligible. Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/embeddings path without consulting or changing global role routes. Listener origins, loopback aliases on the listener port, and recursive native targets return 409 runner_self_route before dialing. Managed LiteRT embedding runners use native or legacy core LiteRT serving as described in x-g0litellama-litert-embedding. Embedding JSON is capped at 32 MiB; canonical media also has a 20 MiB decoded aggregate limit and 16 wrappers with 16 parts each. See x-g0litellama-media-embedding for supported formats and runtime mapping. The targeted proxy waits at most 30 seconds for response headers. The response is bounded non-stream JSON even if the request contains stream=true. An upstream non-success status is discarded and mapped to a safe structured 502.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1319,7 +1558,7 @@
     "/g0litellama/v1/events/stream": {
       "get": {
         "summary": "Stream committed bus actions as SSE",
-        "description": "Server-Sent Events stream. Pass after=<revision> to replay persisted events before live streaming when an event log backend is configured. Replayed and live action payloads use the same public redaction as GET /events: upstream, command-line, and secret fields are removed and command arrays are sanitized. Default data payloads contain EventStreamEnvelope. The response header X-G0LiteLLaMa-Event-Stream-Mode is replayable when an event log backend is configured and best-effort otherwise. In best-effort mode, a revision jump is reported as an SSE gap event with data {\"after\": <lastSeen>, \"revision\": <nextSeen>} and the stream closes; missed events cannot be replayed.",
+        "description": "Server-Sent Events stream. Pass after=<revision> to replay persisted events before live streaming when an event log backend is configured. Replayed and live action payloads use the same public redaction as GET /events: upstream, command-line, and secret fields are removed and command arrays are sanitized. Default data payloads contain EventStreamEnvelope. The response header X-G0LiteLLaMa-Event-Stream-Mode is replayable when an event log backend is configured and best-effort otherwise. In best-effort mode, a revision jump is reported as an SSE gap event with data {\"after\": <lastSeen>, \"revision\": <nextSeen>} and the stream closes; missed events cannot be replayed. The web client cancels malformed streams and reads GET /state before reconnecting at its validated authoritative revision. Failed recovery retains the previous cursor and retries with capped backoff. Callback failures do not replay valid events.",
         "parameters": [
           {
             "name": "after",
@@ -1354,7 +1593,8 @@
                 }
               }
             }
-          }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
         }
       }
     },
@@ -1662,18 +1902,23 @@
           },
           "400": {
             "description": "Handshake error"
-          }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/PlainTextError" }
         }
       }
     },
     "/v1": {
       "x-any-method": true,
+      "x-security": [ { "SessionCookie": [] }, { "DesktopSessionBearer": [] }, { "OpenAIAPIKeyBearer": [] } ],
+      "x-unauthorized-response": { "$ref": "#/components/responses/OpenAIUnauthorized" },
       "summary": "Transparent OpenAI-compatible proxy root",
       "description": "Selected runner receives the original request body. Each request resolves its runner once; route changes affect later requests. Upstream status, headers, and body are preserved except local GET /v1/models and the main-model /v1/rerank adapter when a runner controller is present. Local adapter errors use OpenAIError. Runner upstream base paths are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output."
     },
     "/v1/rerank": {
       "post": {
         "summary": "Rerank documents with a dedicated reranker or selected main model",
+        "security": [ { "SessionCookie": [] }, { "DesktopSessionBearer": [] }, { "OpenAIAPIKeyBearer": [] } ],
         "description": "A dedicated reranking route receives the request unchanged. If model matches a main runner/model, or no dedicated reranker is routed, g0liteLLaMa resolves the runner through targeted rerank eligibility and prompts the selected main model through /v1/chat/completions with a minimum 16384-token output allowance. The main-model chat adapter uses temperature 0 and seed 1 for deterministic ranking. A running runner remains eligible while transiently degraded; reaching the supervisor's failure threshold makes it unavailable. Named non-running runners, and runners with unknown or failed health, return 503. Named external, incompatible, or self-recursive runners return 409. These resolution failures do not dial an upstream. The adapter waits 30 seconds for response headers and permits two minutes for the bounded whole generation. A valid non-empty partial ranking accepts JSON integers and digit-only decimal strings, then appends omitted documents in input order. Returned positional scores are not calibrated probabilities.",
         "requestBody": {
           "required": true,
@@ -1696,6 +1941,7 @@
             "description": "Invalid adapter request",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
           },
+          "401": { "$ref": "#/components/responses/OpenAIUnauthorized" },
           "413": {
             "description": "Adapter request body exceeded the 1 MiB cap and was rejected without being buffered",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
@@ -1721,6 +1967,9 @@
     },
     "/v1/{path}": {
       "x-any-method": true,
+      "x-security": [ { "SessionCookie": [] }, { "DesktopSessionBearer": [] }, { "OpenAIAPIKeyBearer": [] } ],
+      "x-invalid-path-response": { "$ref": "#/components/responses/PlainTextError" },
+      "x-unauthorized-response": { "$ref": "#/components/responses/OpenAIUnauthorized" },
       "summary": "Transparent OpenAI-compatible proxy wildcard",
       "description": "Role routing: embeddings paths use embedding runner, rerank paths use reranking runner unless the documented main-model rerank adapter selects a main runner, and everything else under /v1 uses main. Each request resolves its runner once. Runner upstream base paths are preserved without duplicate boundary slashes. Local /v1/models and rerank-adapter errors return application/json with OpenAIError. Proxied upstream statuses, headers, and bodies are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output; 501 means no routed runner.",
       "parameters": [
@@ -1737,16 +1986,21 @@
   },
   "components": {
     "securitySchemes": {
-      "DesktopSessionCookie": {
+      "SessionCookie": {
         "type": "apiKey",
         "in": "cookie",
         "name": "g0litellama_session",
-        "description": "Host-only HttpOnly SameSite=Strict desktop session cookie. Established by POST /g0litellama/v1/desktop/session; supports reload-safe HTTP, SSE, and WebSocket authentication."
+        "description": "Host-only HttpOnly SameSite=Strict session cookie. Established by POST /g0litellama/v1/account/login or POST /g0litellama/v1/desktop/session. Used for HTTP, SSE, and WebSocket authentication."
+      },
+      "OpenAIAPIKeyBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Separate API key accepted only on OpenAI-compatible /v1 routes."
       },
       "DesktopSessionBearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Process-local desktop token. The initial document uses Authorization: Bearer <token> or the g0session.<token> WebSocket subprotocol. POST /g0litellama/v1/desktop/session sets an HttpOnly cookie for reload-safe HTTP, SSE, and WebSocket authentication. Unused in TUI/headless modes."
+        "description": "Process-local desktop token. The initial document uses Authorization: Bearer <token> or the g0session.<token> WebSocket subprotocol. POST /g0litellama/v1/desktop/session sets an HttpOnly cookie for reload-safe HTTP, SSE, and WebSocket authentication. Used only in desktop mode."
       }
     },
     "parameters": {
@@ -1778,8 +2032,12 @@
           }
         }
       },
+      "OpenAIUnauthorized": {
+        "description": "Missing or invalid API key or session",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
+      },
       "Unauthorized": {
-        "description": "Missing or invalid desktop session token",
+        "description": "Missing or invalid session or login credential",
         "content": {
           "application/json": {
             "schema": {
@@ -1866,7 +2124,7 @@
           "modelId": { "type": "string" },
           "device": { "type": "string" },
           "offloadMode": { "type": "string", "enum": ["fit-to-memory", "offload-all"] },
-          "optionOverrides": { "type": "object", "description": "Validated option values. LiteRT booleans are three-state: omission uses the upstream default, true/on freezes true, and false/off freezes false.", "additionalProperties": { "type": "string" } },
+          "optionOverrides": { "type": "object", "description": "Validated option values. For LiteRT GPU embedding plans, true/on for vision-on-cpu or audio-on-cpu keeps that encoder on CPU. Omission and false/off keep it on GPU when present. Other LiteRT booleans use their upstream default when omitted.", "additionalProperties": { "type": "string" } },
           "customArgs": { "type": "array", "items": { "type": "string" } },
           "removedDefaults": { "type": "array", "items": { "type": "string" } },
           "portAuto": { "type": "boolean" },
@@ -1982,14 +2240,14 @@
       },
       "LiteRTSettings": {
         "type": "object",
-        "description": "Effective managed LiteRT-LM 0.18.1 model settings for main and embedding runners. Fields named by upstreamDefaults remain owned by LiteRT-LM; their zero values are not overrides. Explicit cache=memory requires the CPU backend; GPU and NPU must use disk, no cache, or the upstream default. Deprecated cachePath and gpuDecodeStepsPerSync remain empty and zero in current plans. Explicit overrides are rejected; restored legacy runner settings use upstream defaults.",
+        "description": "Effective managed LiteRT-LM 0.19.2 model settings for main and embedding runners. Fields named by upstreamDefaults remain owned by LiteRT-LM; their zero values are not overrides. Explicit cache=memory requires the CPU backend; GPU and NPU must use disk, no cache, or the upstream default. Deprecated cachePath and gpuDecodeStepsPerSync remain empty and zero in current plans. Explicit overrides are rejected; restored legacy runner settings use upstream defaults.",
         "additionalProperties": false,
         "required": ["backend", "maxNumTokens", "cache", "cachePath", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget", "upstreamDefaults"],
         "properties": {
           "backend": { "type": "string", "enum": ["cpu", "gpu", "npu"] },
           "maxNumTokens": { "type": "integer", "minimum": 0, "description": "Context and maximum token count. Zero is valid only when upstreamDefaults contains maxNumTokens." },
           "cache": { "type": "string", "enum": ["", "disk", "memory", "no"], "description": "Compiled artifact cache mode. memory is valid only with backend=cpu. Empty is valid when upstreamDefaults contains cache." },
-          "cachePath": { "type": "string", "description": "Deprecated compatibility field. Must be empty for new runners. Unmodified LiteRT-LM manages disk caches beside imported models. Legacy restored values normalize to empty without deleting old caches." },
+          "cachePath": { "type": "string", "description": "Deprecated compatibility field. Must be empty for new runners. LiteRT-LM stores disk caches in its registry under the effective cache folder. Legacy restored values normalize to empty without deleting old caches." },
           "cpuThreadCount": { "type": "integer", "minimum": 0 },
           "gpuDecodeStepsPerSync": { "type": "integer", "minimum": 0, "description": "Deprecated compatibility field. Must be zero and use the upstream default. Unmodified LiteRT-LM does not forward this tuning override; explicit overrides are rejected." },
           "speculativeDecoding": { "type": "boolean" },
@@ -2119,6 +2377,72 @@
         },
         "additionalProperties": false
       },
+      "AccountStatus": {
+        "type": "object",
+        "required": [
+          "configured"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AccountCredentials": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "AccountPasswordChange": {
+        "type": "object",
+        "required": [
+          "currentPassword",
+          "newPassword"
+        ],
+        "properties": {
+          "currentPassword": {
+            "type": "string",
+            "format": "password",
+            "writeOnly": true
+          },
+          "newPassword": {
+            "type": "string",
+            "minLength": 8,
+            "format": "password",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "AccountAPIKey": {
+        "type": "object",
+        "required": [
+          "apiKey"
+        ],
+        "properties": {
+          "apiKey": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "HealthResponse": {
         "type": "object",
         "required": [
@@ -2157,10 +2481,14 @@
       "HostConfiguration": {
         "type": "object",
         "additionalProperties": false,
-        "required": [ "applicationHome", "modelFolder", "database", "liteRTRuntimes", "llamaRuntimes", "backendConfig", "configPath" ],
+        "required": [ "applicationHome", "modelFolder", "runtimeFolder", "liteRTCacheFolder", "llamaCacheFolder", "runtimeFolderFollowsApplicationHome", "database", "liteRTRuntimes", "llamaRuntimes", "backendConfig", "configPath" ],
         "properties": {
           "applicationHome": { "$ref": "#/components/schemas/HostPathSetting" },
           "modelFolder": { "$ref": "#/components/schemas/HostPathSetting" },
+          "runtimeFolder": { "$ref": "#/components/schemas/HostPathSetting" },
+          "liteRTCacheFolder": { "$ref": "#/components/schemas/HostPathSetting" },
+          "llamaCacheFolder": { "$ref": "#/components/schemas/HostPathSetting" },
+          "runtimeFolderFollowsApplicationHome": { "type": "boolean" },
           "database": { "$ref": "#/components/schemas/HostDerivedPath" },
           "liteRTRuntimes": { "$ref": "#/components/schemas/HostDerivedPath" },
           "llamaRuntimes": { "$ref": "#/components/schemas/HostDerivedPath" },
@@ -2174,7 +2502,10 @@
         "minProperties": 1,
         "properties": {
           "applicationHome": { "type": "string" },
-          "modelFolder": { "type": "string" }
+          "modelFolder": { "type": "string" },
+          "runtimeFolder": { "type": "string" },
+          "liteRTCacheFolder": { "type": "string" },
+          "llamaCacheFolder": { "type": "string" }
         }
       },
       "Error": {
@@ -2587,6 +2918,11 @@
       "ModelCatalogResponse": {
         "type": "object",
         "properties": {
+          "defaultSetupModelIDs": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Recommended setup model IDs in catalog order."
+          },
           "models": {
             "type": "array",
             "items": {
@@ -2606,6 +2942,10 @@
           },
           "repo": {
             "type": "string"
+          },
+          "revision": {
+            "type": "string",
+            "description": "Optional pinned Hugging Face source revision for the model and its companions. Omission retains main resolution."
           },
           "filename": {
             "type": "string"
@@ -2672,6 +3012,12 @@
               },
               "required": [ "filename", "targetPath", "sha256" ]
             }
+          },
+          "inputModalities": {
+            "type": "array",
+            "description": "Declared model/runtime inputs. Omission declares no media capability. This metadata does not establish physical runtime acceptance.",
+            "uniqueItems": true,
+            "items": {"type": "string", "enum": ["text", "image", "audio", "video"]}
           }
         }
       },
@@ -2771,21 +3117,27 @@
           "sha256": { "type": "string", "description": "Pinned SHA-256 digest of the primary llama.cpp release asset; empty for LiteRT-LM packages." },
           "installed": { "type": "boolean" },
           "selected": { "type": "boolean" },
+          "recommended": { "type": "boolean", "description": "The runtime candidate this host should install, based on detected hardware readiness." },
           "missingPrerequisites": { "type": "array", "items": { "type": "string" } },
           "unavailableReason": { "type": "string", "description": "Exact external artifact gate when no installable release exists." },
           "diagnostic": { "type": "string", "description": "Version validation failure or committed-install cleanup warning." }
         },
-        "required": [ "key", "kind", "backend", "platform", "version", "updateState", "label", "targetFolder", "installed", "selected" ]
+        "required": [ "key", "kind", "backend", "platform", "version", "updateState", "label", "targetFolder", "installed", "selected", "recommended" ]
       },
       "RuntimeInstallCandidatesResponse": {
         "type": "object",
         "properties": {
+          "uvState": {
+            "type": "string",
+            "enum": [ "path", "managed", "first-install" ],
+            "description": "Whether LiteRT-LM installs will use uv on PATH, use a managed copy, or download the pinned release."
+          },
           "candidates": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/RuntimeInstallCandidate" }
           }
         },
-        "required": [ "candidates" ]
+        "required": [ "candidates", "uvState" ]
       },
       "RuntimeInstallCandidateResponse": {
         "type": "object",
@@ -2862,6 +3214,10 @@
           },
           "launch": {
             "type": "boolean"
+          },
+          "implicit": {
+            "type": "boolean",
+            "description": "Identifies the default headless compatibility runner when no external upstream was configured. Setup counts it after it passes a health check."
           },
           "verbose": {
             "type": "boolean"
@@ -3024,7 +3380,7 @@
           },
           "executable": {
             "type": "string",
-            "description": "Managed LiteRT runners default to the selected LiteRT executable under the application home when omitted."
+            "description": "Managed LiteRT runners default to the selected LiteRT executable under the configured runtime folder when omitted."
           },
           "modelPath": {
             "type": "string",
@@ -3698,6 +4054,53 @@
           }
         }
       },
+      "MediaEmbeddingRequest": {
+        "type": "object",
+        "description": "Canonical managed EmbeddingGemma 2 media request. Existing text/token requests retain their independent upstream contract.",
+        "required": ["input"],
+        "properties": {
+          "model": {"type": "string", "description": "Must match the selected runner model when provided. Omission uses that runner model."},
+          "input": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "required": ["content"],
+              "additionalProperties": false,
+              "properties": {
+                "content": {
+                  "type": "array", "minItems": 1, "maxItems": 16,
+                  "items": {"$ref": "#/components/schemas/MediaEmbeddingPart"}
+                }
+              }
+            }
+          },
+          "dimensions": {"type": "integer", "description": "Managed embeddinggemma2-gguf requires 768; LiteRT retains its upstream dimension behavior."}
+        }
+      },
+      "MediaEmbeddingPart": {
+        "oneOf": [
+          {"type": "object", "additionalProperties": false, "required": ["type", "text"], "properties": {
+            "type": {"const": "text"}, "text": {"type": "string", "minLength": 1, "pattern": "\\S"}
+          }},
+          {"type": "object", "additionalProperties": false, "required": ["type", "image_url"], "properties": {
+            "type": {"const": "image_url"}, "image_url": {"type": "object", "additionalProperties": false, "required": ["url"], "properties": {
+              "url": {"type": "string", "pattern": "^data:image/(png|jpeg);base64,", "description": "Inline PNG or JPEG with strict base64 and matching format signature."}
+            }}
+          }},
+          {"type": "object", "additionalProperties": false, "required": ["type", "input_audio"], "properties": {
+            "type": {"const": "input_audio"}, "input_audio": {"type": "object", "additionalProperties": false, "required": ["data", "format"], "properties": {
+              "data": {"type": "string", "contentEncoding": "base64", "minLength": 1}, "format": {"const": "wav"}
+            }}
+          }},
+          {"type": "object", "additionalProperties": false, "required": ["type", "input_video"], "properties": {
+            "type": {"const": "input_video"}, "input_video": {"type": "object", "additionalProperties": false, "required": ["url"], "properties": {
+              "url": {"type": "string", "pattern": "^data:video/mp4;base64,", "description": "Inline MP4 with strict base64 and matching format signature. llama.cpp only."}
+            }}
+          }}
+        ]
+      },
       "RunnerInferenceRequest": {
         "type": "object",
         "description": "OpenAI-compatible request object. The server fixes the selected runner and upstream path; renderer-supplied target fields have no routing authority.",
@@ -3751,7 +4154,7 @@
       },
       "ChatState": {
         "type": "object",
-        "description": "Versioned canonical chat projection shared by native HTTP, desktop, and TUI clients.",
+        "description": "Versioned canonical chat projection for native HTTP clients.",
         "properties": {
           "version": {
             "type": "integer",

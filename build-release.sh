@@ -12,4 +12,4 @@ case "$(uname -s)/$(uname -m)" in
   *) printf 'Release built, but no release target matches this platform.\n'; exit 0 ;;
 esac
 
-printf 'Binary folder: %s\nRun: %s\n' "$(dirname "$binary")" "$root/launch-g0litellama.sh"
+printf 'Binary folder: %s\nRun: %s --headless\n' "$(dirname "$binary")" "$root/launch-g0litellama.sh"

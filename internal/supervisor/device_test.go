@@ -2,9 +2,33 @@ package supervisor
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"g0litellama/internal/platform"
 )
+
+func TestImplicitDefaultRunnerBecomesExplicitWhenConfigured(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	runtimeSupervisor := New(Config{Context: t.Context(), DefaultLiteRT: LiteRTConfig{Upstream: upstream.URL, Implicit: true}})
+	runner, exists := runtimeSupervisor.Runner(DefaultMainRunnerID)
+	if !exists || !runner.Implicit || runner.State != StateExternal {
+		t.Fatalf("initial compatibility runner = %#v, present = %t", runner, exists)
+	}
+	if err := runtimeSupervisor.StartDefaultLiteRT(t.Context(), RuntimeModeRelease, LiteRTPatch{Upstream: upstream.URL}); err != nil {
+		t.Fatal(err)
+	}
+	runner, exists = runtimeSupervisor.Runner(DefaultMainRunnerID)
+	if !exists || runner.Implicit || runner.State != StateExternal {
+		t.Fatalf("explicit external runner = %#v, present = %t", runner, exists)
+	}
+}
 
 func TestLlamaDeviceSelectionUsesReportedIDAndOpenVINOTargetEnvironment(t *testing.T) {
 	t.Parallel()
@@ -28,12 +52,16 @@ func TestLlamaDeviceSelectionUsesReportedIDAndOpenVINOTargetEnvironment(t *testi
 			if got := strings.Join(command.Args, " "); !strings.Contains(got, "--device "+test.commandID) {
 				t.Fatalf("command = %q, want device %q", got, test.commandID)
 			}
-			cmd, err := commandContext(context.Background(), command.Args, snapshot)
+			cache := filepath.Join(t.TempDir(), "cache")
+			cmd, err := (&Supervisor{llamaCacheDir: cache}).commandContext(context.Background(), command.Args, snapshot)
 			if err != nil {
 				t.Fatalf("command context: %v", err)
 			}
 			if test.environment != "" && !containsEnvironment(cmd.Env, test.environment) {
-				t.Fatalf("environment = %#v, want %q", cmd.Env, test.environment)
+				t.Fatalf("runner environment is missing %q", test.environment)
+			}
+			if !containsEnvironment(cmd.Environ(), platform.LlamaCacheEnv+"="+cache) {
+				t.Fatal("llama.cpp runner did not receive the configured cache")
 			}
 		})
 	}

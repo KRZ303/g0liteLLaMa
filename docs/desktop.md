@@ -1,8 +1,11 @@
 # Desktop Shell (Wails v3)
 
-The desktop application is one Go process. `g0litellama-desktop` links Wails v3
+The macOS and Windows desktop application is one Go process. `g0litellama-desktop` links Wails v3
 and boots the core inside its own process through `g0liteLLaMa/pkg/desktopboot`.
 The webview then loads the core's own loopback origin.
+
+On Linux, run the headless core and open its web UI in a browser. The same
+browser workflow is available on macOS. See [Run](../README.md#run).
 
 There is no sidecar process, shell readiness record, stdin shutdown handshake,
 or supervised child to retry. The shell starts its tray before the core is
@@ -12,12 +15,13 @@ ready and creates the main window only after readiness.
 
 1. `g0litellama-desktop` creates the Wails application and tray.
 2. After `ApplicationStarted`, the shell calls `desktopboot.Run` on a goroutine.
-3. The core restores state, binds an ephemeral loopback port, and registers `NativeHost`.
+3. The core locks and restores the database, binds `127.0.0.1:9379`, and registers `NativeHost`.
 4. The core reports its serving origin and session token.
 5. The shell creates the window with `<origin>/#g0token=<token>` as its final URL.
 6. The page strips the fragment and establishes the session cookie before opening its API consumers.
-7. Closing the window hides it.
-8. Quit cancels the core and waits at most twenty seconds before ending the process.
+7. The page prompts for account creation on first start. With an account, it opens the workspace directly.
+8. Closing the window hides it.
+9. Quit cancels the core and waits at most twenty seconds before ending the process.
 
 The readiness wait has no arbitrary deadline. Slow model verification does not
 block the platform event loop or tray Quit.
@@ -34,8 +38,7 @@ its SHA-256 hash. The shell delivers the token through the initial URL fragment.
 - The page strips `#g0token=<token>` from history and caches it only for that document.
 - The page posts the bearer token to `/g0litellama/v1/desktop/session` before starting API consumers.
 - The server sets an `HttpOnly`, `SameSite=Strict`, session cookie named `g0litellama_session`.
-- The server sets a separate `g0litellama_desktop=1` marker for native controls after reload.
-- The marker contains no secret and never authorizes an API request.
+- After the exchange, the webview stores the core origin in session storage to keep native controls visible after reload.
 - HTTP accepts the bearer token or session cookie.
 - WebSocket accepts the `g0session.<token>` subprotocol or session cookie.
 - The token never enters browser storage, query strings, logs, or persisted application state.
@@ -45,13 +48,16 @@ server invalidates the session when the core stops. Restarting the shell creates
 a new token. The initial document can use its cached bearer token; subsequent
 documents use the HttpOnly cookie.
 
+The System page shows the username and OpenAI API address. Its Account section changes the password and manages the API key.
+Changing the password ends browser login sessions. The desktop window keeps its handoff session.
+
 ## Native commands
 
 The page cannot use Wails bindings or shell IPC, because it is served by the
 core origin. Native commands are therefore ordinary authenticated core routes.
-They exist only when a `NativeHost` is registered, which happens only in
-desktop mode; every TUI and headless boot leaves the routes unregistered and
-therefore returns the usual not-found response.
+The core registers them in desktop mode with a `NativeHost`. The headless
+core returns `404` for both routes. In the browser, type storage paths in Setup
+or Resources. The Wails app offers Browse and Quit.
 
 | Command | Route | Response |
 | --- | --- | --- |
@@ -61,8 +67,7 @@ therefore returns the usual not-found response.
 Both routes reject any method other than `POST` with the shared `405` shape.
 A directory-dialog failure returns `500` with
 `{"error":"select directory failed","code":"internal_error"}`; the host error
-text is withheld because it can contain a filesystem path. Both routes require
-the desktop session like every other native route.
+text is withheld because it can contain a filesystem path. Both routes require the desktop session.
 
 `API.md` documents the request and response shapes. The folder picker is
 attached to the main window and accepts directories only.
@@ -71,14 +76,9 @@ attached to the main window and accepts directories only.
 
 | Host | Requirements |
 | --- | --- |
-| All | Go 1.27.3 or newer, and Bun 1.4 or newer for the frontend build |
+| macOS and Windows | Go 1.27.4 or newer, and Bun 1.4.4 for the frontend build |
 | macOS | Xcode command line tools (`xcode-select --install`) for cgo and the Cocoa/WebKit frameworks |
-| Linux | GTK 4 and WebKitGTK 6 development packages plus a C toolchain; Wails targets `gtk4` and `webkitgtk-6.0` by default |
 | Windows | WebView2 runtime, normally present on Windows 10 1803 and newer |
-
-No Rust toolchain, `cargo`, Tauri CLI, or Tauri-specific system package is
-needed. The Linux package names for GTK 4 and WebKitGTK 6 depend on the
-distribution; use that distribution's development packages.
 
 ## Build
 
@@ -121,8 +121,8 @@ Hide, and Quit. The close button hides the window; the core keeps running.
 ## Development
 
 Development mode loads `http://127.0.0.1:5173` and boots the core with that
-exact origin on its allow list, so the Vite server owns hot reload. Both origins
-use the `127.0.0.1` host literal, which the origin check requires.
+exact origin on its allow list, so the Vite server owns hot reload. Use the
+same loopback host literal for Vite and the core to keep session cookies available.
 
 ```bash
 VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379 bun run web:dev
@@ -133,9 +133,8 @@ G0LITELLAMA_DESKTOP_DEV=1 GOWORK=off go run .
 The shell passes `#g0token=<token>` on the development origin too, so the
 session handoff is identical in both modes.
 
-**Development origin.** In development the shell pins the core to
-`127.0.0.1:9379` instead of an ephemeral port, so the Vite page can be told
-where the API lives before the shell starts. `./desktop.sh` (also
+**Development origin.** Both development and production use `127.0.0.1:9379`.
+The fixed port gives Vite and OpenAI API clients a stable address. `./desktop.sh` (also
 `bun run desktop:dev`) builds the shell, starts Vite with
 `VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379`, and launches the shell with
 `G0LITELLAMA_DESKTOP_DEV=1`. The page keeps hot reload, receives the same
@@ -148,9 +147,6 @@ To run the pieces by hand:
 VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379 bun run web:dev
 (cd desktop/wails && GOWORK=off go build -o bin/g0litellama-desktop . && G0LITELLAMA_DESKTOP_DEV=1 ./bin/g0litellama-desktop)
 ```
-
-Production keeps the ephemeral port; nothing in the packaged app depends on
-9379.
 
 ## Debugging
 
@@ -168,8 +164,8 @@ G0LITELLAMA_DESKTOP_DEV=1 G0LITELLAMA_DESKTOP_INSPECTOR=1 ./bin/g0litellama-desk
 Run Vite with the fixed core origin before launching this shell.
 `G0LITELLAMA_DESKTOP_INSPECTOR=1` enables `OpenInspectorOnStartup` only when
 `G0LITELLAMA_DESKTOP_DEV=1`. Release builds omit `private_mac_apis` and use
-`production,webassets`. Linux uses WebKitGTK inspector; Windows uses WebView2
-DevTools. Codex Computer Use can operate the native window and inspector.
+`production,webassets`. Windows uses WebView2 DevTools. Codex Computer Use can
+operate the native window and inspector.
 No Tauri bridge is used.
 
 Wails can also serve its own MCP endpoint when the module is built with the
@@ -196,14 +192,13 @@ on Windows. `g0litellama --desktop` resolves it in this order:
 
 The launcher starts the companion and exits without waiting for it.
 
-Bundle builders exist and stage unsigned artifacts:
+Build an unsigned desktop bundle on macOS or Windows:
 
 ```bash
 scripts/build-desktop.sh dist aarch64-apple-darwin
-scripts/build-desktop.sh dist x86_64-unknown-linux-gnu
 ./desktop-build.sh                    # same builder, dist/ and the host target
-./desktop-install.sh                  # macOS only: copy the .app to /Applications
-./desktop-release.sh                  # macOS only: install, then open
+./desktop-install.sh                  # copy the .app to /Applications
+./desktop-release.sh                  # install, then open
 ```
 
 ```powershell
@@ -211,25 +206,21 @@ scripts/build-desktop.sh dist x86_64-unknown-linux-gnu
 ```
 
 macOS produces `dist/desktop-<target>/g0liteLLaMa.app` with both executables,
-an icon, and `Info.plist`. Linux and Windows produce
-`dist/desktop-<target>/g0liteLLaMa/` with both executables and an icon. The
-builders refuse to cross-compile, because the shell links cgo platform
-libraries. They produce no archive, checksum manifest, signature, notarization,
-updater, or store package.
+an icon, and `Info.plist`. Windows produces
+`dist/desktop-<target>/g0liteLLaMa/` with both executables and an icon.
+Build each bundle on its target platform. The output is an unsigned bundle.
 
 Both executables need the built frontend. The shell serves UI from its own
 process, so a shell built without `-tags webassets` has no embedded SPA and
 returns `503` on UI routes while its API keeps working. Both builders use `webassets`; the shell also uses `production`. Development builds omit `webassets`
 because Vite supplies the UI, so no prior `web/dist` is required.
 
-No installer for the Wails shell has been validated yet. The macOS bundle build
-and a headless launch of the bundled shell were checked; `desktop-install.sh`,
-`desktop-release.sh`, and the Windows and Linux bundles were not executed.
+See [desktop acceptance](desktop-acceptance.md) for tested bundles and installed
+runtime evidence.
 
-Application data stays outside the program files. Models, runtimes, the
-database, settings, and backend evidence remain in the application home,
-normally `~/.g0liteLLaMa`. Replacing the executables does not touch that
-directory, and no installer deletes it.
+Application data stays outside the program files. Choose the folders in Setup or Resources.
+See [Storage](../README.md#storage) for default paths and overrides.
+Replacing the executables preserves the application data.
 
 Unsigned development builds trigger normal Gatekeeper or SmartScreen warnings.
 They are not notarized, signed, store-ready, or updater-enabled. Obtain them
@@ -277,10 +268,9 @@ runs shell vet, race tests, and a production build when native libraries exist.
 - a clean SIGTERM exit with no listener or process residue;
 - no panic in the log.
 
-It skips with a message when the platform libraries are missing, and it is
-non-interactive, so it does not verify window, tray, dialog, or Cmd+Q
-behaviour. It passed on macOS arm64 during this change; no Windows or Linux run
-exists.
+Run the lifecycle check on macOS. On Windows, run
+`scripts/desktop-lifecycle-e2e.ps1`. Use native inspection for the window, tray,
+directory dialog, and macOS Cmd+Q behavior.
 
 Native UI inspection and capture use Codex Computer Use and the platform
 webview inspector. Follow [desktop-debugging.md](desktop-debugging.md).

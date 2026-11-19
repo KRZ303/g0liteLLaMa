@@ -25,11 +25,10 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
 	}
 }
 
-& (Join-Path $RepoRoot "scripts\build-release.ps1") -OutDir (Join-Path $RepoRoot "dist")
+& (Join-Path $RepoRoot "desktop-build.ps1")
 if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }
 
-Write-Host "Run: $RepoRoot\launch-g0litellama.ps1"
-Write-Host "Then use Install to add a compatible runtime and main model."
+Write-Host '.\launch-g0litellama.ps1'
 exit 0

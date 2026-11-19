@@ -6,7 +6,9 @@ folder="$root/dist/debug"
 binary="$folder/g0litellama"
 
 mkdir -p "$folder"
-(cd "$root" && go build -o "$binary" ./cmd/g0litellama)
-(cd "$root/tui" && go build -o "$folder/g0litellama-tui" ./cmd/g0litellama-tui)
+cd "$root"
+bun install --frozen-lockfile
+bun run web:build
+go build -tags webassets -o "$binary" ./cmd/g0litellama
 
 printf 'Binary folder: %s\nRun: %s\n' "$folder" "$root/debug-g0litellama.sh"
