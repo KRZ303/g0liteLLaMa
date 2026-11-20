@@ -66,6 +66,7 @@ export interface RuntimeCandidate {
   backend: string;
   platform: string;
   version: string;
+  releaseVersion?: string;
   updateState: string;
   label: string;
   targetFolder: string;
@@ -75,6 +76,7 @@ export interface RuntimeCandidate {
   recommended?: boolean;
   missingPrerequisites?: string[];
   unavailableReason?: string;
+  diagnostic?: string;
 }
 
 export interface ModelResource extends Model {
@@ -89,14 +91,6 @@ export interface ModelResource extends Model {
   lastError?: string;
 }
 
-export interface ResourceState {
-  host: HostConfiguration;
-  runtimes: RuntimeCandidate[];
-  models: ModelResource[];
-  defaultSetupModelIDs: string[];
-  uvState: UVState;
-}
-
 export type UVState = 'path' | 'managed' | 'first-install';
 
 export const uvLabels: Record<UVState, string> = {
@@ -109,18 +103,6 @@ export interface TaskMutation {
   actionId: string;
   taskId: string;
   revision: number;
-}
-
-export async function readResources(api: ApiClient): Promise<ResourceState> {
-  const [host, { candidates, uvState }, modelResponse] = await Promise.all([
-    api.request<HostConfiguration>('/g0litellama/v1/host-configuration'),
-    readRuntimeInventory(api),
-    api.request<{ models: ModelResource[]; defaultSetupModelIDs: string[] }>('/g0litellama/v1/models'),
-  ]);
-  if (!host || storageSettings(host).some(({ setting }) => !setting)) {
-    throw new Error('The core did not return all storage settings.');
-  }
-  return { host, runtimes: candidates, uvState, models: modelResponse.models ?? [], defaultSetupModelIDs: modelResponse.defaultSetupModelIDs ?? [] };
 }
 
 export async function readRuntimeInventory(api: ApiClient, signal?: AbortSignal) {
@@ -211,6 +193,14 @@ export function resourceTaskActive(task?: Pick<Task, 'status'>): boolean {
   return task?.status === 'pending' || task?.status === 'running';
 }
 
+export function libraryTaskId(observed?: Pick<Task, 'id' | 'status'>, acceptedId?: string) {
+  return resourceTaskActive(observed) ? observed?.id : acceptedId ?? observed?.id;
+}
+
+export function libraryTaskActive(id?: string, task?: Pick<Task, 'status'>, missing = false) {
+  return id !== undefined && !missing && (task === undefined || resourceTaskActive(task));
+}
+
 export function resourceTaskDetail(task: Task): string {
   if (task.status === 'failed' && task.error) return task.error;
   return task.progress?.message || task.summary || task.error || task.id;
@@ -260,6 +250,12 @@ export const modelStates = {
   error: { label: 'Failed', action: 'Retry' },
 } as const;
 
+export function modelVerificationWarning(model?: Pick<Model, 'state' | 'verification'>): string | undefined {
+  if (model?.state === 'present' && model.verification === 'mismatch') {
+    return 'This file differs from the pinned checksum. The publisher can have replaced it.';
+  }
+}
+
 export function libraryModelState(model: Pick<Model, 'state'>, task?: Pick<Task, 'status'>, starting = false, failedToStart = false): keyof typeof modelStates {
   if (resourceTaskActive(task) || starting || model.state === 'downloading') return 'downloading';
   if (model.state === 'present') return 'present';
@@ -268,19 +264,30 @@ export function libraryModelState(model: Pick<Model, 'state'>, task?: Pick<Task,
 
 export function libraryModelDownloads(missing: readonly Pick<Model, 'id'>[], rows: readonly {
   model: Pick<Model, 'id' | 'state'>;
-  task?: Pick<Task, 'status'>;
+  task?: Pick<Task, 'id' | 'status'>;
   taskId?: string;
   pending: boolean;
-  error?: string;
+  error?: unknown;
 }[]) {
   const states = new Map(rows.map(({ model, task, pending, taskId, error }) => [
-    model.id, libraryModelState(model, task, pending || !!taskId, !!error),
+    model.id, libraryModelState(model, task, pending || (taskId !== undefined && taskId !== task?.id), !!error),
   ]));
   const recommended = missing.map(({ id }) => id).filter((id) => {
     const state = states.get(id);
     return state === 'missing' || state === 'error';
   });
   return { states, recommended };
+}
+
+export function modelDownloadTaskId(tasks: readonly Pick<Task, 'id'>[], observed?: Pick<Task, 'id'>, acceptedId?: string) {
+  return acceptedId !== undefined && (observed?.id === acceptedId || !tasks.some(({ id }) => id === acceptedId))
+    ? acceptedId : undefined;
+}
+
+export function modelDownloadFailure(lastError: string | undefined, task?: Task, requestDetail?: string) {
+  if (requestDetail) return requestDetail;
+  if (task?.status === 'failed') return task.error || task.progress?.message || task.summary || lastError;
+  return lastError;
 }
 
 export function modelFailureReason(reason: string, huggingFace: boolean) {

@@ -214,6 +214,30 @@ func TestMainModelRerankIsFallbackOnlyWhenModelOmitted(t *testing.T) {
 	}
 }
 
+func TestServiceStoppedRerankingPinBlocksMainFallback(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("stopped reranking pin contacted %s", r.URL.Path)
+	}))
+	defer upstream.Close()
+	router, err := proxy.New(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.SetTargetResolver(func(*http.Request) (string, bool) { return "", false })
+	server := New(Options{Proxy: router, FileRunners: &FileRunnerSource{}, RunnerController: staticRunnerController{
+		snapshot: RunnerSnapshotResponse{
+			Routes: map[string]string{"main": "main-one"}, SelectedRoutes: map[string]string{"reranking": "stopped"},
+			Runners: []RunnerSnapshot{{ID: "main-one", Runtime: "litert", Role: "main", Launch: true, State: "running", Health: "healthy", Upstream: upstream.URL}},
+		},
+	}})
+	defer server.Close()
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/rerank", strings.NewReader(`{"query":"q","documents":["a","b"]}`)))
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("stopped reranking selection = %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestMainModelRerankRejectsInvalidRanking(t *testing.T) {
 	t.Parallel()
 

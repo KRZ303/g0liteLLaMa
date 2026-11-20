@@ -39,6 +39,7 @@ export function primaryRunnerAction(runner: Runner): 'start' | 'stop' | undefine
 }
 
 export function canRunnerAction(runner: Runner, action: RunnerAction): boolean {
+  if (runner.sourcePath && (action === 'edit' || action === 'remove')) return false;
   if (action === 'remove' || action === 'route') return true;
   if (action === 'start' || action === 'stop') return primaryRunnerAction(runner) === action;
   return runner.launch;
@@ -133,4 +134,17 @@ export function requestRunnerAction(api: ApiClient, id: string, action: RunnerAc
 
 export function routeRunner(api: ApiClient, id: string, role: string) {
   return requestRunnerAction(api, id, 'route', { role });
+}
+
+export interface RunnerFileDefinition {
+  path: string;
+  definition: Record<string, unknown>;
+}
+
+export interface UnlockedRunnerFileDefinition extends RunnerFileDefinition {
+  revision: string;
+}
+
+export function runnerFileDefinitionPath(id: string) {
+  return `/g0litellama/v1/runners/${encodeURIComponent(id)}/file-definition`;
 }

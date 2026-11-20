@@ -24,8 +24,8 @@ them in Git.
 - Allow OS chrome, the Dock, and the taskbar to reduce the usable content area.
 - Record the logical display size, usable area, content viewport, and device scale during native verification.
 - Do not design, implement, or test mobile, portrait, tablet, or narrower layouts.
-- Live desktop verification runs the shell with `G0LITELLAMA_DESKTOP_DEV=1` against Vite on `http://127.0.0.1:5173`, with `VITE_G0LITELLAMA_ORIGIN` pointing at a fixed-port core, and inspects the platform webview inspector. Follow `docs/desktop-debugging.md`.
-- Use Codex Computer Use for native Wails accessibility inspection and inline window captures. Follow `docs/desktop-debugging.md` for the platform inspector.
+- Run native desktop verification with `G0LITELLAMA_DESKTOP_DEV=1`. Use Vite on `http://127.0.0.1:5173` with `VITE_G0LITELLAMA_ORIGIN` pointing at a fixed-port core.
+- Use the platform webview for inspection. Use Codex Computer Use for native accessibility inspection and inline captures when the user requests foreground testing.
 - Agents that change visible UI MUST verify the changed state in Wails development mode on macOS or Windows.
 - Report screenshots only when captured.
 - Check `docs/screenshots/current/README.md` for each image's capture provenance. Treat Tauri and terminal captures as historical evidence.
@@ -35,6 +35,18 @@ them in Git.
 - On bigger layout or page changes, add or remove documentation sections in `g0litellama_ui_analysis_report.md` and the relevant UI docs so they match the added, modified, or removed views and widgets.
 
 
+
+## Background Testing
+
+- Run interactive application checks in the background by default. Use headless Playwright for browser checks.
+- Keep the user's foreground app and windows in place. Use foreground interaction only when the user explicitly requests it.
+- Use a disposable application home and test data. Stop only processes started for the test.
+- For macOS native and lifecycle checks, set `G0LITELLAMA_BACKGROUND_TEST=1` to keep the Wails window hidden.
+  The background flag alone still permits macOS app activation at startup.
+  Use a temporary Go build overlay with `application.ActivationPolicyProhibited`.
+  Skip tray creation in the overlay.
+- Confirm the test window stays hidden and the shell stays inactive. Inspect the hidden WebKit view for UI checks. Record native exports and browser captures with their actual provenance.
+- Keep the overlay outside the checkout. Follow [the background native procedure](docs/desktop-debugging.md#verify-wu-34).
 
 ## Source Of Truth
 

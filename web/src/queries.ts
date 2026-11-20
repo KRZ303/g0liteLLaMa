@@ -1,11 +1,11 @@
-import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { QueryObserver, queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { ApiError, type ApiClient, type FetchLike } from '@/lib/api/client';
 import { subscribeEvents, type CommittedEvent, type EventAction } from '@/lib/api/sse';
 import { subscribeLogsAndStatus, type LogEntry, type StatusSnapshot } from '@/lib/api/websocket';
 import { createLaunchAPI } from '@/features/launch/launch';
 import { readBenchmark } from '@/features/benchmarks/benchmarks';
-import { readRuntimeInventory, type HostConfiguration } from '@/features/resources/resources';
+import { readRuntimeInventory, resourceTaskActive, type HostConfiguration } from '@/features/resources/resources';
 import { parseChatState, type ChatState } from '@/features/chat/chat';
 import {
   modelsProjection,
@@ -80,6 +80,32 @@ export function readRunnerQueryState(client: QueryClient) {
 
 export function readTaskCancellationState(client: QueryClient, mutationKey: readonly unknown[]) {
   return client.getMutationCache().findAll({ mutationKey, exact: true }).at(-1)?.state.status;
+}
+
+export async function waitForTaskResult(client: QueryClient, api: ApiClient, id: string): Promise<Task> {
+  const queries = createQueries(api);
+  // Poll while the dialog waits so it can finish if the event stream disconnects.
+  const observer = new QueryObserver(client, { ...queries.task(id), staleTime: 0, refetchInterval: 1000 });
+  let stop: (() => void) | undefined;
+  let task: Task;
+  try {
+    task = await new Promise<Task>((resolve, reject) => {
+      const settle = ({ data, error }: ReturnType<typeof observer.getCurrentResult>) => {
+        if (error) reject(error);
+        else if (data && !resourceTaskActive(data)) resolve(data);
+      };
+      stop = observer.subscribe(settle);
+      settle(observer.getCurrentResult());
+    });
+  } finally {
+    stop?.();
+  }
+  const listed = client.getQueryData(queries.tasks.queryKey)?.items.find((item) => item.id === id);
+  if (listed?.status !== task.status) {
+    commitTaskSnapshot(client, queries, task);
+    void invalidate(client, finishedTaskQueries(task));
+  }
+  return task;
 }
 
 export function readSessionAccount(client: QueryClient, queries: ReturnType<typeof createQueries>) {
@@ -231,6 +257,10 @@ const localChanges = {
 } as const;
 
 export function refreshAfterLocalChange(client: QueryClient, change: keyof typeof localChanges) {
+  if (change === 'maintenanceReset') {
+    client.removeQueries({ queryKey: ['tasks'], predicate: ({ queryKey }) => queryKey.length > 1 });
+    client.removeQueries({ queryKey: ['benchmark'], type: 'inactive' });
+  }
   return invalidate(client, localChanges[change]);
 }
 
@@ -265,6 +295,20 @@ export function applyStatusFrame(client: QueryClient, status: StatusSnapshot): v
   client.setQueryData(queryKey, status);
 }
 
+function commitTaskSnapshot(client: QueryClient, queries: ReturnType<typeof createQueries>, task: Task) {
+  const queryKey = queries.tasks.queryKey;
+  // Keep a first state read alive if a dialog task finishes before startup completes.
+  if (client.getQueryData(queryKey) === undefined) return;
+  void client.cancelQueries({ queryKey, exact: true });
+  client.setQueryData(queryKey, (current) => {
+    if (current === undefined) return current;
+    const items = current.items.some(({ id }) => id === task.id)
+      ? current.items.map((item) => item.id === task.id ? task : item)
+      : [...current.items, task];
+    return { ...current, items };
+  });
+}
+
 export async function applyEventToQueries(
   client: QueryClient,
   queries: ReturnType<typeof createQueries>,
@@ -293,15 +337,13 @@ export async function applyEventToQueries(
   }
 
   const taskOptions = queries.task(id);
+  if (action.type === 'task:complete' || action.type === 'task:fail' || action.type === 'task:cancel') {
+    // A terminal event must not join a detail read that started before the state changed.
+    void client.cancelQueries({ queryKey: taskOptions.queryKey, exact: true });
+  }
   const task = await client.fetchQuery({ ...taskOptions, staleTime: 0 });
   if (signal?.aborted) return;
-  client.setQueryData(queries.tasks.queryKey, (current) => {
-    if (current === undefined) return current;
-    const items = current.items.some((item) => item.id === id)
-      ? current.items.map((item) => item.id === id ? task : item)
-      : [...current.items, task];
-    return { ...current, items };
-  });
+  commitTaskSnapshot(client, queries, task);
   const names = finishedTaskQueries(task);
   if (names.length === 0) {
     handledTaskStatuses.delete(id);

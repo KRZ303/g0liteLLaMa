@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST_NAMES = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
-JS_SUFFIXES = {".js", ".ts", ".mjs", ".cjs", ".svelte", ".json"}
+JS_SUFFIXES = {".js", ".ts", ".tsx", ".mjs", ".cjs", ".json"}
 TAURI_IMPORT = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"]@tauri-apps[/\w-]*|__TAURI[A-Z_]*__"""
 )

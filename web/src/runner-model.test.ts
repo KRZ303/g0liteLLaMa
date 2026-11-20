@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { ApiClient } from '@/lib/api/client';
-import type { Runner } from '@/lib/workspace';
+import { runnerProjection, type Runner } from '@/lib/workspace';
 import {
   canRunnerAction, parseRunnerPatch, primaryRunnerAction, requestRunnerAction, routeRunner,
   runnerCommandPreview, runnerEditValues, runnerErrorText, runnerHealthCheckTime, runnerOptionsByRole, runnerUsable, sortRunners, visibleRunners,
@@ -39,6 +39,23 @@ describe('runner controls', () => {
     expect(visibleRunners([stopped, { ...implicit, health: 'healthy' }]).map(({ id }) => id)).toEqual(['b', 'implicit']);
     expect(runnerErrorText('[REDACTED]')).toBe('The core hid the detail of this error.');
     expect(runnerErrorText('Process exited.')).toBe('Process exited.');
+  });
+
+  test('keeps file ownership and a stopped selection in the runner projection', () => {
+    const projection = runnerProjection({}, {
+      runners: [{ ...stopped, sourcePath: '/etc/g0litellama/config.json', autostart: false }],
+      routes: {}, selectedRoutes: { main: stopped.id },
+    });
+    const [runner] = projection.runners;
+    expect(runner.sourcePath).toBe('/etc/g0litellama/config.json');
+    expect(runner.autostart).toBe(false);
+    expect(projection.selectedRoutes).toEqual({ main: stopped.id });
+    expect(projection.routes).toEqual({});
+    expect(canRunnerAction(runner, 'edit')).toBe(false);
+    expect(canRunnerAction(runner, 'remove')).toBe(false);
+    expect(canRunnerAction(runner, 'start')).toBe(true);
+    expect(canRunnerAction(runner, 'restart')).toBe(true);
+    expect(canRunnerAction(runner, 'route')).toBe(true);
   });
 
   test('scopes role options and retains sortable backend and device evidence', () => {

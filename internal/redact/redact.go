@@ -2,9 +2,56 @@ package redact
 
 import (
 	"encoding/base64"
+	"net/url"
 	"os"
 	"strings"
 )
+
+// EnvironmentSecrets collects credentials a helper might echo in its output.
+func EnvironmentSecrets(env []string) []string {
+	var secrets []string
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		name = strings.ToUpper(name)
+		for _, suffix := range []string{"TOKEN", "PASSWORD", "API_KEY", "SECRET", "SECRET_KEY", "PRIVATE_KEY", "ACCESS_KEY", "ACCESS_KEY_ID"} {
+			if name == suffix || strings.HasSuffix(name, "_"+suffix) {
+				secrets = append(secrets, value)
+				if strings.Contains(value, "\n") {
+					secrets = append(secrets, strings.Split(value, "\n")...)
+				}
+				break
+			}
+		}
+		if !strings.Contains(value, "://") {
+			continue
+		}
+		for _, field := range strings.Fields(value) {
+			scheme := strings.Index(field, "://")
+			if scheme < 0 {
+				continue
+			}
+			authority := field[scheme+3:]
+			if end := strings.IndexAny(authority, "/?#"); end >= 0 {
+				authority = authority[:end]
+			}
+			if at := strings.LastIndexByte(authority, '@'); at > 0 {
+				rawUserInfo := authority[:at]
+				user, password, _ := strings.Cut(rawUserInfo, ":")
+				secrets = append(secrets, rawUserInfo, user, password)
+			}
+			// uv accepts an index name before the URL, for example private=https://….
+			if prefix := strings.LastIndexByte(field[:scheme], '='); prefix >= 0 {
+				field = field[prefix+1:]
+			}
+			u, err := url.Parse(field)
+			if err == nil && u.User != nil {
+				password, _ := u.User.Password()
+				secrets = append(secrets, u.User.String(), u.User.Username(), password)
+			}
+		}
+	}
+	return secrets
+}
 
 const (
 	redaction            = "[redacted]"

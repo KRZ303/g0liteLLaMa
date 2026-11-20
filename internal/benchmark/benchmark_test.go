@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,90 @@ func TestPerfectRankingForEveryRole(t *testing.T) {
 	}
 }
 
+func TestEmbeddingModesSendExactDocumentsAndQueries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, modelID, format, family, wantFamily, documentPrefix, queryPrefix string
+	}{
+		{name: "Qwen plain", modelID: "qwen3-embedding-q8-mungert", format: "plain", wantFamily: "qwen"},
+		{name: "Gemma plain", modelID: "embeddinggemma2-gguf", format: "plain", wantFamily: "gemma"},
+		{name: "unknown defaults to plain", modelID: "local-model", wantFamily: "unknown"},
+		{
+			name: "Qwen retrieval", modelID: "qwen3-embedding-q8-mungert", format: "retrieval", wantFamily: "qwen",
+			queryPrefix: "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery: ",
+		},
+		{
+			name: "Gemma retrieval", modelID: "embeddinggemma2-gguf", format: "retrieval", wantFamily: "gemma",
+			documentPrefix: "title: none | text: ", queryPrefix: "task: search result | query: ",
+		},
+		{
+			name: "explicit family for local model", modelID: "local-model", format: "retrieval", family: "gemma", wantFamily: "gemma",
+			documentPrefix: "title: none | text: ", queryPrefix: "task: search result | query: ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posted [][]string
+			client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				var request struct {
+					Input []string
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					return nil, err
+				}
+				posted = append(posted, request.Input)
+				data := make([]map[string]any, len(request.Input))
+				for i := range data {
+					data[i] = map[string]any{"index": i, "embedding": []float64{1}}
+				}
+				response := httptest.NewRecorder()
+				_ = json.NewEncoder(response).Encode(map[string]any{"data": data})
+				return response.Result(), nil
+			})}
+			report, err := NewService(client).Run(t.Context(), tc.name, Request{
+				Runner:    Runner{ID: "example", Role: "embedding", ModelID: tc.modelID, Upstream: "http://runner.invalid"},
+				Role:      "embedding",
+				Embedding: EmbeddingOptions{Format: tc.format, ModelFamily: tc.family},
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantFormat := tc.format
+			if wantFormat == "" {
+				wantFormat = "plain"
+			}
+			if report.Format != wantFormat || report.ModelFamily != tc.wantFamily {
+				t.Fatalf("report format and model family = %q, %q", report.Format, report.ModelFamily)
+			}
+			if len(posted) != QueryCount+1 {
+				t.Fatalf("request count = %d", len(posted))
+			}
+			wantDocuments := make([]string, len(documents))
+			for i, passage := range documents {
+				wantDocuments[i] = tc.documentPrefix + passage.Text
+			}
+			if actual := posted[0]; !slices.Equal(actual, wantDocuments) {
+				t.Fatalf("document input = %q, want %q", actual, wantDocuments)
+			}
+			for i, query := range queries {
+				want := []string{tc.queryPrefix + query.Text}
+				if actual := posted[i+1]; !slices.Equal(actual, want) {
+					t.Fatalf("query input = %q, want %q", actual, want)
+				}
+			}
+		})
+	}
+}
+
+func TestGemmaEmbeddingRetrievalUsesSourceTitle(t *testing.T) {
+	passage := document{Text: "The source text.", Title: "The source title"}
+	if got := passage.embeddingText(EmbeddingOptions{Format: "retrieval", ModelFamily: "gemma"}); got != "title: The source title | text: The source text." {
+		t.Fatalf("document input = %q", got)
+	}
+	if got := passage.embeddingText(EmbeddingOptions{Format: "plain", ModelFamily: "gemma"}); got != passage.Text {
+		t.Fatalf("plain document input = %q", got)
+	}
+}
+
 func TestBenchmarkRankingQuotedIndexesAndCompleteness(t *testing.T) {
 	var content string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -62,14 +147,14 @@ func TestBenchmarkRankingQuotedIndexesAndCompleteness(t *testing.T) {
 		}
 		encoded, _ := json.Marshal(tokens)
 		content = string(encoded)
-		got, err := service.requestMainRerank(context.Background(), runner, "query")
+		got, err := service.requestMainRerank(context.Background(), runner, "query", documentTexts(EmbeddingOptions{}))
 		if err != nil || len(got) != DocumentCount || got[0] != 0 || got[DocumentCount-1] != DocumentCount-1 {
 			t.Fatalf("%s ranking = %v, %v", format, got, err)
 		}
 	}
 	for _, invalid := range []string{`[0]`, `[0,0]`, `["1.5"]`, `[-1]`} {
 		content = invalid
-		if _, err := service.requestMainRerank(context.Background(), runner, "query"); err == nil {
+		if _, err := service.requestMainRerank(context.Background(), runner, "query", documentTexts(EmbeddingOptions{})); err == nil {
 			t.Fatalf("benchmark accepted %s", invalid)
 		}
 	}
@@ -278,7 +363,7 @@ func (function roundTripperFunc) RoundTrip(request *http.Request) (*http.Respons
 
 func inputRelevant(input string) int {
 	for i, document := range documents {
-		if strings.Contains(input, document) {
+		if strings.Contains(input, document.Text) {
 			return i
 		}
 	}

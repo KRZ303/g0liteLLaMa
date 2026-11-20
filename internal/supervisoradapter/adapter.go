@@ -14,6 +14,10 @@ import (
 // desired-state change is not reported until its durable registry is accepted.
 type RegistryPersistence func(context.Context, store.RunnerRegistry) error
 
+func (persist RegistryPersistence) Save(ctx context.Context, registry supervisor.RunnerRegistry) error {
+	return persist(ctx, toStoreRunnerRegistry(registry))
+}
+
 type RuntimeController struct {
 	supervisor      *supervisor.Supervisor
 	persistRegistry RegistryPersistence
@@ -40,7 +44,7 @@ func (c RuntimeController) Start(
 		toSupervisorRuntimeMode(mode),
 		toSupervisorLiteRTPatch(config),
 	); err != nil {
-		return err
+		return runnerControlError(err)
 	}
 	return nil
 }
@@ -62,7 +66,7 @@ func (c RuntimeController) Restart(
 		toSupervisorRuntimeMode(mode),
 		toSupervisorLiteRTPatch(config),
 	); err != nil {
-		return err
+		return runnerControlError(err)
 	}
 	return nil
 }
@@ -100,6 +104,8 @@ func (c RunnerController) CreateRunner(
 	ctx context.Context,
 	spec control.RunnerSpec,
 ) (control.RunnerSnapshot, error) {
+	unlock := c.supervisor.LockRunnerRegistry()
+	defer unlock()
 	spec = c.withCreateDefaults(spec)
 	previous := c.supervisor.RunnerRegistry()
 	id, err := c.supervisor.CreateRunner(toSupervisorRunnerSpec(spec))
@@ -121,14 +127,19 @@ func (c RunnerController) UpdateRunner(
 	id string,
 	patch control.RunnerPatch,
 ) (control.RunnerSnapshot, error) {
+	unlock := c.supervisor.LockRunnerRegistry()
+	defer unlock()
 	current, err := c.runner(id)
 	if err != nil {
 		return control.RunnerSnapshot{}, err
 	}
+	if current.SourcePath != "" {
+		return control.RunnerSnapshot{}, fmt.Errorf("%w: unlock runner %q to edit the service file", control.ErrFileRunnerLocked, id)
+	}
 	patch = c.withUpdateDefaults(current, patch)
 	previous := c.supervisor.RunnerRegistry()
 	if err := c.supervisor.UpdateRunner(id, toSupervisorRunnerPatch(patch)); err != nil {
-		return control.RunnerSnapshot{}, err
+		return control.RunnerSnapshot{}, runnerControlError(err)
 	}
 	runner, err := c.runner(id)
 	if err != nil {
@@ -188,6 +199,8 @@ func (c RunnerController) RouteRunner(
 	role string,
 	id string,
 ) (control.RunnerSnapshot, error) {
+	unlock := c.supervisor.LockRunnerRegistry()
+	defer unlock()
 	previous := c.supervisor.RunnerRegistry()
 	runner, err := c.supervisor.RouteRunner(supervisor.Role(role), id)
 	if err != nil {
@@ -254,8 +267,14 @@ func (c RunnerController) CloseRunner(
 	ctx context.Context,
 	id string,
 ) (control.RunnerSnapshot, error) {
-	if _, err := c.runner(id); err != nil {
+	unlock := c.supervisor.LockRunnerRegistry()
+	defer unlock()
+	current, err := c.runner(id)
+	if err != nil {
 		return control.RunnerSnapshot{}, err
+	}
+	if current.SourcePath != "" {
+		return control.RunnerSnapshot{}, fmt.Errorf("%w: remove runner %q from the service file to delete it", control.ErrFileRunnerLocked, id)
 	}
 	previous := c.supervisor.RunnerRegistry()
 	// Closing removes the runner record, so a client disconnect must not
@@ -273,7 +292,10 @@ func (c RunnerController) CloseRunner(
 }
 
 func (c RunnerController) persistChange(ctx context.Context, previous supervisor.RunnerRegistry) error {
-	if err := c.persist(ctx); err != nil {
+	if c.persistRegistry == nil {
+		return nil
+	}
+	if err := c.persistRegistry.Save(ctx, c.supervisor.RunnerRegistry()); err != nil {
 		return errors.Join(err, c.restoreRegistry(previous))
 	}
 	return nil
@@ -288,11 +310,19 @@ func (c RunnerController) restoreRegistry(registry supervisor.RunnerRegistry) er
 	return err
 }
 
-func (c RunnerController) persist(ctx context.Context) error {
-	if c.persistRegistry == nil {
-		return nil
+func (c RunnerController) ResetRunnerRegistry(reset func() error) error {
+	err := c.supervisor.ResetRunnerRegistry(reset)
+	if errors.Is(err, supervisor.ErrRunnerRegistryBusy) {
+		return &control.MaintenanceError{Kind: control.MaintenanceConflict, Err: err}
 	}
-	return c.persistRegistry(ctx, toStoreRunnerRegistry(c.supervisor.RunnerRegistry()))
+	return err
+}
+
+func runnerControlError(err error) error {
+	if errors.Is(err, supervisor.ErrFileRunnerLocked) {
+		return fmt.Errorf("%w: use the runner controls", control.ErrFileRunnerLocked)
+	}
+	return err
 }
 
 func (c RuntimeController) persist(ctx context.Context) error {
@@ -373,39 +403,45 @@ func toSupervisorRunnerSpec(spec control.RunnerSpec) supervisor.RunnerSpec {
 // RestoreRunnerRegistry converts persisted intent into supervisor-owned types
 // before startup exposes chat or runner state.
 func RestoreRunnerRegistry(runtimeSupervisor *supervisor.Supervisor, registry store.RunnerRegistry) []supervisor.RestoreIssue {
-	return runtimeSupervisor.RestoreRegistry(toSupervisorRunnerRegistry(registry))
+	return runtimeSupervisor.RestoreRegistry(ToSupervisorRunnerRegistry(registry))
 }
 
 // RestoreRunnerRegistryKeepingDefault retains the configured default runner
 // while restoring persisted definitions for headless startup.
 func RestoreRunnerRegistryKeepingDefault(runtimeSupervisor *supervisor.Supervisor, registry store.RunnerRegistry) []supervisor.RestoreIssue {
-	return runtimeSupervisor.RestoreRegistryKeepingDefault(toSupervisorRunnerRegistry(registry))
+	return runtimeSupervisor.RestoreRegistryKeepingDefault(ToSupervisorRunnerRegistry(registry))
 }
 
 func toStoreRunnerRegistry(registry supervisor.RunnerRegistry) store.RunnerRegistry {
 	result := store.RunnerRegistry{
-		Version: registry.Version,
-		Runners: make([]store.RunnerDefinition, 0, len(registry.Runners)),
-		Routes:  make(map[string]string, len(registry.Routes)),
+		Version:                  registry.Version,
+		Runners:                  make([]store.RunnerDefinition, 0, len(registry.Runners)),
+		Routes:                   make(map[string]string, len(registry.Routes)),
+		ServiceRoutesInitialized: registry.ServiceRoutesInitialized,
 	}
 	for _, runner := range registry.Runners {
 		result.Runners = append(result.Runners, store.RunnerDefinition{
-			ID:            runner.ID,
-			Runtime:       string(runner.Runtime),
-			Role:          string(runner.Role),
-			Backend:       string(runner.Backend),
-			Device:        runner.Device,
-			Executable:    runner.Executable,
-			ModelPath:     runner.ModelPath,
-			ModelID:       runner.ModelID,
-			Host:          runner.Host,
-			Port:          runner.Port,
-			Launch:        runner.Launch,
-			Upstream:      runner.Upstream,
-			Command:       append([]string(nil), runner.Command...),
-			Verbose:       runner.Verbose,
-			RestartPolicy: string(runner.RestartPolicy),
-			LiteRT:        toStoreLiteRTSettings(runner.LiteRT),
+			ID:             runner.ID,
+			RunnerOrigin:   runner.RunnerOrigin,
+			SourcePath:     runner.SourcePath,
+			Autostart:      runner.Autostart,
+			Projector:      runner.Projector,
+			Runtime:        string(runner.Runtime),
+			Role:           string(runner.Role),
+			Backend:        string(runner.Backend),
+			Device:         runner.Device,
+			Executable:     runner.Executable,
+			ModelPath:      runner.ModelPath,
+			ModelID:        runner.ModelID,
+			Host:           runner.Host,
+			Port:           runner.Port,
+			Launch:         runner.Launch,
+			FirstHealthyAt: runner.FirstHealthyAt,
+			Upstream:       runner.Upstream,
+			Command:        append([]string(nil), runner.Command...),
+			Verbose:        runner.Verbose,
+			RestartPolicy:  string(runner.RestartPolicy),
+			LiteRT:         toStoreLiteRTSettings(runner.LiteRT),
 		})
 	}
 	for role, id := range registry.Routes {
@@ -414,31 +450,42 @@ func toStoreRunnerRegistry(registry supervisor.RunnerRegistry) store.RunnerRegis
 	return result
 }
 
-func toSupervisorRunnerRegistry(registry store.RunnerRegistry) supervisor.RunnerRegistry {
+// ToSupervisorRunnerRegistry restores persisted intent before optional service reconciliation.
+func ToSupervisorRunnerRegistry(registry store.RunnerRegistry) supervisor.RunnerRegistry {
 	result := supervisor.RunnerRegistry{
-		Version: registry.Version,
-		Runners: make([]supervisor.RunnerDefinition, 0, len(registry.Runners)),
-		Routes:  make(map[supervisor.Role]string, len(registry.Routes)),
+		Version:                  registry.Version,
+		Runners:                  make([]supervisor.RunnerDefinition, 0, len(registry.Runners)),
+		Routes:                   make(map[supervisor.Role]string, len(registry.Routes)),
+		ServiceRoutesInitialized: registry.ServiceRoutesInitialized,
 	}
 	for _, runner := range registry.Runners {
-		result.Runners = append(result.Runners, supervisor.RunnerDefinition{
-			ID:            runner.ID,
-			Runtime:       supervisor.Runtime(runner.Runtime),
-			Role:          supervisor.Role(runner.Role),
-			Backend:       supervisor.Backend(runner.Backend),
-			Device:        runner.Device,
-			Executable:    runner.Executable,
-			ModelPath:     runner.ModelPath,
-			ModelID:       runner.ModelID,
-			Host:          runner.Host,
-			Port:          runner.Port,
-			Launch:        runner.Launch,
-			Upstream:      runner.Upstream,
-			Command:       append([]string(nil), runner.Command...),
-			Verbose:       runner.Verbose,
-			RestartPolicy: supervisor.RestartPolicy(runner.RestartPolicy),
-			LiteRT:        toSupervisorStoreLiteRTSettings(runner.LiteRT),
-		})
+		definition := supervisor.RunnerDefinition{
+			ID:             runner.ID,
+			RunnerOrigin:   runner.RunnerOrigin,
+			SourcePath:     runner.SourcePath,
+			Autostart:      runner.Autostart,
+			Projector:      runner.Projector,
+			Runtime:        supervisor.Runtime(runner.Runtime),
+			Role:           supervisor.Role(runner.Role),
+			Backend:        supervisor.Backend(runner.Backend),
+			Device:         runner.Device,
+			Executable:     runner.Executable,
+			ModelPath:      runner.ModelPath,
+			ModelID:        runner.ModelID,
+			Host:           runner.Host,
+			Port:           runner.Port,
+			Launch:         runner.Launch,
+			FirstHealthyAt: runner.FirstHealthyAt,
+			Upstream:       runner.Upstream,
+			Command:        append([]string(nil), runner.Command...),
+			Verbose:        runner.Verbose,
+			RestartPolicy:  supervisor.RestartPolicy(runner.RestartPolicy),
+			LiteRT:         toSupervisorStoreLiteRTSettings(runner.LiteRT),
+		}
+		if definition.SourcePath != "" {
+			definition.AvailabilityError = fmt.Errorf("runner %q requires its service file; start with -config %q", definition.ID, definition.SourcePath)
+		}
+		result.Runners = append(result.Runners, definition)
 	}
 	for role, id := range registry.Routes {
 		result.Routes[supervisor.Role(role)] = id
@@ -492,9 +539,14 @@ func toControlRunnerSnapshotResponse(snapshot supervisor.Snapshot) control.Runne
 	for role, id := range snapshot.Routes {
 		routes[string(role)] = id
 	}
+	selectedRoutes := make(map[string]string, len(snapshot.SelectedRoutes))
+	for role, id := range snapshot.SelectedRoutes {
+		selectedRoutes[string(role)] = id
+	}
 	return control.RunnerSnapshotResponse{
-		Runners: runners,
-		Routes:  routes,
+		Runners:        runners,
+		Routes:         routes,
+		SelectedRoutes: selectedRoutes,
 	}
 }
 
@@ -502,6 +554,9 @@ func toControlRunnerSnapshotResponse(snapshot supervisor.Snapshot) control.Runne
 func toControlRunnerSnapshot(snapshot supervisor.RunnerSnapshot) control.RunnerSnapshot {
 	return control.RunnerSnapshot{
 		ID:              snapshot.ID,
+		SourcePath:      snapshot.SourcePath,
+		Autostart:       snapshot.Autostart,
+		Projector:       snapshot.Projector,
 		Runtime:         string(snapshot.Runtime),
 		Role:            string(snapshot.Role),
 		Backend:         string(snapshot.Backend),
@@ -525,6 +580,7 @@ func toControlRunnerSnapshot(snapshot supervisor.RunnerSnapshot) control.RunnerS
 		Detail:          snapshot.Detail,
 		Health:          string(snapshot.Health),
 		LastHealthCheck: snapshot.LastHealthCheck,
+		FirstHealthyAt:  snapshot.FirstHealthyAt,
 		HealthFailures:  snapshot.HealthFailures,
 		RestartPolicy:   string(snapshot.RestartPolicy),
 		RestartAttempts: snapshot.RestartAttempts,

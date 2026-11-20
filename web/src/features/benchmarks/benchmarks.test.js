@@ -2,29 +2,13 @@ import { describe, expect, test } from 'bun:test';
 
 import {
   benchmarkSortChoice,
-  eligibleBenchmarkRunners,
   filterAndSortCases,
   formatMilliseconds,
   readBenchmark,
   startBenchmark,
 } from './benchmarks';
 
-const runner = (id, role, fields = {}) => ({
-  id, role, runtime: 'llamacpp', backend: 'cpu', state: 'running', health: 'healthy', launch: true, ...fields,
-});
-
 describe('benchmark workspace contracts', () => {
-  test('targets only ready managed compatible runners', () => {
-    const runners = [
-      runner('main', 'main'), runner('embed', 'embedding'), runner('rank', 'reranking'),
-      runner('stopped', 'main', { state: 'stopped' }), runner('external', 'main', { launch: false }),
-      runner('unhealthy', 'main', { health: 'failed' }),
-    ];
-    expect(eligibleBenchmarkRunners(runners, 'main').map(({ id }) => id)).toEqual(['main']);
-    expect(eligibleBenchmarkRunners(runners, 'embedding').map(({ id }) => id)).toEqual(['embed']);
-    expect(eligibleBenchmarkRunners(runners, 'reranking').map(({ id }) => id)).toEqual(['main', 'rank']);
-  });
-
   test('uses typed start/read routes and explicit duration units', async () => {
     const calls = [];
     const cases = Array.from({ length: 13 }, (_, index) => ({ query: `query ${index}`, relevantDocument: index, rank: 13 - index }));
@@ -67,5 +51,29 @@ describe('benchmark workspace contracts', () => {
     expect(benchmarkSortChoice('rank', 'ascending', 'rank')).toEqual({ sort: 'rank', direction: 'descending' });
     expect(benchmarkSortChoice('rank', 'descending', 'rank')).toEqual({ sort: 'rank', direction: 'ascending' });
     expect(benchmarkSortChoice('rank', 'descending', 'query')).toEqual({ sort: 'query', direction: 'ascending' });
+  });
+
+  test('sends embedding options and reads the effective format and family', async () => {
+    const api = {
+      /** @returns {Promise<any>} */
+      async request(_path, init) {
+        if (init.method === 'POST') {
+          expect(JSON.parse(init.body)).toEqual({
+            runnerId: 'local', role: 'embedding', format: 'retrieval', modelFamily: 'qwen',
+          });
+          return { actionId: 'a', taskId: 't', revision: 2 };
+        }
+        return { result: {
+          taskId: 't', report: {
+            runnerId: 'local', role: 'embedding', format: 'retrieval', modelFamily: 'qwen',
+            durationMs: 1, throughput: 2, throughputUnit: 'texts/s', p50Ms: 1, p95Ms: 1,
+            hitAt1: 1, recallAt3: 1, mrr: 1, ndcgAt10: 1, cases: [{ query: 'query', relevantDocument: 0, rank: 1 }],
+          },
+        } };
+      },
+    };
+    expect(await startBenchmark(api, 'local', 'embedding', { format: 'retrieval', modelFamily: 'qwen' }))
+      .toMatchObject({ taskId: 't' });
+    expect((await readBenchmark(api, 't')).result.report).toMatchObject({ format: 'retrieval', modelFamily: 'qwen' });
   });
 });

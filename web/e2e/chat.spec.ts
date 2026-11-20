@@ -218,6 +218,7 @@ test('streams and saves without reloading its own sessions, even after leaving C
   await expect(transcript(page)).toContainText('Fixture reply completed off-page.');
   const thinking = transcript(page).getByRole('button', { name: 'Thinking · Reasoning details', exact: true });
   const reasoning = transcript(page).getByText('Fixture reasoning', { exact: true });
+  await expect(thinking.locator('svg')).toBeVisible();
   await expect(thinking).toHaveAttribute('aria-expanded', 'false');
   await expect(reasoning).toBeHidden();
   await transcript(page).focus();
@@ -491,6 +492,7 @@ test('preserves the keyboard focus treatment on the Message field', async ({ pag
   await expect(message).toBeFocused();
   await expect(message).toHaveCSS('border-top-color', 'rgb(255, 255, 255)');
   await expect(message).toHaveCSS('outline-width', '1px');
+  await expect(message).toHaveCSS('outline-style', 'solid');
   if (process.env.G0LITELLAMA_E2E_CAPTURE_CHAT === '1') {
     await page.locator('form').filter({ has: message }).screenshot({ path: test.info().outputPath('focused-message.png'), animations: 'disabled' });
   }
@@ -748,6 +750,23 @@ test('waits for its own draft save and locks the confirmation until Clear finish
   expect((await result).status()).toBe(200);
   await expect(dialog).toBeHidden();
   expect((await chat.read(session.id)).messages ?? []).toHaveLength(0);
+});
+
+test('keeps the Chat composer visible with Activity open at both landscape sizes', async ({ page, core, chat }) => {
+  await chat.create('Fixture Activity layout');
+  await routeRunners(page, core.origin, () => ({ runners: [llama], routes: { main: llama.id } }));
+  await openChat(page, core.origin);
+  await page.getByRole('button', { name: /^Activity\b/ }).click();
+  const panel = page.getByRole('region', { name: 'Activity', exact: true });
+  await expect(panel).toBeVisible();
+  const resize = panel.getByRole('separator', { name: 'Resize Activity panel' });
+  for (let step = 0; step < 12; step++) await resize.press('ArrowUp');
+  await expect(resize).toHaveAttribute('aria-valuenow', (await resize.getAttribute('aria-valuemax'))!);
+  for (const viewport of [{ width: 1920, height: 1080 }, { width: 1512, height: 982 }]) {
+    await page.setViewportSize(viewport);
+    await expect(composer(page)).toBeInViewport({ ratio: 1 });
+    await expect(button(page, 'Send')).toBeInViewport({ ratio: 1 });
+  }
 });
 
 test('offers New chat in the empty workspace and specific launch words when Main is missing', async ({ page, core, chat }) => {

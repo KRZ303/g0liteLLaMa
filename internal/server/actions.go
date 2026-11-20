@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -457,8 +458,17 @@ func validateRunnerRegistry(registry store.RunnerRegistry) error {
 	if registry.Version != store.RunnerRegistryVersion {
 		return badActionRequest("registry.version is not supported")
 	}
+	if registry.ServiceRoutesInitialized {
+		return badActionRequest("service route initialization is server-owned")
+	}
 	runnerIDs := make(map[string]struct{}, len(registry.Runners))
 	for _, runner := range registry.Runners {
+		if runner.SourcePath != "" || runner.Autostart || runner.Projector != "" {
+			return badActionRequest("file-sourced runner metadata is server-owned")
+		}
+		if runner.RunnerOrigin != "" {
+			return badActionRequest("runner origin is server-owned")
+		}
 		if err := requireActionID("registry.runners.id", runner.ID); err != nil {
 			return err
 		}
@@ -528,6 +538,29 @@ func (s *Server) handleActionDispatch(w http.ResponseWriter, r *http.Request) {
 	if err := validatePublicAction(env); err != nil {
 		WriteActionAPIError(w, err)
 		return
+	}
+	if env.Type == store.ActionTypeRunnerRegistrySet {
+		registry := s.commandBus.State().RunnerRegistry
+		if s.fileRunners != nil || registry.ServiceRoutesInitialized || slices.ContainsFunc(registry.Runners, func(runner store.RunnerDefinition) bool {
+			return runner.SourcePath != ""
+		}) {
+			WriteActionAPIError(w, &ActionAPIError{Status: http.StatusConflict, Message: "use runner and role controls to change the service runner registry", Code: ErrCodeConflict})
+			return
+		}
+		var replacement store.RunnerRegistrySetPayload
+		if err := decodePublicActionPayload(env.Payload, &replacement); err != nil {
+			WriteActionAPIError(w, err)
+			return
+		}
+		for index := range replacement.Registry.Runners {
+			replacement.Registry.Runners[index].RunnerOrigin = "user"
+		}
+		payload, err := json.Marshal(replacement)
+		if err != nil {
+			WriteActionAPIError(w, badActionRequest("encode runner registry payload"))
+			return
+		}
+		env.Payload = payload
 	}
 	if err := validatePublicActionAgainstState(env, s.commandBus.State()); err != nil {
 		WriteActionAPIError(w, err)
@@ -754,6 +787,11 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateSettingsUpdate(raw json.RawMessage) error {
+	return ValidateSettingsSeed(raw)
+}
+
+// ValidateSettingsSeed applies the existing settings contract to a service seed.
+func ValidateSettingsSeed(raw json.RawMessage) error {
 	var p store.SettingsUpdatePayload
 	if err := decodePublicActionPayload(raw, &p); err != nil {
 		return err
@@ -1010,6 +1048,7 @@ func publicAppState(state store.AppState) store.AppState {
 		state.Runners.Runners[index].Detail = publicDiagnosticText(state.Runners.Runners[index].Detail)
 	}
 	for index := range state.RunnerRegistry.Runners {
+		state.RunnerRegistry.Runners[index].RunnerOrigin = ""
 		state.RunnerRegistry.Runners[index].Upstream = ""
 		state.RunnerRegistry.Runners[index].Command = publicRunnerCommand(state.RunnerRegistry.Runners[index].Command)
 	}
@@ -1052,8 +1091,10 @@ func (s *Server) projectionRefreshPayload() (store.ProjectionRefreshPayload, boo
 	if s.runnerController != nil {
 		snapshot := s.runnerController.Snapshot()
 		payload.Runners = &store.RunnersState{
-			Runners: storeRunnerSnapshots(snapshot.Runners),
-			Routes:  cloneStringMap(snapshot.Routes),
+			ServiceMode:    s.fileRunners != nil,
+			Runners:        storeRunnerSnapshots(snapshot.Runners),
+			Routes:         cloneStringMap(snapshot.Routes),
+			SelectedRoutes: cloneStringMap(snapshot.SelectedRoutes),
 		}
 		ok = true
 	}
@@ -1087,6 +1128,9 @@ func storeRunnerSnapshots(runners []control.RunnerSnapshot) []store.RunnerSnapsh
 	for i, runner := range runners {
 		out[i] = store.RunnerSnapshot{
 			ID:              runner.ID,
+			SourcePath:      runner.SourcePath,
+			Autostart:       runner.Autostart,
+			Projector:       runner.Projector,
 			Runtime:         runner.Runtime,
 			Role:            runner.Role,
 			Backend:         runner.Backend,
@@ -1109,6 +1153,7 @@ func storeRunnerSnapshots(runners []control.RunnerSnapshot) []store.RunnerSnapsh
 			Detail:          runner.Detail,
 			Health:          runner.Health,
 			LastHealthCheck: runner.LastHealthCheck,
+			FirstHealthyAt:  runner.FirstHealthyAt,
 			HealthFailures:  runner.HealthFailures,
 			RestartPolicy:   runner.RestartPolicy,
 			RestartAttempts: runner.RestartAttempts,

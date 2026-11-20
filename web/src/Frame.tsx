@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Activity, ChevronRight, CircleAlert, Copy, FlaskConical, LibraryBig, MessageSquare,
+  ChevronRight, Copy, FlaskConical, LibraryBig, MessageSquare,
   Server, Settings, UserRound, Wrench,
 } from 'lucide-react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
-import { ActivityPanel, useActivityPanel } from './Activity';
+import { ActivityBar, ActivityPanel, useActivityPanel } from './Activity';
 import { BrandMark } from './BrandMark';
 import { Chat } from './Chat';
 import { CommandPalette } from './CommandPalette';
@@ -212,7 +212,6 @@ export function Frame(props: FrameProps) {
   const [landingKey, setLandingKey] = useState<string | null>(location.key);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState('');
-  const [acknowledgedFailures, setAcknowledgedFailures] = useState<Set<string>>();
   const [addresses, setAddresses] = useState<Record<string, string>>({});
   const scrollOffsets = useRef(new Map<string, number>());
   const activityOpen = useActivityPanel((state) => state.open);
@@ -225,12 +224,6 @@ export function Frame(props: FrameProps) {
     openNewRunner();
     void navigate({ pathname: '/', search: location.search, hash: location.hash }, { replace: true });
   }, [legacyLaunch, location.search, location.hash, navigate]);
-  const running = props.tasks.filter(({ status }) => status === 'pending' || status === 'running').length;
-  const failed = props.tasks.filter(({ status, id }) => status === 'failed' && !acknowledgedFailures?.has(id));
-  if (props.snapshotReady && (!acknowledgedFailures || activityOpen && failed.length > 0)) {
-    setAcknowledgedFailures(new Set([...(acknowledgedFailures ?? []), ...failed.map(({ id }) => id)]));
-  }
-
   async function signOut() {
     if (!props.onSignOut || signingOut) return;
     setSigningOut(true);
@@ -288,7 +281,7 @@ export function Frame(props: FrameProps) {
   return (
     <div className={cn(
       'aurora grid h-dvh grid-cols-[var(--rail-width)_minmax(0,1fr)] gap-[var(--shell-gap)] p-[var(--shell-pad)]',
-      activityOpen ? 'grid-rows-[var(--topbar-height)_minmax(0,1fr)_auto]' : 'grid-rows-[var(--topbar-height)_minmax(0,1fr)]',
+      activityOpen ? 'grid-rows-[var(--topbar-height)_minmax(0,1fr)_auto_auto]' : 'grid-rows-[var(--topbar-height)_minmax(0,1fr)_auto]',
     )}>
       <a className="fixed top-3 left-3 z-2 -translate-y-[180%] rounded-sm bg-primary px-3.5 py-[9px] font-bold text-primary-foreground focus:translate-y-0" href="#main-content" onClick={(event) => {
         event.preventDefault();
@@ -297,7 +290,7 @@ export function Frame(props: FrameProps) {
         Skip to workspace
       </a>
       <Rail activePage={page} setupOpen={props.setupOpen} addresses={addresses} />
-      <header className="glass-chrome z-1 grid min-w-0 grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_repeat(4,max-content)] items-center gap-2.5 rounded-xl pr-3.5 pl-5">
+      <header className="glass-chrome z-1 grid min-w-0 grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_repeat(3,max-content)] items-center gap-2.5 rounded-xl pr-3.5 pl-5">
         <h1 className="font-display text-[calc(var(--ui-font)_+_1px)] font-bold">{page}</h1>
         <ApiAddress address={props.apiAddress} />
         <CommandPalette tasks={props.tasks} runners={listedRunners} runnerCommands={runnerCommands} runnersAddress={runnersAddress}
@@ -309,16 +302,6 @@ export function Frame(props: FrameProps) {
           onCycleTheme={() => toastResult('Theme', `set to ${cycleTheme()}.`, { link: { href: '/settings/appearance', label: 'Appearance' } })}
           onCycleAccent={() => toastResult('Accent', `set to ${cycleAccent()}.`, { link: { href: '/settings/appearance', label: 'Appearance' } })}
           onSignOut={props.onSignOut ? signOut : undefined} />
-        <Button variant="outline" aria-expanded={activityOpen} aria-controls={activityOpen ? 'activity-panel' : undefined}
-          onClick={() => setActivityOpen(!activityOpen)}>
-          <Activity data-icon="inline-start" aria-hidden="true" />
-          Activity
-          {running > 0 && <>
-            <span className="rounded-sm bg-[var(--hover)] px-[5px] font-mono" aria-hidden="true">{running}</span>
-            <span className="sr-only">{running} running {running === 1 ? 'task' : 'tasks'}</span>
-          </>}
-          {acknowledgedFailures && !activityOpen && failed.length > 0 && <CircleAlert className="text-danger" role="img" aria-label="New task failure" />}
-        </Button>
         <Connection
           connectionState={props.connectionState}
           connectionDetail={props.connectionDetail}
@@ -351,6 +334,7 @@ export function Frame(props: FrameProps) {
         ) : <p role="status">Checking setup steps…</p>}
       </main>
       <ActivityPanel api={props.api} tasks={props.tasks} events={props.events} />
+      <ActivityBar tasks={props.tasks} snapshotReady={props.snapshotReady} />
       <NewRunner api={props.api} />
       <RunnerConfirmation actions={runnerActions} />
     </div>

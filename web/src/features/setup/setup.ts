@@ -1,24 +1,19 @@
 import type { ApiClient } from '../../lib/api/client';
-import type { Runner, Task, WorkspaceSnapshot } from '../../lib/workspace';
+import type { Model, Task } from '../../lib/workspace';
 import {
   downloadModel, installRuntime, modelTaskPath, resourceTaskActive, resourceTaskDetail, runtimeTaskPath,
   type RuntimeCandidate,
 } from '../resources/resources';
 
-// A disconnected implicit runner only preserves the legacy proxy target.
-function legacySetupRunnerDone(runners: readonly Runner[]) {
-  return runners.some((runner) => !runner.implicit || runner.health === 'healthy');
-}
-
 export function setupSteps(
-  snapshot: { models: readonly WorkspaceSnapshot['models'][number][]; runners: readonly Runner[] } | undefined,
+  models: readonly Model[],
   candidates: readonly RuntimeCandidate[],
-  runnerDone = legacySetupRunnerDone,
+  runnerDone: boolean,
 ) {
   return [
     { label: 'Install a runtime', done: candidates.some((candidate) => candidate.installed) },
-    { label: 'Download a model', done: snapshot?.models.some((model) => model.state === 'present') ?? false },
-    { label: 'Launch a runner', done: runnerDone(snapshot?.runners ?? []) },
+    { label: 'Download a model', done: models.some((model) => model.state === 'present') },
+    { label: 'Launch a runner', done: runnerDone },
   ] as const;
 }
 
@@ -42,12 +37,8 @@ function isText(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '';
 }
 
-export function setupTaskSignature(tasks: readonly Pick<Task, 'id' | 'status'>[]) {
-  return tasks.map((task) => `${task.id}:${task.status}`).join('|');
-}
-
 export function recommendedItems(
-  candidates: readonly RuntimeCandidate[], models: readonly WorkspaceSnapshot['models'][number][], ids: readonly string[],
+  candidates: readonly RuntimeCandidate[], models: readonly Model[], ids: readonly string[],
 ) {
   return [
     ...candidates.filter((candidate) => candidate.recommended).map((candidate) => ({

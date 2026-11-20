@@ -3,17 +3,19 @@ package server
 import (
 	"errors"
 	"net/http"
+	"net/netip"
 
 	"g0litellama/internal/account"
 )
 
 const (
-	healthPath          = "/g0litellama/v1/health"
-	accountPath         = "/g0litellama/v1/account"
-	accountLoginPath    = "/g0litellama/v1/account/login"
-	accountLogoutPath   = "/g0litellama/v1/account/logout"
-	accountPasswordPath = "/g0litellama/v1/account/password"
-	accountAPIKeyPath   = "/g0litellama/v1/account/api-key"
+	healthPath              = "/g0litellama/v1/health"
+	accountPath             = "/g0litellama/v1/account"
+	accountLoginPath        = "/g0litellama/v1/account/login"
+	accountTrustedLoginPath = "/g0litellama/v1/account/trusted-login"
+	accountLogoutPath       = "/g0litellama/v1/account/logout"
+	accountPasswordPath     = "/g0litellama/v1/account/password"
+	accountAPIKeyPath       = "/g0litellama/v1/account/api-key"
 )
 
 type accountCredentials struct {
@@ -68,7 +70,29 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 		writeUnauthorized(w)
 		return
 	}
-	token, err := s.startLogin(record.SessionVersion())
+	s.writeLogin(w, r, record, netip.Addr{})
+}
+
+func (s *Server) handleAccountTrustedLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		WriteActionAPIError(w, ErrActionMethodNotAllowed)
+		return
+	}
+	if !s.canUseTrustedLogin(r) {
+		writeUnauthorized(w)
+		return
+	}
+	record, err := s.account.Load()
+	if err != nil {
+		writeAccountError(w, err)
+		return
+	}
+	s.writeLogin(w, r, record, networkPeer(r.Context()))
+}
+
+func (s *Server) writeLogin(w http.ResponseWriter, r *http.Request, record account.Record, trustedPeer netip.Addr) {
+	token, err := s.startLogin(record.SessionVersion(), trustedPeer)
 	if err != nil {
 		writeAccountError(w, err)
 		return
@@ -177,6 +201,6 @@ func writeAccountError(w http.ResponseWriter, err error) {
 }
 
 func isAccountPath(route string) bool {
-	return route == accountPath || route == accountLoginPath || route == accountLogoutPath ||
+	return route == accountPath || route == accountLoginPath || route == accountTrustedLoginPath || route == accountLogoutPath ||
 		route == accountPasswordPath || route == accountAPIKeyPath
 }

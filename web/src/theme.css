@@ -55,7 +55,7 @@
   --color-destructive: var(--danger);
   --color-destructive-foreground: var(--accent-contrast);
   --color-border: var(--glass-border);
-  --color-input: var(--glass-inset-bg);
+  --color-input: var(--glass-border-strong);
   --color-ring: var(--accent);
 
   --radius-control: var(--radius-md);
@@ -101,6 +101,7 @@
   --glass-chrome-bg: rgba(18, 18, 20, 0.85);
   --glass-chrome-blur: blur(20px);
   --glass-card-bg: #18181b;
+  --panel-bg: var(--glass-card-bg);
   --glass-card-blur: blur(0px);
   --glass-inset-bg: #09090b;
   --glass-border: rgba(255, 255, 255, 0.1);
@@ -173,6 +174,7 @@
   --glass-chrome-bg: rgba(255, 255, 255, 0.66);
   --glass-chrome-blur: blur(28px) saturate(150%);
   --glass-card-bg: rgba(255, 255, 255, 0.56);
+  --panel-bg: #ffffff;
   --glass-card-blur: blur(24px) saturate(150%);
   --glass-inset-bg: rgba(245, 247, 255, 0.82);
   --glass-border: rgba(12, 16, 33, 0.13);
@@ -284,7 +286,7 @@
 
 .glass-card {
   border: 1px solid var(--glass-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-surface);
   background-color: var(--glass-card-bg);
   background-image: radial-gradient(
     22rem 14rem at 0% 0%,

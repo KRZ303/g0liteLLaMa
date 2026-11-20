@@ -1,9 +1,33 @@
 package redact
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestCommandArgsRedactURLsAndHeadersBeforeAssignments(t *testing.T) {
+	command := []string{
+		"https://fixture-user:fixture-password@example.invalid/path?token=fixture-query",
+		"Authorization: Digest nonce=fixture-digest",
+		"--endpoint=https://example.invalid/path?token=fixture-query",
+		"--api-key=fixture-api-key",
+		"--model",
+		"/safe/model.gguf",
+	}
+	safe, secrets := CommandArgs(command)
+	want := []string{
+		CommandValue,
+		"Authorization: " + CommandValue,
+		"--endpoint=" + CommandValue,
+		"--api-key=" + CommandValue,
+		"--model",
+		"/safe/model.gguf",
+	}
+	if !reflect.DeepEqual(safe, want) || len(secrets) != 4 || secrets[1] != "Digest nonce=fixture-digest" {
+		t.Fatalf("unexpected sanitized arguments: %q", safe)
+	}
+}
 
 func TestSecretsRedactsFocusedCases(t *testing.T) {
 	got := Secrets("alpha token token alphabeta", "", " token ", "alpha", "alphabeta")

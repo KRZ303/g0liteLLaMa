@@ -9,6 +9,7 @@ import {
   refreshAfterEventGap,
   refreshAfterLocalChange,
   retryFailedStartupReads,
+  waitForTaskResult,
 } from './queries';
 
 test('keeps up to 64 KiB of serialized event payload without changing the source event', () => {
@@ -73,7 +74,7 @@ function setup(read: (path: string) => unknown = (path) => { throw new Error(`Un
   const queries = createQueries(api);
   const handledTaskStatuses = new Map<string, string>();
   return {
-    client, queries, paths,
+    api, client, queries, paths,
     invalidated: () => names.filter((name) => client.getQueryState([name])?.isInvalidated).sort(),
     event: (type: string, payload?: unknown, ownChatAction = false) =>
       applyEventToQueries(client, queries, { id: 'action', type, payload }, { handledTaskStatuses, ownChatAction }),
@@ -305,6 +306,75 @@ describe('task events', () => {
     expect(fixture.invalidated()).toEqual([]);
     expect(fixture.client.getQueryData(fixture.queries.tasks.queryKey)?.items).toHaveLength(1);
     expect(fixture.paths).toHaveLength(2);
+  });
+
+  test('a late state read cannot restore a running task after completion', async () => {
+    const finished = { id: 'download', kind: 'modelDownload', status: 'completed' };
+    const running = { ...finished, status: 'running' };
+    let releaseState!: (value: unknown) => void;
+    const heldState = new Promise((resolve) => { releaseState = resolve; });
+    const { client, queries, event } = setup((path) => path.endsWith('/state') ? heldState : finished);
+    client.setQueryData(queries.tasks.queryKey, { revision: 10, items: [running], selectedRoutes: {} });
+    const read = client.fetchQuery({ ...queries.tasks, staleTime: 0 }).catch(() => undefined);
+
+    await event('task:complete', { taskId: finished.id });
+    releaseState({ revision: 11, tasks: { items: [running] } });
+    await read;
+
+    expect(client.getQueryData(queries.tasks.queryKey)?.items).toMatchObject([finished]);
+  });
+
+  test.each([
+    ['task:complete', 'completed'], ['task:fail', 'failed'], ['task:cancel', 'cancelled'],
+  ])('%s does not join a task detail read that started before the terminal event', async (action, status) => {
+    const terminal = { id: 'download', kind: 'modelDownload', status };
+    const running = { ...terminal, status: 'running' };
+    let releaseDetail!: (value: unknown) => void;
+    const heldDetail = new Promise((resolve) => { releaseDetail = resolve; });
+    let reads = 0;
+    const { client, queries, event } = setup(() => ++reads === 1 ? heldDetail : terminal);
+    client.setQueryData(queries.tasks.queryKey, { revision: 10, items: [running], selectedRoutes: {} });
+    const task = queries.task(terminal.id);
+    const oldRead = client.fetchQuery(task).catch(() => undefined);
+
+    const applyTerminal = event(action, { taskId: terminal.id });
+    releaseDetail(running);
+    await Promise.all([oldRead, applyTerminal]);
+
+    expect(reads).toBe(2);
+    expect(client.getQueryData(task.queryKey)).toMatchObject(terminal);
+    expect(client.getQueryData(queries.tasks.queryKey)?.items).toMatchObject([terminal]);
+  });
+
+  test('an accepted removal waits for the terminal task error and releases its observer', async () => {
+    const task = { id: 'removal', kind: 'runtimeDelete', status: 'running' };
+    const { api, client, queries } = setup(() => task);
+    const result = waitForTaskResult(client, api, task.id);
+    const queryKey = queries.task(task.id).queryKey;
+    await client.fetchQuery(queries.task(task.id));
+    expect(client.getQueryState(queryKey)?.data).toMatchObject({ status: 'running' });
+
+    const failure = 'Permission denied.';
+    const failed = { ...task, status: 'failed', error: failure };
+    client.setQueryData(queryKey, failed);
+
+    await expect(result).resolves.toMatchObject({ status: 'failed', error: failure });
+    expect(client.getQueryData(queries.tasks.queryKey)?.items).toMatchObject([failed]);
+    expect(client.getQueryCache().find({ queryKey })?.getObserversCount()).toBe(0);
+  });
+
+  test('a removal that finishes during startup leaves the first state read in flight', async () => {
+    const task = { id: 'removal', kind: 'runtimeDelete', status: 'completed' };
+    let releaseState!: (value: unknown) => void;
+    const heldState = new Promise((resolve) => { releaseState = resolve; });
+    const { api, client, queries } = setup((path) => path.endsWith('/state') ? heldState : task);
+    client.removeQueries({ queryKey: queries.tasks.queryKey, exact: true });
+    const read = client.fetchQuery(queries.tasks);
+
+    await waitForTaskResult(client, api, task.id);
+    releaseState({ revision: 12, tasks: { items: [task] } });
+
+    await expect(read).resolves.toMatchObject({ items: [task] });
   });
 
   test('a runtime completion refreshes inventory when state was already ahead of the stream', async () => {

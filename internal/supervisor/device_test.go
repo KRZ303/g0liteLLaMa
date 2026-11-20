@@ -48,7 +48,7 @@ func TestLlamaDeviceSelectionUsesReportedIDAndOpenVINOTargetEnvironment(t *testi
 				Runtime: RuntimeLlamaCPP, Backend: test.backend, Device: test.device,
 				ModelPath: "model.gguf", ModelID: "model", Host: "127.0.0.1", Port: 9999,
 			}
-			command := buildLlamaServerCommand(context.Background(), "llama-server", snapshot)
+			command := buildLlamaServerCommand(context.Background(), "llama-server", snapshot, nil)
 			if got := strings.Join(command.Args, " "); !strings.Contains(got, "--device "+test.commandID) {
 				t.Fatalf("command = %q, want device %q", got, test.commandID)
 			}

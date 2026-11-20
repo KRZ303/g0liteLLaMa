@@ -9,17 +9,23 @@ records the component and data choices.
 
 The rail lists Runners, Chat, Tools, Library, and Settings. Setup appears when
 a step is open. The top bar shows the page title, API address, command palette,
-Activity, the connection popover, and the account menu.
+connection popover, and account menu.
 
 Create account and Sign in appear before the frame. Wails exchanges the
 startup fragment for an HttpOnly cookie before loading workspace resources.
 The webview saves the core origin in session storage for native commands.
 The connection banner exposes recovery actions when the core is unavailable.
+The command palette searches runner name, role, runtime, backend, and model.
+The account form uses the same control radius and field borders as the workspace.
+A trusted service peer opens Runners without a password prompt or first-run redirect.
+After explicit sign-out, the browser shows the sign-in form.
 
-Activity holds Tasks and events and Logs. Running tasks update the top bar
-while the panel is closed. Task rows provide progress and Cancel. The Logs tab
-filters all sources by source, stream, level, and text. Runner detail filters
-one runner independently.
+The Activity bar stays at the bottom of every workspace. It shows the running
+task count, a failure mark, and the source and text of the latest log line.
+Click the bar or drag it up to open the panel. The panel remembers its height
+and open state. Task rows provide progress and Cancel. Logs filters process
+output by source, stream, level, and text. Runner detail filters one runner
+independently.
 
 ## Runners and New runner
 
@@ -28,23 +34,43 @@ Reranking. The runner list exposes state-dependent actions and inline results.
 The selected runner opens detail beside the list. Overview shows local times
 and the restart policy. Configuration has an Edit form. Logs offers filtering
 and Pause. Capabilities appears when the runner reports them.
+The runner list and detail mark file-sourced entries in every lifecycle state.
+Configuration shows the saved entry in a locked preview. Unlock identifies
+the runner and the file path before enabling edits. Save writes the definition
+and relocks the editor. Cancel revokes the unlock on the server before discarding
+the draft. If Cancel fails, the draft stays editable. A file conflict or an
+invalidated unlock offers a fresh read. API routes show a stopped pin without
+an active endpoint.
 
 New runner opens over the current view and keeps its draft on dismissal. Model
 and runtime actions show progress where they start. Review shows the command,
 route decision, warnings, and any busy-port recovery. A successful launch
 closes the sheet. On Runners, the new runner becomes selected.
+The sheet is opaque. It uses the frame's edge inset and the card border and radius.
+The disabled Port field reads Automatic. An Unverified model stays selectable
+and adds one warning to Review. A model download shows progress and Cancel below
+the model name.
 
 ## Chat and Tools
 
 Chat keeps conversation tabs, transcript, and generation controls. The
 runner picker and state sit in the header. For a stopped runner, Start shows
 progress in the banner. Launch another opens New runner over Chat.
+The Message field has a solid focus outline. The closed Thinking disclosure
+uses a chevron and occupies only its trigger row.
 
 Tools has Embeddings, Rerank, and Benchmark tabs with distinct addresses.
 Embeddings supports text and files accepted by the selected runner. It shows
 dimensions, a vector preview, and Copy JSON. Rerank shows the documents in rank
 order with scores. Benchmark keeps running progress, metrics, and query ranks.
+Embedding benchmarks offer plain text and retrieval formatting. The retrieval
+control can detect the model family or use an explicit Qwen or Gemma choice.
+The result lists the effective format and model family.
 Tool input and results survive navigation during the session.
+The tools retain their runner selection when its state changes and disable
+requests while it is unavailable. Embeddings and Rerank report the outcome in a
+toast. Rerank offers Cancel and names its result runner beside three-decimal
+scores. Benchmark returns to idle when its task disappears or after Factory Reset.
 
 ## Library, Settings, and Setup
 
@@ -52,15 +78,37 @@ Library Models shows the catalog, filters, recommendation counts, and download
 state. A model row shows which runner uses it. Library Runtimes shows installed
 candidates alongside backend state, evidence, Probe, and Override. A runtime
 removal asks for confirmation.
+The llama.cpp row shows the stable version and build tag together, such as
+`v1.0.0 (b12359)`. LiteRT-LM shows its package version.
+
+The November 20 version check exported a PNG with `WKWebView.takeSnapshot`
+from the hidden, inactive macOS arm64 Wails development shell. Vite ran on
+port 5173. The disposable core ran on port 9379. The display was 1512×982
+logical pixels, the usable area was 1453×949, and the viewport was 1512×900
+at 2× scale. Playwright also captured the labels with Linux candidate fixtures
+in Chromium against the embedded UI on macOS at 1920×1080 and 1× scale.
+
+Unverified files show Downloaded with a checksum warning and offer Download
+again or Delete. Runtime task errors stay on the entry until dismissed. Show
+output in an install, remove, check, or probe failure opens Logs filtered to the
+runtime candidate or backend. Probe progress returns after navigation.
+A restored task without a backend target
+shows its progress above the LiteRT-LM backend rows.
 
 Each Settings section has an address. Account and API key keeps the key hidden
 by default. Storage separates Choose from Save and explains when paths apply.
 Appearance keeps theme and accent. Maintenance holds Recover, Factory Reset,
 and the Setup link. About this machine shows hardware, paths, and persistence.
+It omits the core count when the inventory cannot report one.
 
 Setup starts installs and the first runner in place. The three steps show
 progress and outcomes. Open Chat becomes available when the Main runner can
 serve. Setup then leaves the rail and remains reachable from Maintenance.
+Setup retains first-launch completion after a successful Main health check
+through later stops and failed restarts. A missing install task returns its
+row to idle.
+Browser startup waits for runner state before choosing the landing page.
+A file-driven service opens Runners even when Setup has open steps.
 
 ## Appearance
 
@@ -69,8 +117,39 @@ JetBrains Mono is the code font. The shared theme keeps the light and dark
 palettes, Bone, Iris, and Peony accents, and the panel and control radii.
 Glass panel rules define the border, shadow, and backdrop. Page structures and
 wording follow the target layout.
+Shared controls use a 14 px radius and a visible field border in both themes.
+Cards and sheets use a 20 px radius. Inline errors lead with the app's sentence
+and offer Show more for server detail beyond three lines. Progress shows whole
+percentages and sizes use one decimal.
 
 ## Capture provenance
+
+WU-36 exported the locked file definition, unlock warning, editor, conflict,
+benchmark controls, and benchmark result from a hidden macOS arm64 Wails
+development webview. File editing used WebKit request fixtures. The real
+desktop core ran the benchmark against a disposable runtime fixture.
+Chromium exercised trusted login against the release-built headless core.
+[WU-36 capture manifest](docs/screenshots/current/README.md#november-20-service-configuration-and-embedding-benchmark)
+
+The WU-36 review fixes were exercised in a hidden, inactive macOS arm64 Wails
+development shell with WebKit request fixtures. The display was 1512×982
+logical pixels with a 1453×949 usable area. The WebKit viewport was 1920×1080
+CSS pixels at 2× scale. Temporary WebKit snapshots captured pending Cancel,
+failed Cancel with the draft retained, and the locked preview after success.
+The fixture also verified relocking after a byte-identical save.
+
+WU-35 exported the closed Activity bar and open Logs panel in dark and light
+themes. A hidden macOS arm64 Wails `WKWebView` rendered them at 1920×1080 CSS
+pixels and 2× scale. Its 3840×2160 PNGs show disposable task records and live
+hardware scan logs. A native window-local drag opened Activity at 280 pixels.
+The resize handle increased the height to 296 pixels, which survived reload.
+The window stayed hidden and the shell stayed inactive. [WU-35 capture manifest](docs/screenshots/current/README.md#november-20-activity-bar-and-process-output)
+
+WU-34 used a hidden macOS arm64 Wails development shell. WebKit rendered New
+runner at 1920×1080 CSS pixels and 2× scale. The exported PNGs measure 3840×2160
+and show the dark and light sheets. A temporary capture fixture settled paused
+transitions in the hidden webview. The selected model and CPU runtime were
+disposable fixtures. [WU-34 capture manifest](docs/screenshots/current/README.md#november-20-windows-and-review-corrections)
 
 The November 20, 2026 Wails development run used macOS arm64, Vite on 5173,
 and an isolated core on 9379. The display measured 2560×1440 logical pixels.

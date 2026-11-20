@@ -73,6 +73,9 @@ type runnerPatchRequest struct {
 
 type runnerSnapshotResponse struct {
 	ID              string                  `json:"id"`
+	SourcePath      string                  `json:"sourcePath,omitempty"`
+	Autostart       bool                    `json:"autostart,omitempty"`
+	Projector       string                  `json:"projector,omitempty"`
 	Runtime         string                  `json:"runtime"`
 	Role            string                  `json:"role"`
 	Backend         string                  `json:"backend"`
@@ -95,6 +98,7 @@ type runnerSnapshotResponse struct {
 	Detail          string                  `json:"detail,omitempty"`
 	Health          string                  `json:"health"`
 	LastHealthCheck time.Time               `json:"lastHealthCheck,omitempty"`
+	FirstHealthyAt  time.Time               `json:"firstHealthyAt,omitzero"`
 	HealthFailures  int                     `json:"healthFailures,omitempty"`
 	RestartPolicy   string                  `json:"restartPolicy"`
 	RestartAttempts int                     `json:"restartAttempts,omitempty"`
@@ -102,8 +106,9 @@ type runnerSnapshotResponse struct {
 }
 
 type runnerSnapshotListResponse struct {
-	Runners []runnerSnapshotResponse `json:"runners"`
-	Routes  map[string]string        `json:"routes"`
+	Runners        []runnerSnapshotResponse `json:"runners"`
+	Routes         map[string]string        `json:"routes"`
+	SelectedRoutes map[string]string        `json:"selectedRoutes,omitempty"`
 }
 
 func runtimeStatusResponseFromControl(status control.RuntimeStatus) runtimeStatusResponse {
@@ -182,6 +187,9 @@ func (request runnerPatchRequest) toControl() control.RunnerPatch {
 func runnerSnapshotResponseFromControl(snapshot control.RunnerSnapshot) runnerSnapshotResponse {
 	return runnerSnapshotResponse{
 		ID:              snapshot.ID,
+		SourcePath:      snapshot.SourcePath,
+		Autostart:       snapshot.Autostart,
+		Projector:       snapshot.Projector,
 		Runtime:         snapshot.Runtime,
 		Role:            snapshot.Role,
 		Backend:         snapshot.Backend,
@@ -204,6 +212,7 @@ func runnerSnapshotResponseFromControl(snapshot control.RunnerSnapshot) runnerSn
 		Detail:          publicDiagnosticText(snapshot.Detail),
 		Health:          snapshot.Health,
 		LastHealthCheck: snapshot.LastHealthCheck,
+		FirstHealthyAt:  snapshot.FirstHealthyAt,
 		HealthFailures:  snapshot.HealthFailures,
 		RestartPolicy:   snapshot.RestartPolicy,
 		RestartAttempts: snapshot.RestartAttempts,
@@ -228,5 +237,7 @@ func runnerSnapshotListResponseFromControl(snapshot control.RunnerSnapshotRespon
 	for index, runner := range snapshot.Runners {
 		runners[index] = runnerSnapshotResponseFromControl(runner)
 	}
-	return runnerSnapshotListResponse{Runners: runners, Routes: cloneStringMap(snapshot.Routes)}
+	return runnerSnapshotListResponse{
+		Runners: runners, Routes: cloneStringMap(snapshot.Routes), SelectedRoutes: cloneStringMap(snapshot.SelectedRoutes),
+	}
 }

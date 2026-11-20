@@ -1,5 +1,3 @@
-import type { ApiClient } from './api';
-
 export interface Runner {
   id: string;
   runtime: string;
@@ -12,6 +10,8 @@ export interface Runner {
   state: string;
   launch: boolean;
   implicit?: boolean;
+  sourcePath?: string;
+  autostart?: boolean;
   port?: number;
   pid?: number;
   health?: string;
@@ -19,6 +19,7 @@ export interface Runner {
   lastError?: string;
   logSequence?: number;
   lastHealthCheck?: string;
+  firstHealthyAt?: string;
   healthFailures?: number;
   restartPolicy?: string;
   restartAttempts?: number;
@@ -52,6 +53,8 @@ export interface Model {
   sizeBytes?: number;
   bytesDownloaded?: number;
   lastError?: string;
+  verification?: 'verified' | 'mismatch';
+  actualSha256?: string;
   role: string;
   runtime: string;
   state: string;
@@ -91,46 +94,28 @@ export const LOG_SEVERITIES = ['trace', 'debug', 'info', 'warn', 'error', 'fatal
 export type LogSeverity = typeof LOG_SEVERITIES[number];
 
 export interface WorkspaceSnapshot {
-  status: Record<string, unknown>;
-  state: Record<string, unknown>;
-  hardware: Record<string, unknown>;
-  readiness: BackendReadinessReport;
   runners: Runner[];
   routes: Record<string, string>;
-  tasks: Task[];
-  models: Model[];
-}
-
-export async function loadWorkspaceSnapshot(client: ApiClient): Promise<WorkspaceSnapshot> {
-  const [status, state, hardware, readiness, runnerState, modelState] = await Promise.all([
-    client.request<Record<string, unknown>>('/g0litellama/v1/status'),
-    client.request<Record<string, unknown>>('/g0litellama/v1/state'),
-    client.request<Record<string, unknown>>('/g0litellama/v1/hardware'),
-    client.request<unknown>('/g0litellama/v1/backend-readiness'),
-    client.request<Record<string, unknown>>('/g0litellama/v1/state/runners'),
-    client.request<Record<string, unknown>>('/g0litellama/v1/state/models'),
-  ]);
-  return {
-    status,
-    state,
-    hardware,
-    readiness: readinessProjection(readiness),
-    ...runnerProjection(state, runnerState),
-    tasks: tasksProjection(state),
-    models: modelsProjection(modelState),
-  };
+  selectedRoutes?: Record<string, string>;
+  serviceMode?: boolean;
 }
 
 export function runnerProjection(
   state: Record<string, unknown>,
   runnerState: Record<string, unknown>,
-): Pick<WorkspaceSnapshot, 'runners' | 'routes'> {
+): WorkspaceSnapshot {
   const runnerSource = array(runnerState.runners).map(asRunner).filter((runner): runner is Runner => runner !== undefined);
   const stateRunners = array(asRecord(state.runners)?.runners)
     .map(asRunner)
     .filter((runner): runner is Runner => runner !== undefined);
   const routeSource = asRecord(runnerState.routes) ?? asRecord(asRecord(state.runners)?.routes) ?? {};
-  return { runners: Array.isArray(runnerState.runners) ? runnerSource : stateRunners, routes: stringEntries(routeSource) };
+  const selectionSource = asRecord(runnerState.selectedRoutes) ?? asRecord(asRecord(state.runners)?.selectedRoutes);
+  return {
+    runners: Array.isArray(runnerState.runners) ? runnerSource : stateRunners,
+    routes: stringEntries(routeSource),
+    ...(selectionSource && { selectedRoutes: stringEntries(selectionSource) }),
+    ...(runnerState.serviceMode === true || asRecord(state.runners)?.serviceMode === true ? { serviceMode: true } : {}),
+  };
 }
 
 export function tasksProjection(state: Record<string, unknown>): Task[] {
@@ -157,6 +142,8 @@ export function modelsProjection(modelState: Record<string, unknown>): Model[] {
       ...(sizeBytes !== undefined ? { sizeBytes } : {}),
       ...(bytesDownloaded !== undefined ? { bytesDownloaded } : {}),
       ...(typeof model?.lastError === 'string' ? { lastError: model.lastError } : {}),
+      ...(model?.verification === 'verified' || model?.verification === 'mismatch' ? { verification: model.verification } : {}),
+      ...(model?.verification === 'mismatch' && typeof model.actualSha256 === 'string' ? { actualSha256: model.actualSha256 } : {}),
       role: string(model?.role),
       runtime: string(model?.runtime),
       state: string(model?.state) || 'unknown',
@@ -274,6 +261,8 @@ function asRunner(value: unknown): Runner | undefined {
     state: string(runner.state) || 'unknown',
     launch: runner.launch !== false,
     ...(runner.implicit === true ? { implicit: true } : {}),
+    ...(typeof runner.sourcePath === 'string' && runner.sourcePath !== '' && { sourcePath: runner.sourcePath }),
+    ...(typeof runner.autostart === 'boolean' && { autostart: runner.autostart }),
     port: typeof runner.port === 'number' ? runner.port : undefined,
     pid: number(runner.pid),
     health: string(runner.health) || undefined,
@@ -281,6 +270,7 @@ function asRunner(value: unknown): Runner | undefined {
     lastError: string(runner.lastError) || undefined,
     logSequence: number(runner.logSequence),
     lastHealthCheck: string(runner.lastHealthCheck) || undefined,
+    firstHealthyAt: string(runner.firstHealthyAt) || undefined,
     healthFailures: number(runner.healthFailures),
     restartPolicy: string(runner.restartPolicy) || undefined,
     restartAttempts: number(runner.restartAttempts),

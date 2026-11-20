@@ -87,6 +87,13 @@ Restarting the core ends its sessions. API key replacement invalidates the previ
 Keep all credentials out of URLs, logs, crash reports, and JavaScript storage.
 The login cookie uses `Secure` for TLS or an allowed HTTPS Origin that matches the request Host.
 
+When the core starts with a [service file](docs/headless-service.md), it admits
+the direct TCP peer before applying CORS or authentication. Unlisted peers
+receive plain-text `403` on every path, including static assets, health, event
+streams, and WebSocket upgrades. Forwarded client-address headers have no effect.
+A service-file policy denies IPv6 link-local peers.
+A passwordless session works only from its issuing peer IP.
+
 `POST /g0litellama/v1/desktop/session` is registered in desktop mode.
 The current shell requires `Authorization: Bearer <session token>` and returns
 `204` with the session cookie and `Cache-Control: no-store`.
@@ -124,6 +131,8 @@ Use HTTP for account operations. WebSocket `api.request` returns `501` for these
 - `GET /g0litellama/v1/account` returns `{"configured":true,"username":"operator"}` after authentication. Before account creation, the desktop session receives `{"configured":false}`.
 - `POST /g0litellama/v1/account` takes `username` and `password`. It creates the account as the authenticated desktop session and returns `204`. It returns `403` for a login session or `409` when the account already exists.
 - `POST /g0litellama/v1/account/login` takes `username` and `password`. It returns `204` and the session cookie, or `401` for invalid credentials.
+- For an eligible unauthenticated peer, `GET /g0litellama/v1/account` returns `401 trusted_login_required`.
+- `POST /g0litellama/v1/account/trusted-login` takes no body. It returns `204` and a peer-bound session cookie for an exact trusted address. It returns `401` when trusted login is unavailable. Use the direct listener IP and port, or `localhost` on loopback.
 - `POST /g0litellama/v1/account/logout` ends the current login session, clears its cookie, and returns `204`. A desktop session receives `403`.
 - `PATCH /g0litellama/v1/account/password` takes `currentPassword` and `newPassword`. It returns `204` on success or `403` for an invalid current password.
 - `GET /g0litellama/v1/account/api-key` reveals the current key as `{"apiKey":"<api-key>"}`. `POST` replaces it and returns the same JSON shape.
@@ -404,6 +413,7 @@ Response:
 | `GET` | `/g0litellama/v1/account` | Read account status and username. Requires a session. |
 | `POST` | `/g0litellama/v1/account` | Create the account. Requires the desktop session. |
 | `POST` | `/g0litellama/v1/account/login` | Sign in and create a session. Public. |
+| `POST` | `/g0litellama/v1/account/trusted-login` | Create a peer-bound session for an admitted trusted operator. |
 | `POST` | `/g0litellama/v1/account/logout` | End the current login session. |
 | `PATCH` | `/g0litellama/v1/account/password` | Change the password and end all login sessions. |
 | `GET` | `/g0litellama/v1/account/api-key` | Read the current API key. |
@@ -438,6 +448,10 @@ Response:
 | `GET` | `/g0litellama/v1/runners` | List runners and active role routes. |
 | `POST` | `/g0litellama/v1/runners` | Create a runner. |
 | `PATCH` | `/g0litellama/v1/runners/{id}` | Update a runner. |
+| `GET` | `/g0litellama/v1/runners/{id}/file-definition` | Read the saved service file entry. |
+| `POST` | `/g0litellama/v1/runners/{id}/file-definition` | Unlock a service file entry for editing. |
+| `PUT` | `/g0litellama/v1/runners/{id}/file-definition` | Save an unlocked service file entry. |
+| `DELETE` | `/g0litellama/v1/runners/{id}/file-definition` | Relock the entry for the current session. |
 | `POST` | `/g0litellama/v1/runners/{id}/start` | Start a runner. |
 | `POST` | `/g0litellama/v1/runners/{id}/restart` | Restart a runner. |
 | `POST` | `/g0litellama/v1/runners/{id}/stop` | Stop a runner. |
@@ -705,7 +719,8 @@ persistence operations fail.
 
 Returns a partial best-effort inventory. Missing or slow platform tools leave
 unknown or empty fields instead of failing the whole request. Collection uses
-the request deadline or a 15-second default deadline.
+the request deadline or a 15-second default deadline. The core reuses the
+first completed scan until restart.
 
 ```json
 {
@@ -874,6 +889,15 @@ Returns:
 
 Cancel with `POST /g0litellama/v1/tasks/{id}/cancel`.
 
+### Service listener and route readiness
+
+In service file mode, `GET /g0litellama/v1/health` reports listener liveness.
+`GET /g0litellama/v1/status` reports `available` when a role can serve inference.
+Its `serviceRoutes` object maps each role to its `selected` and `active`
+runner IDs when present. A listening core can have no active routes.
+An explicit stopped reranking pin suppresses the automatic main-model
+reranking fallback. Requests that identify a main model still target it.
+
 ### Benchmark lifecycle
 
 `POST /g0litellama/v1/benchmarks` starts the complete built-in 24-document,
@@ -886,9 +910,25 @@ whose health is `healthy` or transiently `degraded`:
 
 `role` is `main`, `embedding`, or `reranking`. Main and embedding require the
 matching runner role. Reranking accepts either a dedicated reranking runner or
-a main runner through the chat rerank adapter. Embedding preserves the
-`title: none | text:` document and `task: search result | query:` query
-prefixes. A LiteRT main reranking benchmark uses `/v1/chat/completions` with
+a main runner through the chat rerank adapter. For an embedding benchmark,
+`format` accepts `plain` (the default) or `retrieval`. Optional `modelFamily`
+accepts `qwen` or `gemma`. The core detects supported catalog model IDs when
+this field is omitted. An unknown family permits plain text. Retrieval requires
+a detected or explicit family. Invalid options return `400` before task creation.
+
+Both formats use the same documents and questions. Plain text sends them
+unchanged. Qwen retrieval keeps documents unchanged and prepends the following
+instruction and newline to each question.
+
+```text
+Instruct: Given a search query, retrieve relevant passages that answer the query
+Query: {question}
+```
+
+Gemma retrieval sends `title: {title} | text: {passage}` and
+`task: search result | query: {question}`. A missing title uses `none`.
+These options apply to benchmark calls. Public text embedding requests
+preserve the input strings. A LiteRT main reranking benchmark uses `/v1/chat/completions` with
 `reasoning_effort` and `max_completion_tokens`. A dedicated reranking
 benchmark keeps the `/v1/rerank` path. Only one benchmark may run at a time.
 A duplicate start returns `409 benchmark_active`. Accepted work returns `202`:
@@ -933,6 +973,8 @@ successful completion, the typed result:
 
 Rerank throughput is documents per second; embedding throughput is texts per
 second. Durations are milliseconds. The result contains exactly 12 case rows.
+An embedding report includes `format` and `modelFamily`. The latter reports
+`qwen`, `gemma`, or `unknown` for an unrecognized model in plain mode.
 `GET /g0litellama/v1/benchmarks` returns the latest task/result for renderer
 reload or reconnect. Completed results live only in memory for the life of the
 Go service: a full service restart intentionally loses the result even if its
@@ -1030,17 +1072,21 @@ Returns:
 `defaultSetupModelIDs` gives Setup's recommended model IDs in catalog order.
 Known model states are `missing`, `present`, `downloading`, and `error`.
 An entry with `companions`, such as a tokenizer or the EmbeddingGemma 2 projector,
-downloads, verifies, and deletes those files with the model. The entry is
-`present` only when every companion is present and matches its digest.
+downloads, checks, and deletes those files with the model. The entry is
+`present` when the model and every companion are available and readable.
 Optional `inputModalities` declares model/runtime inputs: `text`, `image`, `audio`, and `video`.
 Omitted metadata implies no declared media capability.
 This declaration does not prove hardware execution or a runtime's context capacity.
 Optional `revision` pins the Hugging Face source revision used for model and companion downloads.
 An omitted revision retains the existing `main` resolution behavior.
 `source` reports the source used for the current attempt (`huggingface` or
-`nextcloud`). `sha256` is the pinned expected digest. Downloads stream-verify that digest
-before atomically replacing the final file; missing or mismatched digests return
-a structured error with expected and actual checksums, never credentials.
+`nextcloud`). `sha256` is the pinned expected digest. Downloads check that digest
+before atomically replacing the final file. An incomplete download fails.
+Present entries report `verification` as `verified` when every digest matches,
+or `mismatch` when at least one differs. `actualSha256` appears only on a
+mismatch and gives the first mismatching digest, in model then companion order.
+A model with a mismatch stays usable. The app does not prove the origin of an
+Unverified file.
 
 ### `POST /g0litellama/v1/models/download`
 
@@ -1112,10 +1158,11 @@ Request:
 ```
 
 Factory reset clears the shared command-bus state, persisted actions/events,
-snapshots, tasks, settings, and `runtime-config/backends.json`. It does not
-delete model files or runtime folders. SQLite-backed runs clear the open
-database through store APIs instead of deleting the database file. The route
-rejects missing confirmation and active managed runners.
+snapshots, tasks, settings, the runner registry, and `runtime-config/backends.json`.
+It removes registered runners from the live core and preserves a boot-configured
+external upstream. Model files and runtime folders stay on disk. SQLite-backed
+runs clear the open database through store APIs. The route rejects missing
+confirmation and active managed runners.
 
 Returns:
 
@@ -1141,6 +1188,7 @@ llama.cpp candidates:
       "backend": "metal",
       "platform": "darwin/arm64",
       "version": "b12359",
+      "releaseVersion": "v1.0.0",
       "updateState": "not-installed",
       "label": "llama.cpp macOS Apple Silicon",
       "targetFolder": "llama-runtimes/llama-macos-arm64",
@@ -1197,12 +1245,13 @@ its integrity receipt, respectively; they do not imply patch application.
 This mechanism never changes caller-supplied executables or unrelated files.
 
 `platform` is the filtered Go OS/architecture pair. `version` is the pinned
-LiteRT-LM package version or the pinned llama.cpp release tag.
+LiteRT-LM package version or the pinned llama.cpp build tag.
+For llama.cpp, `releaseVersion` gives the stable version associated with the build tag.
 `updateState` is `not-installed`, `update-needed`, or `current`. An installed
 llama.cpp runtime without the current release marker reports `update-needed`
 and stays usable until it is reinstalled.
 
-Every llama.cpp candidate pins one official release, currently `b12359`. Each
+Every llama.cpp candidate pins the same upstream build, currently `b12359`. Each
 candidate records the exact asset URL and the GitHub SHA-256 asset digest.
 Installs run no release lookup. They download the pinned archives, verify each
 digest, extract through a temporary directory, write the
@@ -1339,6 +1388,15 @@ may omit its metadata port.
 }
 ```
 
+The response's `routes` object lists active inference targets. Its
+`selectedRoutes` object lists explicit selections, including stopped or
+unavailable runners. The projection reports `serviceMode: true` when a service
+file is loaded. In that mode a selected runner keeps its
+role pinned while stopped. A different runner can still serve its targeted
+endpoint. A file-sourced runner includes `sourcePath` and reports `autostart`
+when enabled. Its environment is private to the definition endpoint and
+the child process.
+
 Public runner snapshots omit the internal `upstream` URL. Their `command`
 array is a diagnostic preview only: every HTTP(S) argument or flag value and
 every secret flag or environment value is replaced with `[REDACTED]`. The
@@ -1349,6 +1407,10 @@ state retains the original text.
 
 `implicit: true` identifies the default headless compatibility runner when no external upstream was configured.
 Setup counts this entry after its health check confirms an external runner.
+
+`firstHealthyAt` records when a managed runner first passed a health check.
+The registry retains the timestamp across core restarts. Removing the runner
+or performing a factory reset clears it with the runner.
 
 `POST /g0litellama/v1/runners` request:
 
@@ -1429,6 +1491,24 @@ nullable patch fields. Returns:
 ```json
 { "runner": { "id": "LM-M-1" } }
 ```
+
+### Service file runner edits
+
+These routes require an operator session and a loaded service file.
+Use [the service configuration contract](docs/headless-service.md#json-fields)
+for the `definition` object. Responses carry `Cache-Control: no-store`.
+
+- `GET /g0litellama/v1/runners/{id}/file-definition` returns `{path, definition}` for the locked preview.
+- `POST /g0litellama/v1/runners/{id}/file-definition` returns `{path, revision, definition}`. Each unlock issues a new opaque revision for this session, runner, and file snapshot. It supersedes the previous unlock for this pair.
+- `PUT /g0litellama/v1/runners/{id}/file-definition` takes `{revision, definition}` and returns `200 {}` after saving. Every successful save relocks the entry, even when its bytes stay the same. Keep the runner ID unchanged. Stop the runner before saving.
+- `DELETE /g0litellama/v1/runners/{id}/file-definition` revokes the current session's unlock for this runner and returns `204`.
+- A missing or superseded unlock returns `409 service_file_locked`. A changed file returns `409 service_file_conflict`. Unlock again before retrying either conflict. A running runner returns `409 runner_locked`.
+- If the atomic exchange catches a concurrent edit, the conflict message gives the recovery path. Reconcile the submitted file and the displaced file before restarting or retrying. See [file ownership and editing](docs/headless-service.md#file-ownership-and-editing).
+- Invalid definitions return `400`. Reads and unlocks for missing file-sourced entries return `404`. An unwritable file or failed replacement returns `500 service_file_write_failed`. The previous live definition remains in place.
+
+The ordinary runner update, close, and public registry replacement paths
+cannot alter a file-owned definition. Start, stop, restart, targeted inference,
+and explicit role selection still use their normal routes.
 
 Runner action endpoints:
 
@@ -1691,7 +1771,7 @@ envelope discriminator rather than a formal payload-local discriminator.
 | `task:complete` | `{ "taskId": "task-id", "summary": "...", "message": "..." }` |
 | `task:fail` | `{ "taskId": "task-id", "error": "...", "message": "..." }` |
 | `task:cancel` | `{ "taskId": "task-id", "message": "..." }` |
-| `runners:registry-set` | `{ "registry": { "version": 1, "runners": [], "routes": {} } }`; normally system-emitted when runner-controller persistence records durable intent and selected routes. Runner ports must be `1` through `65535`. It can appear in persisted events or SSE; current `/actions` validation also accepts this type. |
+| `runners:registry-set` | `{ "registry": { "version": 1, "runners": [], "routes": {} } }`; normally system-emitted when runner-controller persistence records durable intent and selected routes. Runner ports must be `1` through `65535`. It can appear in persisted events or SSE; Public `/actions` accepts this type only outside service file ownership. |
 | `projection:refresh` | Internal-only. Public `/actions` dispatch rejects it. Payload: `{ "runners": { "runners": [], "routes": {} }, "models": { "models": [] }, "runtime": { "state": "running" } }` |
 | `backend:override` | Internal-only. Public `/actions` dispatch rejects it. Payload: `{ "runtime": "llamacpp", "backend": "cuda", "override": "disabled", "configRevision": 5 }`; emitted only after the shared override service commits the config write. |
 
@@ -1828,8 +1908,9 @@ excluded from later model context. Message statuses are `final`, `partial`,
 full state. Persisted registries currently use version `1`; version `0` means
 no restored registry. Each internal definition contains `id`, `runtime`,
 `role`, `backend`, `executable`, `modelPath`, `modelId`, `host`, `port`,
-`launch`, `upstream`, `command`, and `verbose`; it deliberately omits live
-process and observation fields such as PID, lifecycle state, version,
+`launch`, `upstream`, `command`, and `verbose`. A managed runner's definition
+also retains `firstHealthyAt` after its first successful health check. The
+definition omits live fields such as PID, lifecycle state, version,
 capabilities, errors, and log sequence. Public state responses redact the
 internal `upstream` value and expose only the sanitized command preview
 described above.
@@ -2355,12 +2436,27 @@ Server message types:
   "type": "log",
   "entry": {
     "seq": 1,
-    "source": "runtime",
+    "source": "runtime:litert-macos-arm64",
     "stream": "stdout",
     "line": "ready"
   }
 }
 ```
+
+| Source | Process |
+| --- | --- |
+| `runner:<id>` | One managed runner and its startup helpers. |
+| `runtime:<candidate key>` | Commands for a runtime candidate, such as an installer or a version check. |
+| `probe:<backend>` | Commands for a backend probe. |
+| `system` | Hardware scans, llama.cpp device discovery, and port recovery. |
+
+Helper commands emit `command` before starting and `exit` after finishing.
+The exit line reports the exit code and duration, or the start failure and duration.
+The `stdout` and `stderr` streams carry process output. For `system`, those
+streams carry output only on failure. The core redacts known environment secrets
+from each published line. A line over 128 KiB appears as `[oversized log line omitted]`.
+The ring retains the latest 2,000 lines until restart. A full subscriber queue drops
+its oldest unsent entry. Model downloads report progress through tasks.
 
 `error`:
 
@@ -2455,7 +2551,7 @@ Proxy route errors:
 
 An HTTP or HTTPS Origin is same-origin when its host and port match the request Host header.
 A reverse proxy must preserve that Host header. A core with embedded UI assets accepts only same-origin requests and explicitly configured origins.
-A headless core without embedded UI assets uses these defaults when no origins are configured.
+A headless core without embedded UI assets or a service file uses these defaults when no origins are configured.
 
 ```text
 http://127.0.0.1:5173
@@ -2474,7 +2570,7 @@ Access-Control-Allow-Origin: <origin>
 Vary: Origin
 Access-Control-Allow-Credentials: true
 Access-Control-Allow-Headers: authorization,content-type
-Access-Control-Allow-Methods: GET,POST,PATCH,DELETE,OPTIONS
+Access-Control-Allow-Methods: GET,POST,PUT,PATCH,DELETE,OPTIONS
 ```
 
 Allowed origins are normalized without trailing slashes. Requests without an

@@ -1,50 +1,29 @@
 import type { ApiClient } from '../../lib/api';
-import type { BackendReadinessRecord, BackendReadinessReport, Task } from '../../lib/workspace';
-import { readRuntimeInventory, type HostConfiguration, type RuntimeCandidate, type TaskMutation } from '../resources/resources';
-
-export interface RecoveryCandidate {
-  confirmationId?: string;
-  expiresAt?: string;
-  port: number;
-  pid?: number;
-  command?: string;
-  killable: boolean;
-  reason?: string;
-}
-
-export interface SystemState {
-  host: HostConfiguration;
-  runtimes: RuntimeCandidate[];
-  recovery: RecoveryCandidate[];
-}
-
-export async function readSystem(api: ApiClient): Promise<SystemState> {
-  const [host, { candidates }, recovery] = await Promise.all([
-    api.request<HostConfiguration>('/g0litellama/v1/host-configuration'),
-    readRuntimeInventory(api),
-    api.request<{ candidates: RecoveryCandidate[] }>('/g0litellama/v1/launch/recovery'),
-  ]);
-  return { host, runtimes: candidates, recovery: recovery.candidates ?? [] };
-}
-
-export function startProbe(api: ApiClient, markFailed: boolean): Promise<TaskMutation> {
-  return requestBackendProbes(api, [{ runtime: 'litert', backend: 'cpu' }, { runtime: 'litert', backend: 'gpu' }], markFailed);
-}
+import type { BackendReadinessRecord, Task } from '../../lib/workspace';
+import { resourceTaskActive, type RuntimeCandidate, type TaskMutation } from '../resources/resources';
 
 type ManagedBackend = { runtime: 'litert'; backend: 'cpu' | 'gpu' };
+
+export function operationLogSource(kind: 'runtime' | 'probe', key: string) {
+  return `${kind}:${key}`;
+}
+
+export function runtimeCheckFailure({ installed, updateState, diagnostic, unavailableReason }: Pick<
+  RuntimeCandidate, 'installed' | 'updateState' | 'diagnostic' | 'unavailableReason'
+>) {
+  // shortcut: inventory reports the libc check as an unavailable reason, use its code when available.
+  if (unavailableReason === 'managed LiteRT-LM on Linux requires glibc 2.27 or newer') return unavailableReason;
+  return !installed && updateState === 'update-needed' ? diagnostic : undefined;
+}
 
 export function canProbeBackend(record: Pick<BackendReadinessRecord, 'runtime' | 'backend'>): record is ManagedBackend {
   return record.runtime === 'litert' && (record.backend === 'cpu' || record.backend === 'gpu');
 }
 
 export function startBackendProbe(api: ApiClient, { runtime, backend }: ManagedBackend): Promise<TaskMutation> {
-  return requestBackendProbes(api, [{ runtime, backend }]);
-}
-
-function requestBackendProbes(api: ApiClient, managed: ManagedBackend[], markFailed?: boolean): Promise<TaskMutation> {
   return api.request('/g0litellama/v1/backend-probes', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ managed, markFailed }),
+    body: JSON.stringify({ managed: [{ runtime, backend }] }),
   });
 }
 
@@ -69,18 +48,13 @@ export function factoryReset(api: ApiClient): Promise<{ cleared: string[] }> {
 }
 
 export function backendProbeTask(tasks: readonly Task[]): Task | undefined {
-  const candidates = tasks.filter((task) => task.kind === 'backendProbe');
-  return candidates.reduce<Task | undefined>((latest, task) => !latest || (task.updatedAt ?? '') >= (latest.updatedAt ?? '') ? task : latest, undefined);
-}
-
-export function readinessCounts(report: BackendReadinessReport): { ready: number; warning: number; blocked: number } {
-  return report.backends.reduce((counts, backend) => {
-    const state = effectiveBackendState(backend);
-    if (state === 'available') counts.ready += 1;
-    else if (state === 'blocked' || state === 'missing' || state === 'unsupported') counts.blocked += 1;
-    else counts.warning += 1;
-    return counts;
-  }, { ready: 0, warning: 0, blocked: 0 });
+  return tasks.reduce<Task | undefined>((latest, task) => {
+    if (task.kind !== 'backendProbe') return latest;
+    if (!latest) return task;
+    const active = resourceTaskActive(task);
+    if (active !== resourceTaskActive(latest)) return active ? task : latest;
+    return (task.updatedAt ?? task.createdAt ?? '') >= (latest.updatedAt ?? latest.createdAt ?? '') ? task : latest;
+  }, undefined);
 }
 
 export function effectiveBackendState(backend: BackendReadinessRecord) {

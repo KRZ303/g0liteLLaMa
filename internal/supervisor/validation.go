@@ -14,11 +14,14 @@ import (
 	"time"
 
 	"g0litellama/internal/litert"
+	"g0litellama/internal/platform"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/runnerbackend"
 )
 
 const maxTCPPort = 65535
+
+var ErrRunnerEndpointConflict = errors.New("runner port conflict")
 
 func (s *Supervisor) validateManagedEndpointStart(id string) error {
 	s.mu.RLock()
@@ -34,9 +37,9 @@ func (s *Supervisor) validateManagedEndpointStart(id string) error {
 	host := record.snapshot.Host
 	port := record.snapshot.Port
 	endpoint := endpointLabel(host, port)
-	if existingID, ok := s.managedEndpointOwnerLocked(id, host, port); ok {
+	if err := s.validateManagedEndpointLocked(id, host, port); err != nil {
 		s.mu.RUnlock()
-		return managedEndpointConflictError(endpoint, existingID)
+		return err
 	}
 	s.mu.RUnlock()
 
@@ -48,20 +51,23 @@ func (s *Supervisor) validateManagedEndpointStart(id string) error {
 	return fmt.Errorf("runner endpoint %s is already in use", endpoint)
 }
 
-func (s *Supervisor) managedEndpointOwnerLocked(id string, host string, port int) (string, bool) {
-	for existingID, record := range s.runners {
-		if existingID == id || !record.launch {
-			continue
-		}
-		if record.snapshot.Host == host && record.snapshot.Port == port {
-			return existingID, true
+func (s *Supervisor) validateManagedEndpointLocked(id string, host string, port int) error {
+	if s.serviceMode && s.serviceListenAddr != "" {
+		listenerHost, rawPort, _ := net.SplitHostPort(s.serviceListenAddr)
+		listenerPort, _ := strconv.Atoi(rawPort)
+		if listenerPort == port && platform.TCPHostsOverlap(host, listenerHost) {
+			return fmt.Errorf("%w: runner endpoint %s conflicts with the service listener", ErrRunnerEndpointConflict, endpointLabel(host, port))
 		}
 	}
-	return "", false
-}
-
-func managedEndpointConflictError(endpoint string, existingID string) error {
-	return fmt.Errorf("runner endpoint %s conflicts with runner %q", endpoint, existingID)
+	for existingID, record := range s.runners {
+		if existingID == id || !record.launch || record.snapshot.Port != port || errors.Is(record.availabilityError, ErrRunnerEndpointConflict) {
+			continue
+		}
+		if record.snapshot.Host == host || (s.serviceMode && platform.TCPHostsOverlap(record.snapshot.Host, host)) {
+			return fmt.Errorf("%w: runner endpoint %s conflicts with runner %q", ErrRunnerEndpointConflict, endpointLabel(host, port), existingID)
+		}
+	}
+	return nil
 }
 
 func endpointLabel(host string, port int) string {
@@ -110,11 +116,13 @@ func normalizeRunnerSpec(spec RunnerSpec, fallbackID string) (RunnerSpec, error)
 	if spec.Port != 0 && !isValidPort(spec.Port) || spec.Port == 0 && (spec.Launch || strings.TrimSpace(spec.Upstream) == "") {
 		return RunnerSpec{}, errors.New("runner port must be between 1 and 65535")
 	}
-	command, err := normalizedCommandOverride(spec.Command, spec.CommandLine)
-	if err != nil {
-		return RunnerSpec{}, err
+	if !spec.fileSourced {
+		command, err := normalizedCommandOverride(spec.Command, spec.CommandLine)
+		if err != nil {
+			return RunnerSpec{}, err
+		}
+		spec.Command = command
 	}
-	spec.Command = command
 	spec.CommandLine = ""
 	if !spec.Launch {
 		upstream := configuredUpstream(false, spec.Upstream, spec.Host, spec.Port)
@@ -131,13 +139,14 @@ func (s *Supervisor) normalizeRunnerSpec(spec RunnerSpec, fallbackID string) (Ru
 	if err != nil {
 		return RunnerSpec{}, err
 	}
-	if normalized.Launch && normalized.Runtime == RuntimeLlamaCPP && strings.TrimSpace(normalized.ModelID) == "embeddinggemma2-gguf" && len(normalized.Command) == 0 {
+	if normalized.Launch && normalized.Runtime == RuntimeLlamaCPP && !normalized.fileSourced && strings.TrimSpace(normalized.ModelID) == "embeddinggemma2-gguf" && len(normalized.Command) == 0 {
 		return RunnerSpec{}, errors.New("EmbeddingGemma 2 GGUF requires a command; use the catalog launch plan")
 	}
 
 	normalized.LiteRT = cloneLiteRTSettings(normalized.LiteRT)
 	normalized = s.withLiteRTDefaults(normalized)
-	if normalized.Launch && normalized.Runtime == RuntimeLiteRT && normalized.Role == RoleEmbedding && !litert.IsNativeEmbeddingModel(normalized.ModelPath) {
+	if normalized.Launch && normalized.Runtime == RuntimeLiteRT && normalized.Role == RoleEmbedding &&
+		!litert.IsNativeEmbeddingModel(normalized.ModelPath) && !normalized.fileArtifactUnavailable {
 		if err := s.validateLiteRTEmbeddingCommand(normalized); err != nil {
 			return RunnerSpec{}, err
 		}
@@ -213,9 +222,6 @@ func validateManagedRunnerCombination(spec RunnerSpec, goos, goarch string) erro
 	if !spec.Launch || spec.Runtime != RuntimeLiteRT {
 		return nil
 	}
-	if !liteRTPlatformSupported(goos, goarch) {
-		return fmt.Errorf("managed LiteRT-LM is not available on %s/%s", goos, goarch)
-	}
 	if spec.Role == RoleReranking {
 		return errors.New("managed LiteRT reranking must use the selected main runner adapter; do not start a dedicated LiteRT reranker")
 	}
@@ -224,18 +230,23 @@ func validateManagedRunnerCombination(spec RunnerSpec, goos, goarch string) erro
 			return fmt.Errorf("LiteRT embedding backend %q is unsupported; use cpu or gpu", spec.Backend)
 		}
 		if litert.IsNativeEmbeddingModel(spec.ModelPath) {
-			return validateLiteRTSettings(spec)
+			if err := validateLiteRTSettings(spec); err != nil {
+				return err
+			}
 		}
-		return nil
+	} else {
+		if spec.Backend != BackendCPU && spec.Backend != BackendGPU && spec.Backend != BackendNPU {
+			return fmt.Errorf("LiteRT-LM backend %q is unsupported; use cpu, gpu, or npu", spec.Backend)
+		}
+		if err := validateLiteRTSettings(spec); err != nil {
+			return err
+		}
 	}
-	if spec.Backend != BackendCPU && spec.Backend != BackendGPU && spec.Backend != BackendNPU {
-		return fmt.Errorf("LiteRT-LM backend %q is unsupported; use cpu, gpu, or npu", spec.Backend)
-	}
-	if err := validateLiteRTSettings(spec); err != nil {
-		return err
+	if !liteRTPlatformSupported(goos, goarch) {
+		return fmt.Errorf("%w: managed LiteRT-LM is not available on %s/%s", errRunnerPlatformUnavailable, goos, goarch)
 	}
 	if spec.Backend == BackendNPU && (goos != "windows" || goarch != "amd64") {
-		return fmt.Errorf("managed LiteRT NPU is unavailable on %s/%s; Windows/amd64 Intel OpenVINO NPU is required", goos, goarch)
+		return fmt.Errorf("%w: managed LiteRT NPU is unavailable on %s/%s; Windows/amd64 Intel OpenVINO NPU is required", errRunnerPlatformUnavailable, goos, goarch)
 	}
 	return nil
 }

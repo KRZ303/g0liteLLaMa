@@ -45,6 +45,7 @@ func TestRunnerControlMappingsKeepTransportWireShape(t *testing.T) {
 			"--header=Authorization: Bearer header-secret",
 		},
 		LastHealthCheck: checkedAt,
+		FirstHealthyAt:  checkedAt,
 		RestartPolicy:   "on-failure",
 		Upstream:        "http://user:secret@127.0.0.1:9999/private?token=secret",
 		LastError:       diagnostic,
@@ -59,7 +60,7 @@ func TestRunnerControlMappingsKeepTransportWireShape(t *testing.T) {
 		t.Fatalf("encode runner response: %v", err)
 	}
 	text := string(body)
-	for _, field := range []string{"modelPath", "modelId", "device", "lastHealthCheck", "restartPolicy", "litert"} {
+	for _, field := range []string{"modelPath", "modelId", "device", "lastHealthCheck", "firstHealthyAt", "restartPolicy", "litert"} {
 		if !strings.Contains(text, `"`+field+`"`) {
 			t.Fatalf("response missing wire field %q: %s", field, text)
 		}

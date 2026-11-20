@@ -28,7 +28,7 @@ func TestBenchmarkOperationProgressDuplicateAndRunnerStopCancellation(t *testing
 	bus := store.NewCommandBus(store.AppState{})
 	operations := NewOperations(OperationsOptions{CommandBus: bus, RunnerController: runners, Benchmark: service})
 	defer operations.Close()
-	op, err := operations.StartBenchmark(context.Background(), OperationRequest{ID: "benchmark-1", Source: store.SourceAPI}, "rank", "reranking")
+	op, err := operations.StartBenchmark(context.Background(), OperationRequest{ID: "benchmark-1", Source: store.SourceAPI}, "rank", "reranking", benchmark.EmbeddingOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestBenchmarkOperationProgressDuplicateAndRunnerStopCancellation(t *testing
 	case <-time.After(time.Second):
 		t.Fatal("benchmark did not start")
 	}
-	if _, err := operations.StartBenchmark(context.Background(), OperationRequest{ID: "benchmark-2", Source: store.SourceAPI}, "rank", "reranking"); !errors.Is(err, ErrBenchmarkActive) {
+	if _, err := operations.StartBenchmark(context.Background(), OperationRequest{ID: "benchmark-2", Source: store.SourceAPI}, "rank", "reranking", benchmark.EmbeddingOptions{}); !errors.Is(err, ErrBenchmarkActive) {
 		t.Fatalf("duplicate error = %v", err)
 	}
 	stop, err := operations.RunnerAction(context.Background(), OperationRequest{ID: "stop-rank", Source: store.SourceAPI}, "stop", "rank")
@@ -76,7 +76,7 @@ func TestBenchmarkOperationStoresBoundedResultAndCompleteProgress(t *testing.T) 
 	bus := store.NewCommandBus(store.AppState{})
 	operations := NewOperations(OperationsOptions{CommandBus: bus, RunnerController: &benchmarkOperationRunnerController{snapshot: readyBenchmarkRunner(upstream.URL)}, Benchmark: service})
 	defer operations.Close()
-	op, err := operations.StartBenchmark(context.Background(), OperationRequest{ID: "benchmark-complete", Source: store.SourceAPI}, "rank", "reranking")
+	op, err := operations.StartBenchmark(context.Background(), OperationRequest{ID: "benchmark-complete", Source: store.SourceAPI}, "rank", "reranking", benchmark.EmbeddingOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

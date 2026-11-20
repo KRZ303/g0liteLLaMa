@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { embeddingFileTypes, embeddingModalities, requestEmbedding } from '@/features/embeddings/embeddings';
+import { formatBytes } from '@/features/resources/resources';
 import type { ApiClient } from '@/lib/api/client';
 import type { Runner } from '@/lib/workspace';
 import { SectionHeading } from './SectionHeading';
@@ -20,7 +21,8 @@ export function EmbeddingsTool({ api, runners }: { api: ApiClient; runners: read
   const picker = useRef<HTMLInputElement>(null);
   const { data: inventory } = useQuery(createQueries(api).models);
   const models = inventory?.models ?? [];
-  const { candidates, selected } = toolRunnerSelection(runners, roles, state.runnerId);
+  const selection = toolRunnerSelection(runners, roles, state.runnerId);
+  const { selected } = selection;
   const modalities = embeddingModalities(selected, models);
   const fileTypes = embeddingFileTypes(modalities);
   const input = embeddingInputState(state.text, state.files, modalities);
@@ -37,13 +39,24 @@ export function EmbeddingsTool({ api, runners }: { api: ApiClient; runners: read
   async function run() {
     if (useTools.getState().embedding.controller || !selected || !input.ready) return;
     const controller = new AbortController();
-    setEmbedding({ controller, error: undefined, status: 'Creating one embedding…' });
-    await requestEmbedding(api, selected, models, state.text, state.files, controller.signal).then(
-      (result) => setEmbedding({ result, status: `Created one embedding with ${result.dimensions} dimensions.` }),
-      (error: unknown) => setEmbedding(controller.signal.aborted ? { status: 'Embedding request cancelled.' } : {
-        status: undefined, error: feedbackError(error, 'The embedding could not be created.'),
-      }),
-    ).finally(() => setEmbedding({ controller: undefined }));
+    setEmbedding({ controller, runnerId: selected.id, error: undefined, status: 'Creating one embedding…' });
+    await requestEmbedding(api, selected, models, state.text, state.files, controller.signal).then((result) => {
+      if (useTools.getState().embedding.controller !== controller) return;
+      controller.signal.throwIfAborted();
+      setEmbedding({ result, status: `Created one embedding with ${result.dimensions} dimensions.` });
+      toastResult('Embedding', 'completed.');
+    }).catch((error: unknown) => {
+      if (useTools.getState().embedding.controller !== controller) return;
+      if (controller.signal.aborted) {
+        setEmbedding({ status: 'Embedding request cancelled.' });
+        toastResult('Embedding', 'cancelled.');
+      } else {
+        setEmbedding({ status: undefined, error: feedbackError(error, 'The embedding could not be created.') });
+        toastResult('Embedding', 'failed.', { error: true, detail: feedbackError(error, '') || undefined });
+      }
+    }).finally(() => {
+      if (useTools.getState().embedding.controller === controller) setEmbedding({ controller: undefined });
+    });
   }
 
   async function copy() {
@@ -59,7 +72,7 @@ export function EmbeddingsTool({ api, runners }: { api: ApiClient; runners: read
     <form className="glass-card grid gap-3 p-[var(--card-pad)]" onSubmit={(event) => { event.preventDefault(); void run(); }}>
       <SectionHeading>Create one embedding</SectionHeading>
       <p className="text-muted-foreground">Combine text and local files into one vector. Files stay in memory and go only to the selected runner.</p>
-      <ToolRunnerPicker candidates={candidates} selected={selected} launchRole={launchRole} disabled={busy}
+      <ToolRunnerPicker {...selection} remember={!state.runnerId} launchRole={launchRole} disabled={busy}
         onChange={(runnerId) => setEmbedding({ runnerId, error: undefined })} />
       <p className="text-xs text-muted-foreground">
         Supported inputs: {modalities.join(', ') || 'none'}.
@@ -83,7 +96,7 @@ export function EmbeddingsTool({ api, runners }: { api: ApiClient; runners: read
       </div>
       {state.files.length > 0 && <ul className="grid max-h-36 gap-1 overflow-auto" aria-label="Selected embedding files">
         {state.files.map((file, index) => <li className="flex items-center justify-between gap-2" key={`${index}-${file.name}`}>
-          <span className="min-w-0 wrap-anywhere">{file.name} <span className="text-muted-foreground">({(file.size / 1024).toFixed(1)} KiB)</span></span>
+          <span className="min-w-0 wrap-anywhere">{file.name} <span className="text-muted-foreground">({formatBytes(file.size)})</span></span>
           <Button variant="ghost" size="sm" aria-label={`Remove ${file.name}`} disabled={busy}
             onClick={() => setEmbedding({ files: state.files.filter((_, position) => position !== index), error: undefined })}>Remove</Button>
         </li>)}

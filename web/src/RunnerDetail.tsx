@@ -11,9 +11,10 @@ import { LOG_SEVERITIES, matchesLog, type Runner } from '@/lib/workspace';
 import { useActivityPanel } from './activity-store';
 import { feedbackError, InlineError, toastResult } from './feedback';
 import { LogList } from './LogList';
-import { RunnerBadge, RunnerProgress } from './RunnerDisplay';
+import { RunnerBadge, RunnerProgress, RunnerSourceBadge } from './RunnerDisplay';
 import { runnerActionText, type RunnerActions } from './runner-actions';
 import { parseRunnerPatch, primaryRunnerAction, runnerCommandPreview, runnerEditValues, runnerEndpointEvidence, runnerErrorText, runnerHealthCheckTime, runnerRoleLabel } from '@/features/runners/runners';
+import { FileRunnerConfiguration } from '@/features/runners/FileRunnerConfiguration';
 import { SectionHeading } from './SectionHeading';
 
 function Details({ items }: { items: ReadonlyArray<readonly [string, ReactNode]> }) {
@@ -142,10 +143,11 @@ const detailTabs = [
   ['overview', 'Overview'], ['configuration', 'Configuration'], ['logs', 'Logs'], ['capabilities', 'Capabilities'],
 ] as const;
 
-export function RunnerDetail({ api, runner, routed, editing, actions, onEdit, onEndEdit }: {
+export function RunnerDetail({ api, runner, routed, routeSelected, editing, actions, onEdit, onEndEdit }: {
   api: ApiClient;
   runner: Runner;
   routed: boolean;
+  routeSelected: boolean;
   editing: boolean;
   actions: RunnerActions;
   onEdit: () => void;
@@ -166,7 +168,8 @@ export function RunnerDetail({ api, runner, routed, editing, actions, onEdit, on
     <aside className="glass-card grid min-w-0 gap-1 p-(--card-pad) [&_p]:text-secondary-text" aria-label="Runner detail">
       <header className="flex min-w-0 items-center justify-between gap-2">
         <SectionHeading className="min-w-0 overflow-hidden text-ellipsis" title={runner.id}>{runner.id}</SectionHeading>
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap justify-end gap-1">
+          {runner.sourcePath && <RunnerSourceBadge />}
           <RunnerBadge value={runner.state} />
           <RunnerBadge value={runner.health || 'unknown'} kind="health" />
         </div>
@@ -175,10 +178,10 @@ export function RunnerDetail({ api, runner, routed, editing, actions, onEdit, on
         {primary && <Button variant="outline" size="sm" disabled={busy} onClick={() => actions.request(primary, runner)}>{runnerActionText[primary].label}</Button>}
         {runner.launch && <>
           <Button variant="outline" size="sm" disabled={busy} onClick={() => actions.request('restart', runner)}>Restart</Button>
-          <Button variant="outline" size="sm" disabled={busy || editing} onClick={onEdit}>Edit</Button>
+          {!runner.sourcePath && <Button variant="outline" size="sm" disabled={busy || editing} onClick={onEdit}>Edit</Button>}
         </>}
-        {!routed && <Button variant="outline" size="sm" disabled={busy} onClick={() => actions.request('route', runner)}>Set as route</Button>}
-        <Button variant="destructive" size="sm" disabled={busy} onClick={() => actions.request('remove', runner)}>Remove</Button>
+        {!routeSelected && !routed && <Button variant="outline" size="sm" disabled={busy} onClick={() => actions.request('route', runner)}>Set as route</Button>}
+        {!runner.sourcePath && <Button variant="destructive" size="sm" disabled={busy} onClick={() => actions.request('remove', runner)}>Remove</Button>}
       </div>
       {!runner.launch && <p className="text-xs">You can set this external runner as the route or remove it.</p>}
       {actions.busy(runner.id) && <RunnerProgress api={api} actions={actions} id={runner.id} />}
@@ -197,12 +200,14 @@ export function RunnerDetail({ api, runner, routed, editing, actions, onEdit, on
             ['Endpoint', endpoint], ['PID', runner.pid || '—'], ['Health check', healthCheck
               ? <time dateTime={runner.lastHealthCheck}>{healthCheck.toLocaleString()}</time> : 'Not reported'],
             ['Restart policy', runner.restartPolicy || 'Not reported'],
+            ...(runner.sourcePath ? [['Autostart', runner.autostart ? 'On' : 'Off'] as const] : []),
             ['Detail', runnerErrorText(detail || 'No detail supplied.')],
-            ['Route', routed ? runnerRoleLabel(runner.role) : 'Inactive'],
+            ['Route', routed ? runnerRoleLabel(runner.role) : routeSelected ? 'Selected · inactive' : 'Inactive'],
           ]} />
         </TabsContent>
-        <TabsContent value="configuration" keepMounted>
-          {editing ? <EditRunner runner={runner} actions={actions} onCancel={onEndEdit} onSave={() => { setSaved(true); onEndEdit(); }} /> : <>
+        <TabsContent value="configuration" className="min-w-0" keepMounted>
+          {runner.sourcePath ? (tab === 'configuration' && <FileRunnerConfiguration api={api} id={runner.id} sourcePath={runner.sourcePath} />)
+            : editing ? <EditRunner runner={runner} actions={actions} onCancel={onEndEdit} onSave={() => { setSaved(true); onEndEdit(); }} /> : <>
             <Details items={[
               ['Model', runner.modelId || '—'], ['Command', <code>{runnerCommandPreview(runner)}</code>], ['Endpoint', endpoint],
             ]} />

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"g0litellama/internal/platform"
+	"g0litellama/internal/redact"
 )
 
 const (
@@ -116,6 +117,17 @@ func (dir CacheDir) EnsureModelImported(
 	modelID string,
 	huggingFaceToken string,
 ) error {
+	return dir.EnsureModelImportedWithEnvironment(ctx, exe, modelFile, modelID, huggingFaceToken, nil)
+}
+
+func (dir CacheDir) EnsureModelImportedWithEnvironment(
+	ctx context.Context,
+	exe string,
+	modelFile string,
+	modelID string,
+	huggingFaceToken string,
+	environment map[string]string,
+) error {
 	if modelID == "" {
 		modelID = DefaultModelID
 	}
@@ -131,7 +143,7 @@ func (dir CacheDir) EnsureModelImported(
 		}
 	}
 
-	imported, listOutput, listErr := dir.modelInRegistry(ctx, exe, modelID)
+	imported, listOutput, listErr := dir.modelInRegistry(ctx, exe, modelID, environment)
 	if imported {
 		if modelFile == "" {
 			return nil
@@ -153,12 +165,14 @@ func (dir CacheDir) EnsureModelImported(
 	}
 
 	cmd := BuildImportCommandContextWithHuggingFaceToken(ctx, exe, modelFile, modelID, huggingFaceToken)
-	output, err := boundedCombinedOutput(dir.apply(cmd))
+	platform.SetCommandEnvironment(dir.apply(cmd), environment)
+	output, err := boundedCombinedOutput(ctx, cmd)
 	if err != nil {
-		detail := redactSensitiveText(output, huggingFaceToken)
+		secrets := append(redact.EnvironmentSecrets(cmd.Environ()), huggingFaceToken)
+		detail := redactSensitiveText(output, secrets...)
 		if listOutput != "" {
 			detail = strings.TrimSpace(
-				detail + "\n" + redactSensitiveText(listOutput, huggingFaceToken),
+				detail + "\n" + redactSensitiveText(listOutput, secrets...),
 			)
 		}
 		if detail != "" {
@@ -167,7 +181,7 @@ func (dir CacheDir) EnsureModelImported(
 		return fmt.Errorf("import LiteRT-LM model %q: %w", modelID, err)
 	}
 
-	imported, listOutput, err = dir.modelInRegistry(ctx, exe, modelID)
+	imported, listOutput, err = dir.modelInRegistry(ctx, exe, modelID, environment)
 	if err != nil {
 		return fmt.Errorf("verify imported LiteRT-LM model %q: %w", modelID, err)
 	}
@@ -241,11 +255,11 @@ func fileDigest(path string) ([sha256.Size]byte, error) {
 	return result, nil
 }
 
-func boundedCombinedOutput(cmd *exec.Cmd) (string, error) {
+func boundedCombinedOutput(ctx context.Context, cmd *exec.Cmd) (string, error) {
 	output := &limitedCommandOutput{limit: maxCapturedCommandOutput}
 	cmd.Stdout = output
 	cmd.Stderr = output
-	err := cmd.Run()
+	err := platform.RunCapturedCommand(ctx, cmd)
 	return output.Text(), err
 }
 
@@ -284,9 +298,10 @@ func (o *limitedCommandOutput) Text() string {
 	return text
 }
 
-func (dir CacheDir) modelInRegistry(ctx context.Context, exe string, modelID string) (bool, string, error) {
-	cmd := dir.apply(exec.CommandContext(ctx, exe, "list"))
-	outputText, err := boundedCombinedOutput(cmd)
+func (dir CacheDir) modelInRegistry(ctx context.Context, exe string, modelID string, environment map[string]string) (bool, string, error) {
+	cmd := dir.apply(platform.CommandContext(ctx, exe, "list"))
+	platform.SetCommandEnvironment(cmd, environment)
+	outputText, err := boundedCombinedOutput(ctx, cmd)
 	if err != nil {
 		return false, outputText, err
 	}
@@ -321,7 +336,7 @@ func BuildServeCommandContext(ctx context.Context, exe string, host string, port
 		args = append(args, "--verbose")
 	}
 
-	return exec.CommandContext(ctx, exe, args...)
+	return platform.CommandContext(ctx, exe, args...)
 }
 
 func BuildImportCommand(exe string, modelFile string, modelID string) *exec.Cmd {
@@ -354,7 +369,7 @@ func BuildImportCommandContextWithHuggingFaceToken(
 	modelID string,
 	huggingFaceToken string,
 ) *exec.Cmd {
-	cmd := exec.CommandContext(
+	cmd := platform.CommandContext(
 		ctx,
 		exe,
 		"import",
@@ -429,7 +444,7 @@ func BuildRunCommandContext(ctx context.Context, exe string, request RunRequest)
 		args = append(args, "--prompt="+request.Prompt)
 	}
 
-	return request.CacheDir.apply(withHuggingFaceTokenEnv(exec.CommandContext(ctx, exe, args...), request.HuggingFaceToken))
+	return request.CacheDir.apply(withHuggingFaceTokenEnv(platform.CommandContext(ctx, exe, args...), request.HuggingFaceToken))
 }
 
 func withHuggingFaceTokenEnv(cmd *exec.Cmd, huggingFaceToken string) *exec.Cmd {
@@ -469,7 +484,8 @@ func RunOnce(ctx context.Context, exe string, request RunRequest) (string, error
 		return "", err
 	}
 	cmd := BuildRunCommandContext(ctx, exe, request)
-	outputText, err := boundedCombinedOutput(cmd)
+	// Inference includes user prompts and attachments. Keep it out of Activity logs.
+	outputText, err := boundedCombinedOutput(platform.WithCommandLogs(ctx, nil), cmd)
 	text := redactSensitiveText(strings.TrimSpace(outputText), request.HuggingFaceToken)
 	if err != nil {
 		if text != "" {
@@ -493,11 +509,11 @@ func redactSensitiveText(text string, secrets ...string) string {
 	return text
 }
 
-func (dir CacheDir) DetectVersion(exe string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func (dir CacheDir) DetectVersion(ctx context.Context, exe string) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 
-	output, err := dir.apply(exec.CommandContext(ctx, exe, "--version")).CombinedOutput()
+	output, err := platform.CombinedOutput(ctx, dir.apply(platform.CommandContext(ctx, exe, "--version")))
 	if err != nil {
 		return "unknown"
 	}

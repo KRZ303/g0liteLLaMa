@@ -10,8 +10,9 @@ import { setupState } from './setup-decisions';
 import { useActivityPanel } from './Activity';
 import { Frame } from './Frame';
 import { isOwnChatAction } from './chat-store';
-import { toastResult } from './feedback';
+import { toastResult, useTrackedTaskNotices } from './feedback';
 import { AccountGate, DevelopmentSessionForm, GateLayout, ServiceBanner, ServiceNotice, type ServiceConnection } from './gates';
+import { useRuntimeCheckNotices } from './LibraryFeedback';
 import { createQueries, readServiceHealth, readSessionAccount, retryFailedStartupReads, useSessionEvents } from './queries';
 
 const serviceOrigin = (import.meta.env.DEV ? import.meta.env.VITE_G0LITELLAMA_ORIGIN ?? '' : '').replace(/\/$/, '');
@@ -46,10 +47,15 @@ type Gate = 'service' | 'workspace-pending' | 'workspace' | 'create' | 'login';
 async function readCore(
   queryClient: QueryClient,
   desktop: boolean,
+  allowTrustedLogin: boolean,
   onAuthenticated: () => void,
 ): Promise<ServiceConnection | 'unconfigured'> {
   try {
-    const account = await readSessionAccount(queryClient, sessionQueries);
+    const account = await readSessionAccount(queryClient, sessionQueries).catch(async (error: unknown) => {
+      if (!allowTrustedLogin || !(error instanceof ApiError) || error.code !== 'trusted_login_required') throw error;
+      await sessionClient.request<void>('/g0litellama/v1/account/trusted-login', { method: 'POST' });
+      return readSessionAccount(queryClient, sessionQueries);
+    });
     if (account?.configured === false && desktop) return 'unconfigured';
     if (account?.configured !== true || typeof account.username !== 'string' || account.username === '') {
       return { state: 'fatal', detail: 'The core returned an invalid account response. Reload the shell or restart the core.' };
@@ -99,6 +105,7 @@ export function App() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [passwordChanged] = useState(() => sessionStorage.getItem(passwordChangedKey) === 'true');
+  const [signedOut] = useState(() => sessionStorage.getItem(signedOutKey) === 'true');
   const [gate, setGate] = useState<Gate>('service');
   const [signInRedirect, setSignInRedirect] = useState(false);
   const [connection, setConnection] = useState(loading);
@@ -118,7 +125,8 @@ export function App() {
       detail: desktop ? 'Re-establishing the local session.' : loading.detail,
     } : loading);
     let authenticated = inWorkspace;
-    const result = await readCore(queryClient, desktop, () => {
+    const allowTrustedLogin = !desktop && !inWorkspace && !signedOut && !passwordChanged;
+    const result = await readCore(queryClient, desktop, allowTrustedLogin, () => {
       if (authenticated) return;
       authenticated = true;
       setGate('workspace-pending');
@@ -195,10 +203,12 @@ export function App() {
       if (connection.state === 'online') void probeService(true);
     },
   });
+  useTrackedTaskNotices(tasks);
   useQuery({ ...workspaceQueries.status, enabled: snapshotReady });
   const models = useQuery({ ...workspaceQueries.models, enabled: snapshotReady });
   const runners = useQuery({ ...workspaceQueries.runners, enabled: snapshotReady });
   const runtimeInstalls = useQuery({ ...workspaceQueries.runtimeInstalls, enabled: snapshotReady });
+  useRuntimeCheckNotices(inWorkspace ? runtimeInstalls.data?.candidates : undefined);
 
   async function completeSignIn(): Promise<void> {
     sessionStorage.removeItem(passwordChangedKey);
@@ -260,6 +270,9 @@ export function App() {
   const { open: setupOpen, incomplete: setupIncomplete } = setupState(
     models.data?.models, runners.data?.runners, runtimeInstalls.data?.candidates, tasks,
   );
+  const setupLanding = !nativeDesktop && !runners.data
+    ? null
+    : runners.data?.serviceMode ? false : setupIncomplete;
   const setupError = setupOpen === null && (snapshotError || models.isError || runners.isError || runtimeInstalls.isError);
 
   function retrySetupChecks(): void {
@@ -294,7 +307,7 @@ export function App() {
       runnersError={runners.error}
       selectedRoutes={selectedRoutes}
       setupOpen={setupOpen}
-      setupIncomplete={setupIncomplete}
+      setupIncomplete={setupLanding}
     >
       {serviceBanner}
       {setupError ? (

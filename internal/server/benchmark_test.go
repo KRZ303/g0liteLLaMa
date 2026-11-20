@@ -12,6 +12,7 @@ import (
 
 	"g0litellama/internal/benchmark"
 	"g0litellama/internal/control"
+	"g0litellama/internal/proxy"
 	"g0litellama/internal/store"
 )
 
@@ -169,6 +170,97 @@ func TestBenchmarkStartValidatesRoleAndRunnerReadiness(t *testing.T) {
 	}
 }
 
+func TestEmbeddingBenchmarkValidatesOptionsAndLeavesPublicInputUntouched(t *testing.T) {
+	const plain = "User-supplied text."
+	const formatted = "task: search result | query: Already formatted text."
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Input json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid input", http.StatusBadRequest)
+			return
+		}
+		var inputs []string
+		if err := json.Unmarshal(payload.Input, &inputs); err != nil {
+			_, _ = w.Write(payload.Input)
+			return
+		}
+		data := make([]map[string]any, len(inputs))
+		for i := range inputs {
+			data[i] = map[string]any{"index": i, "embedding": []float64{1}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	defer upstream.Close()
+	bus := store.NewCommandBus(store.AppState{})
+	service := benchmark.NewService(nil)
+	runners := staticRunnerController{snapshot: RunnerSnapshotResponse{Runners: []RunnerSnapshot{
+		{ID: "embedding", Role: "embedding", Runtime: "llamacpp", ModelID: "local-model", Upstream: upstream.URL, Launch: true, State: "running", Health: "healthy"},
+		{ID: "rank", Role: "reranking", ModelID: "rank-model", Upstream: upstream.URL, Launch: true, State: "running", Health: "healthy"},
+	}}}
+	operations := control.NewOperations(control.OperationsOptions{CommandBus: bus, RunnerController: runners, Benchmark: service})
+	defer operations.Close()
+	openAIProxy, err := proxy.New(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	openAIProxy.SetRunnerTargetResolver(func(*http.Request) (proxy.Target, bool) {
+		return proxy.Target{Upstream: upstream.URL, Runtime: "llamacpp", ModelID: "embeddinggemma2-gguf", Managed: true}, true
+	})
+	server := New(Options{Proxy: openAIProxy, CommandBus: bus, RunnerController: runners, Operations: operations, Benchmark: service})
+	defer server.Close()
+	handler := server.Handler()
+
+	for _, tc := range []struct {
+		runnerID, role, format, family, message string
+	}{
+		{"embedding", "embedding", "retrieval", "", "select modelFamily"},
+		{"embedding", "embedding", "arbitrary", "", "format must be plain or retrieval"},
+		{"embedding", "embedding", "retrieval", "arbitrary", "modelFamily must be qwen or gemma"},
+		{"rank", "reranking", "plain", "", "apply only to the embedding role"},
+	} {
+		response := postBenchmarkStart(t, handler, benchmarkStartRequest{
+			RunnerID: tc.runnerID, Role: tc.role, EmbeddingOptions: benchmark.EmbeddingOptions{Format: tc.format, ModelFamily: tc.family},
+		})
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), tc.message) {
+			t.Fatalf("invalid benchmark start = %d: %s", response.Code, response.Body.String())
+		}
+	}
+	if len(bus.State().Tasks.Items) != 0 {
+		t.Fatal("invalid options created a benchmark task")
+	}
+
+	start := postBenchmarkStart(t, handler, benchmarkStartRequest{
+		RunnerID: "embedding", Role: "embedding", EmbeddingOptions: benchmark.EmbeddingOptions{Format: "retrieval", ModelFamily: "gemma"},
+	})
+	var accepted benchmarkMutationResponse
+	if start.Code != http.StatusAccepted || json.Unmarshal(start.Body.Bytes(), &accepted) != nil {
+		t.Fatalf("benchmark start = %d: %s", start.Code, start.Body.String())
+	}
+	waitForTaskStatus(t, bus, string(accepted.TaskID), store.TaskCompleted)
+	read := httptest.NewRecorder()
+	handler.ServeHTTP(read, httptest.NewRequest(http.MethodGet, "/g0litellama/v1/benchmarks/"+string(accepted.TaskID), nil))
+	var response benchmarkReadResponse
+	if read.Code != http.StatusOK || json.Unmarshal(read.Body.Bytes(), &response) != nil ||
+		response.Result == nil || response.Result.Report.Format != "retrieval" || response.Result.Report.ModelFamily != "gemma" {
+		t.Fatalf("benchmark result = %d: %s", read.Code, read.Body.String())
+	}
+
+	for _, input := range []string{plain, formatted} {
+		body, _ := json.Marshal(map[string]any{"model": "embeddinggemma2-gguf", "input": input})
+		request := httptest.NewRequest(http.MethodPost, "/v1/embeddings", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		var actual string
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &actual) != nil || actual != input {
+			t.Fatalf("public input changed: %d: %s", response.Code, response.Body.String())
+		}
+	}
+}
+
 func TestBenchmarkResultRejectsNonBenchmarkTask(t *testing.T) {
 	bus := store.NewCommandBus(store.AppState{Tasks: store.TaskState{Items: map[string]store.Task{
 		"other": {ID: "other", Kind: store.TaskKindRunnerStart, Status: store.TaskCompleted},
@@ -193,7 +285,15 @@ func benchmarkTestServer(t *testing.T, upstream string) (http.Handler, *store.Co
 
 func benchmarkStartRequestFor(t *testing.T, handler http.Handler, runnerID, role string) *httptest.ResponseRecorder {
 	t.Helper()
-	body, _ := json.Marshal(benchmarkStartRequest{RunnerID: runnerID, Role: role})
+	return postBenchmarkStart(t, handler, benchmarkStartRequest{RunnerID: runnerID, Role: role})
+}
+
+func postBenchmarkStart(t *testing.T, handler http.Handler, request benchmarkStartRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/benchmarks", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()

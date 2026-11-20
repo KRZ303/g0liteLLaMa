@@ -116,6 +116,52 @@ func (s *Supervisor) isHealthMonitorEligibleLocked(record *runnerRecord) bool {
 	return isRouteable(record.snapshot.State) || record.healthUnavailable
 }
 
+func (s *Supervisor) markStartHealthy(record *runnerRecord, startSeq uint64, detail string) bool {
+	if !s.updateStartingRecord(record, startSeq, func(next *RunnerSnapshot) {
+		next.State = StateRunning
+		next.Detail = detail
+		next.LastError = ""
+		next.Health = HealthHealthy
+		next.LastHealthCheck = s.now().UTC()
+		next.HealthFailures = 0
+		if next.FirstHealthyAt.IsZero() {
+			next.FirstHealthyAt = next.LastHealthCheck
+			record.firstHealthPending = s.persistFirstHealthy != nil
+		}
+	}) {
+		return false
+	}
+	s.saveFirstHealthy(record)
+	return true
+}
+
+func (s *Supervisor) saveFirstHealthy(record *runnerRecord) {
+	s.mu.RLock()
+	id := record.snapshot.ID
+	pending := record.firstHealthPending
+	s.mu.RUnlock()
+	if !pending {
+		return
+	}
+	unlock := s.LockRunnerRegistry()
+	defer unlock()
+	s.mu.RLock()
+	current := s.runners[id] == record && record.firstHealthPending
+	s.mu.RUnlock()
+	if !current {
+		return
+	}
+	if err := s.persistFirstHealthy(s.RunnerRegistry()); err != nil {
+		if writer := s.writer(id, "stderr", s.stderrTee); writer != nil {
+			fmt.Fprintf(writer, "Save the first healthy check: %v\n", err)
+		}
+		return
+	}
+	s.mu.Lock()
+	record.firstHealthPending = false
+	s.mu.Unlock()
+}
+
 func (s *Supervisor) checkRunnerHealth(parent context.Context, record *runnerRecord) {
 	if record == nil {
 		return
@@ -156,6 +202,7 @@ func (s *Supervisor) checkRunnerHealth(parent context.Context, record *runnerRec
 			s.applyRouteForRecordLocked(record)
 		}
 		s.mu.Unlock()
+		s.saveFirstHealthy(record)
 		s.publishStatusChange()
 		return
 	}

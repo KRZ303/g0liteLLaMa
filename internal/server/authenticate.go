@@ -6,17 +6,22 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"net/http"
+	"net/netip"
 	"path"
+	"sync"
 	"time"
 )
 
 type loginSessionKey struct{}
 
 type loginSession struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	tokenHash [sha256.Size]byte
-	version   string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	tokenHash   [sha256.Size]byte
+	version     string
+	trustedPeer netip.Addr
+	fileEditMu  sync.Mutex
+	fileEdits   map[string]fileRunnerEdit
 }
 
 func (s *Server) authenticate(next http.Handler) http.Handler {
@@ -26,7 +31,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		if (!isAPIPath(route) && !isAPIPath(r.URL.Path)) || r.URL.Path == healthPath || r.URL.Path == DesktopSessionPath ||
-			r.URL.Path == accountLoginPath || (s.account == nil && s.desktopSession == nil) {
+			r.URL.Path == accountLoginPath || r.URL.Path == accountTrustedLoginPath || (s.account == nil && s.desktopSession == nil) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -66,6 +71,12 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 					return
 				}
 			}
+			if r.Method == http.MethodGet && r.URL.Path == accountPath && s.canUseTrustedLogin(r) {
+				WriteActionAPIError(w, &ActionAPIError{
+					Status: http.StatusUnauthorized, Code: "trusted_login_required", Message: "trusted sign-in required",
+				})
+				return
+			}
 		}
 		if isOpenAI {
 			writeRawAPIResponse(w, openAIErrorAPIResponse(http.StatusUnauthorized, "unauthorized"))
@@ -97,7 +108,8 @@ func (s *Server) activeLogin(ctx context.Context, cookieValue, version string) *
 		session = s.logins[hash]
 		s.loginMu.Unlock()
 	}
-	if session != nil && session.ctx.Err() == nil && session.version == version {
+	if session != nil && session.ctx.Err() == nil && session.version == version &&
+		(!session.trustedPeer.IsValid() || session.trustedPeer == networkPeer(ctx)) {
 		return session
 	}
 	return nil
@@ -111,13 +123,13 @@ func (session *loginSession) serve(next http.Handler, w http.ResponseWriter, r *
 	next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, loginSessionKey{}, session)))
 }
 
-func (s *Server) startLogin(version string) (string, error) {
+func (s *Server) startLogin(version string, trustedPeer netip.Addr) (string, error) {
 	token, err := randomDesktopToken(rand.Reader)
 	if err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithCancel(s.lifecycleCtx)
-	session := &loginSession{ctx: ctx, cancel: cancel, tokenHash: sha256Token(token), version: version}
+	session := &loginSession{ctx: ctx, cancel: cancel, tokenHash: sha256Token(token), version: version, trustedPeer: trustedPeer}
 	s.loginMu.Lock()
 	s.logins[session.tokenHash] = session
 	s.loginMu.Unlock()

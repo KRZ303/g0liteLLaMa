@@ -1,0 +1,97 @@
+{
+  "listen": {
+    "address": "192.0.2.20:9379",
+    "allowedClients": ["192.0.2.21", "192.0.2.22", "192.0.2.23"],
+    "trustedOperators": ["192.0.2.22", "192.0.2.23"]
+  },
+  "runners": [
+    {
+      "id": "qwen-vulkan",
+      "role": "embedding",
+      "runtime": "llamacpp",
+      "backend": "vulkan",
+      "device": "Vulkan0",
+      "executable": "/opt/llama.cpp/qwen-vulkan/bin/llama-server",
+      "modelId": "qwen3-embedding",
+      "modelPath": "/srv/g0litellama/models/Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "port": 9481,
+      "autostart": true,
+      "restartPolicy": "on-failure",
+      "args": ["--embedding", "--pooling", "last", "--parallel", "1", "--threads", "3", "--device", "Vulkan0", "--n-gpu-layers", "999", "-c", "8448", "-b", "512", "-ub", "512"],
+      "env": {
+        "GGML_VK_SERIALIZE_SUBMISSIONS": "1",
+        "GGML_VK_MAX_NODES_PER_SUBMIT": "4"
+      }
+    },
+    {
+      "id": "gemma-vulkan",
+      "role": "embedding",
+      "runtime": "llamacpp",
+      "backend": "vulkan",
+      "device": "Vulkan0",
+      "executable": "/opt/llama.cpp/gemma-vulkan/bin/llama-server",
+      "modelId": "embeddinggemma2-gguf",
+      "modelPath": "/srv/g0litellama/models/embeddinggemma-2-Q8_0.gguf",
+      "port": 9482,
+      "autostart": false,
+      "restartPolicy": "never",
+      "args": ["--embedding", "--pooling", "mean", "--parallel", "1", "--device", "Vulkan0", "--n-gpu-layers", "999", "--no-mmproj", "-c", "8192", "-b", "8192", "-ub", "8192", "--flash-attn", "off"],
+      "env": {
+        "GGML_VK_SERIALIZE_SUBMISSIONS": "1",
+        "GGML_VK_MAX_NODES_PER_SUBMIT": "1"
+      }
+    },
+    {
+      "id": "qwen-openvino",
+      "role": "embedding",
+      "runtime": "llamacpp",
+      "backend": "openvino",
+      "executable": "/opt/llama.cpp/openvino/bin/llama-server",
+      "modelId": "qwen3-embedding",
+      "modelPath": "/srv/g0litellama/models/Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "port": 9483,
+      "autostart": false,
+      "restartPolicy": "never",
+      "args": ["--embedding", "--pooling", "last", "--device", "OPENVINO1", "--n-gpu-layers", "999"],
+      "env": {
+        "GGML_OPENVINO_DEVICE": "GPU",
+        "GGML_OPENVINO_DISABLE_CACHE": "1"
+      }
+    },
+    {
+      "id": "qwen-sycl",
+      "role": "embedding",
+      "runtime": "llamacpp",
+      "backend": "sycl",
+      "device": "SYCL0",
+      "variant": "linux-sycl-fp16-x64",
+      "modelId": "qwen3-embedding",
+      "modelPath": "/srv/g0litellama/models/Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "port": 9484,
+      "autostart": false,
+      "restartPolicy": "never",
+      "args": ["--embedding", "--pooling", "last", "--device", "SYCL0", "--n-gpu-layers", "999"]
+    },
+    {
+      "id": "gemma-litert",
+      "role": "embedding",
+      "runtime": "litert",
+      "backend": "cpu",
+      "modelId": "embeddinggemma2-litert",
+      "modelPath": "/srv/g0litellama/models/embeddinggemma-2.litertlm",
+      "port": 9485,
+      "autostart": false,
+      "restartPolicy": "never",
+      "litert": {
+        "backend": "cpu",
+        "cpuThreadCount": 3,
+        "upstreamDefaults": [
+          "maxNumTokens", "cache", "speculativeDecoding", "gpuDecodeStepsPerSync",
+          "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget"
+        ]
+      }
+    }
+  ],
+  "routes": { "embedding": "qwen-vulkan" },
+  "settings": { "wizardProfiles": [] }
+}

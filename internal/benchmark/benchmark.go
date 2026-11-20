@@ -27,31 +27,31 @@ const (
 	maxResponseBytes = 1 << 20
 )
 
-var documents = []string{
-	"Paris is the capital city of France.",
-	"Paris, Texas is a city in Lamar County in the United States.",
-	"Berlin is Germany's capital and largest city.",
-	"Mars is called the Red Planet because iron minerals in its soil oxidize.",
-	"Jupiter is the largest planet and has a storm called the Great Red Spot.",
-	"Photosynthesis lets plants convert light energy into chemical energy.",
-	"Cellular respiration releases energy from glucose inside cells.",
-	"Go is a compiled programming language designed at Google.",
-	"Go is also an ancient board game played with black and white stones.",
-	"Pure water freezes at 0 degrees Celsius at standard pressure.",
-	"Pure water boils at 100 degrees Celsius at sea level.",
-	"Python lists are mutable ordered collections written with square brackets.",
-	"Pythons are nonvenomous constricting snakes found in Africa, Asia, and Australia.",
-	"Apollo 11 landed the first humans on the Moon in July 1969.",
-	"Moon phases result from the changing view of the Moon's sunlit half.",
-	"Alexander Fleming discovered penicillin in 1928.",
-	"Frederick Banting and Charles Best helped discover insulin in 1921.",
-	"Mount Everest has the highest elevation above sea level.",
-	"Mauna Kea is taller than Everest when measured from its underwater base.",
-	"The Pacific Ocean is the largest and deepest ocean on Earth.",
-	"The Atlantic Ocean separates the Americas from Europe and Africa.",
-	"HTTP status 404 means that the requested resource was not found.",
-	"HTTP status 500 reports an internal server error.",
-	"Light in vacuum travels at approximately 299,792 kilometers per second.",
+var documents = []document{
+	{Text: "Paris is the capital city of France."},
+	{Text: "Paris, Texas is a city in Lamar County in the United States."},
+	{Text: "Berlin is Germany's capital and largest city."},
+	{Text: "Mars is called the Red Planet because iron minerals in its soil oxidize."},
+	{Text: "Jupiter is the largest planet and has a storm called the Great Red Spot."},
+	{Text: "Photosynthesis lets plants convert light energy into chemical energy."},
+	{Text: "Cellular respiration releases energy from glucose inside cells."},
+	{Text: "Go is a compiled programming language designed at Google."},
+	{Text: "Go is also an ancient board game played with black and white stones."},
+	{Text: "Pure water freezes at 0 degrees Celsius at standard pressure."},
+	{Text: "Pure water boils at 100 degrees Celsius at sea level."},
+	{Text: "Python lists are mutable ordered collections written with square brackets."},
+	{Text: "Pythons are nonvenomous constricting snakes found in Africa, Asia, and Australia."},
+	{Text: "Apollo 11 landed the first humans on the Moon in July 1969."},
+	{Text: "Moon phases result from the changing view of the Moon's sunlit half."},
+	{Text: "Alexander Fleming discovered penicillin in 1928."},
+	{Text: "Frederick Banting and Charles Best helped discover insulin in 1921."},
+	{Text: "Mount Everest has the highest elevation above sea level."},
+	{Text: "Mauna Kea is taller than Everest when measured from its underwater base."},
+	{Text: "The Pacific Ocean is the largest and deepest ocean on Earth."},
+	{Text: "The Atlantic Ocean separates the Americas from Europe and Africa."},
+	{Text: "HTTP status 404 means that the requested resource was not found."},
+	{Text: "HTTP status 500 reports an internal server error."},
+	{Text: "Light in vacuum travels at approximately 299,792 kilometers per second."},
 }
 
 var queries = []query{
@@ -69,6 +69,11 @@ var queries = []query{
 	{Text: "What does an HTTP 404 response mean?", Relevant: 21},
 }
 
+type document struct {
+	Text  string
+	Title string
+}
+
 type query struct {
 	Text     string
 	Relevant int
@@ -83,8 +88,85 @@ type Runner struct {
 }
 
 type Request struct {
-	Runner Runner
-	Role   string
+	Runner    Runner
+	Role      string
+	Embedding EmbeddingOptions
+}
+
+type EmbeddingOptions struct {
+	Format      string `json:"format,omitempty"`
+	ModelFamily string `json:"modelFamily,omitempty"`
+}
+
+var ErrEmbeddingOptions = errors.New("invalid embedding benchmark options")
+
+func (options EmbeddingOptions) Resolve(role, modelID string) (EmbeddingOptions, error) {
+	if role != "embedding" {
+		if options != (EmbeddingOptions{}) {
+			return EmbeddingOptions{}, fmt.Errorf("%w: format and modelFamily apply only to the embedding role", ErrEmbeddingOptions)
+		}
+		return options, nil
+	}
+	switch options.Format {
+	case "":
+		options.Format = "plain"
+	case "plain", "retrieval":
+	default:
+		return EmbeddingOptions{}, fmt.Errorf("%w: format must be plain or retrieval", ErrEmbeddingOptions)
+	}
+	switch options.ModelFamily {
+	case "":
+		options.ModelFamily = embeddingModelFamily(modelID)
+	case "qwen", "gemma":
+	default:
+		return EmbeddingOptions{}, fmt.Errorf("%w: modelFamily must be qwen or gemma", ErrEmbeddingOptions)
+	}
+	if options.Format == "retrieval" && options.ModelFamily == "unknown" {
+		return EmbeddingOptions{}, fmt.Errorf("%w: select modelFamily for retrieval or use plain format", ErrEmbeddingOptions)
+	}
+	return options, nil
+}
+
+func embeddingModelFamily(modelID string) string {
+	switch strings.ToLower(strings.TrimSpace(modelID)) {
+	case "qwen3-embedding", "qwen3-embedding-gguf", "qwen3-embedding-q8-mungert", "qwen3-embedding-iq4-mungert":
+		return "qwen"
+	case "embeddinggemma-litert", "embeddinggemma2-litert", "embeddinggemma2-270m-litert", "embeddinggemma2-440m-litert", "embeddinggemma2-gguf":
+		return "gemma"
+	default:
+		return "unknown"
+	}
+}
+
+func (passage document) embeddingText(options EmbeddingOptions) string {
+	if options.Format == "retrieval" && options.ModelFamily == "gemma" {
+		title := passage.Title
+		if title == "" {
+			title = "none"
+		}
+		return "title: " + title + " | text: " + passage.Text
+	}
+	return passage.Text
+}
+
+func (options EmbeddingOptions) queryText(question string) string {
+	if options.Format == "retrieval" {
+		switch options.ModelFamily {
+		case "qwen":
+			return "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery: " + question
+		case "gemma":
+			return "task: search result | query: " + question
+		}
+	}
+	return question
+}
+
+func documentTexts(options EmbeddingOptions) []string {
+	inputs := make([]string, len(documents))
+	for i, document := range documents {
+		inputs[i] = document.embeddingText(options)
+	}
+	return inputs
 }
 
 type Progress struct {
@@ -102,6 +184,8 @@ type CaseResult struct {
 type Report struct {
 	RunnerID       string       `json:"runnerId"`
 	Role           string       `json:"role"`
+	Format         string       `json:"format,omitempty"`
+	ModelFamily    string       `json:"modelFamily,omitempty"`
 	DurationMS     float64      `json:"durationMs"`
 	Throughput     float64      `json:"throughput"`
 	ThroughputUnit string       `json:"throughputUnit"`
@@ -159,12 +243,13 @@ func (s *Service) Run(ctx context.Context, taskID string, request Request, progr
 	if request.Runner.Role != request.Role && !(request.Role == "reranking" && request.Runner.Role == "main") {
 		return Report{}, fmt.Errorf("runner role %q cannot run %q benchmark", request.Runner.Role, request.Role)
 	}
-	var (
-		report Report
-		err    error
-	)
+	embedding, err := request.Embedding.Resolve(request.Role, request.Runner.ModelID)
+	if err != nil {
+		return Report{}, err
+	}
+	var report Report
 	if request.Role == "embedding" {
-		report, err = s.runEmbedding(ctx, request.Runner, progress)
+		report, err = s.runEmbedding(ctx, request.Runner, embedding, progress)
 	} else {
 		report, err = s.runRerank(ctx, request.Runner, request.Role, progress)
 	}
@@ -179,16 +264,13 @@ func (s *Service) Run(ctx context.Context, taskID string, request Request, progr
 	return report, nil
 }
 
-func (s *Service) runEmbedding(ctx context.Context, runner Runner, progress func(Progress)) (Report, error) {
+func (s *Service) runEmbedding(ctx context.Context, runner Runner, options EmbeddingOptions, progress func(Progress)) (Report, error) {
 	endpoint, err := endpoint(runner.Upstream, "/v1/embeddings")
 	if err != nil {
 		return Report{}, err
 	}
 	started := time.Now()
-	docInputs := make([]string, len(documents))
-	for i, document := range documents {
-		docInputs[i] = "title: none | text: " + document
-	}
+	docInputs := documentTexts(options)
 	docStarted := time.Now()
 	docVectors, err := s.requestEmbeddings(ctx, endpoint, modelID(runner), docInputs)
 	if err != nil {
@@ -198,7 +280,7 @@ func (s *Service) runEmbedding(ctx context.Context, runner Runner, progress func
 	rankings := make([][]int, 0, len(queries))
 	for index, query := range queries {
 		requestStarted := time.Now()
-		vectors, err := s.requestEmbeddings(ctx, endpoint, modelID(runner), []string{"task: search result | query: " + query.Text})
+		vectors, err := s.requestEmbeddings(ctx, endpoint, modelID(runner), []string{options.queryText(query.Text)})
 		latencies = append(latencies, time.Since(requestStarted))
 		if err != nil {
 			return Report{}, err
@@ -210,16 +292,20 @@ func (s *Service) runEmbedding(ctx context.Context, runner Runner, progress func
 		notify(progress, index+1)
 	}
 	duration := time.Since(started)
-	return buildReport(runner, "embedding", duration, float64(len(docInputs)+len(queries))/duration.Seconds(), "texts/s", latencies, rankings), nil
+	report := buildReport(runner, "embedding", duration, float64(len(docInputs)+len(queries))/duration.Seconds(), "texts/s", latencies, rankings)
+	report.Format = options.Format
+	report.ModelFamily = options.ModelFamily
+	return report, nil
 }
 
 func (s *Service) runRerank(ctx context.Context, runner Runner, role string, progress func(Progress)) (Report, error) {
 	started := time.Now()
 	latencies := make([]time.Duration, 0, len(queries))
 	rankings := make([][]int, 0, len(queries))
+	inputs := documentTexts(EmbeddingOptions{})
 	for index, query := range queries {
 		requestStarted := time.Now()
-		ranking, err := s.requestRerank(ctx, runner, query.Text)
+		ranking, err := s.requestRerank(ctx, runner, query.Text, inputs)
 		latencies = append(latencies, time.Since(requestStarted))
 		if err != nil {
 			return Report{}, err
@@ -262,9 +348,9 @@ func (s *Service) requestEmbeddings(ctx context.Context, target, model string, i
 	return vectors, nil
 }
 
-func (s *Service) requestRerank(ctx context.Context, runner Runner, query string) ([]int, error) {
+func (s *Service) requestRerank(ctx context.Context, runner Runner, query string, inputs []string) ([]int, error) {
 	if runner.Role == "main" {
-		return s.requestMainRerank(ctx, runner, query)
+		return s.requestMainRerank(ctx, runner, query, inputs)
 	}
 	target, err := endpoint(runner.Upstream, "/v1/rerank")
 	if err != nil {
@@ -275,7 +361,7 @@ func (s *Service) requestRerank(ctx context.Context, runner Runner, query string
 			Index int `json:"index"`
 		} `json:"results"`
 	}
-	request := map[string]any{"model": modelID(runner), "query": query, "documents": documents, "top_n": len(documents)}
+	request := map[string]any{"model": modelID(runner), "query": query, "documents": inputs, "top_n": len(inputs)}
 	if err := s.post(ctx, target, request, &response); err != nil {
 		return nil, err
 	}
@@ -286,7 +372,7 @@ func (s *Service) requestRerank(ctx context.Context, runner Runner, query string
 	return validateRanking(ranking)
 }
 
-func (s *Service) requestMainRerank(ctx context.Context, runner Runner, query string) ([]int, error) {
+func (s *Service) requestMainRerank(ctx context.Context, runner Runner, query string, inputs []string) ([]int, error) {
 	target, err := endpoint(runner.Upstream, "/v1/chat/completions")
 	if err != nil {
 		return nil, err
@@ -294,7 +380,7 @@ func (s *Service) requestMainRerank(ctx context.Context, runner Runner, query st
 	payload, err := json.Marshal(struct {
 		Query     string   `json:"query"`
 		Documents []string `json:"documents"`
-	}{query, documents})
+	}{query, inputs})
 	if err != nil {
 		return nil, err
 	}

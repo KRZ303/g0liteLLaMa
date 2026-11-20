@@ -193,6 +193,7 @@ func TestActionDispatchRejectsInvalidPublicActionsBeforeMutation(t *testing.T) {
 		{name: "chat seed bound", body: `{"type":"chat:update-session","payload":{"id":"session-1","expectedRevision":1,"seed":-1}}`, code: ErrCodeBadRequest},
 		{name: "chat reasoning effort enum", body: `{"type":"chat:update-session","payload":{"id":"session-1","expectedRevision":1,"reasoningEffort":"extreme"}}`, code: ErrCodeBadRequest},
 		{name: "invalid registry restart policy", body: `{"type":"runners:registry-set","payload":{"registry":{"version":1,"runners":[{"id":"runner-1","runtime":"litert","role":"main","backend":"cpu","restartPolicy":"always"}]}}}`, code: ErrCodeBadRequest},
+		{name: "server-owned runner origin", body: `{"type":"runners:registry-set","payload":{"registry":{"version":1,"runners":[{"id":"main-litert","runtime":"litert","role":"main","backend":"cpu","port":9381,"runnerOrigin":"boot-default"}]}}}`, code: ErrCodeBadRequest},
 		{name: "registry port zero", body: `{"type":"runners:registry-set","payload":{"registry":{"version":1,"runners":[{"id":"runner-1","runtime":"litert","role":"main","backend":"cpu","port":0}]}}}`, code: ErrCodeBadRequest},
 		{name: "registry negative port", body: `{"type":"runners:registry-set","payload":{"registry":{"version":1,"runners":[{"id":"runner-1","runtime":"litert","role":"main","backend":"cpu","port":-1}]}}}`, code: ErrCodeBadRequest},
 		{name: "registry oversized port", body: `{"type":"runners:registry-set","payload":{"registry":{"version":1,"runners":[{"id":"runner-1","runtime":"litert","role":"main","backend":"cpu","port":65536}]}}}`, code: ErrCodeBadRequest},
@@ -226,6 +227,34 @@ func TestActionDispatchRejectsInvalidPublicActionsBeforeMutation(t *testing.T) {
 				t.Fatalf("event log entries = %d, want 0", count)
 			}
 		})
+	}
+}
+
+func TestActionDispatchRecordsReplacementRunnerDefinitionsAsUserOwned(t *testing.T) {
+	t.Parallel()
+	events := &actionTestEventLog{}
+	bus := store.NewCommandBus(store.AppState{RunnerRegistry: store.RunnerRegistry{
+		Version: store.RunnerRegistryVersion,
+		Runners: []store.RunnerDefinition{{
+			ID: "main-litert", RunnerOrigin: "boot-default", Runtime: "litert", Role: "main", Backend: "cpu", Port: 9381, Launch: true,
+		}},
+	}}, store.WithEventLog(events))
+	handler := newActionTestServerWithBus(t, bus)
+	body := `{"type":"runners:registry-set","source":"system","payload":{"registry":{"version":1,"runners":[{"id":"main-litert","runtime":"litert","role":"main","backend":"cpu","port":9381,"launch":true}],"routes":{"main":"main-litert"}}}}`
+	request := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/actions", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("replace registry = %d: %s", response.Code, response.Body.String())
+	}
+	saved := bus.State().RunnerRegistry
+	if len(saved.Runners) != 1 || saved.Runners[0].RunnerOrigin != "user" || saved.Routes["main"] != "main-litert" {
+		t.Fatalf("replacement did not save explicit user intent: %+v", saved)
+	}
+	stored, err := bus.EventsSince(0)
+	if err != nil || len(stored) != 1 || !strings.Contains(string(stored[0].Payload), `"runnerOrigin":"user"`) {
+		t.Fatalf("replacement event omitted user provenance: %+v, %v", stored, err)
 	}
 }
 
@@ -1139,12 +1168,17 @@ func TestGetEventsRedactsRunnerSecretsWithoutMutatingLog(t *testing.T) {
 		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
 	}
 	assertPublicRunnerEvidenceSanitized(t, recorder.Body.String())
+	stateRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(stateRecorder, httptest.NewRequest(http.MethodGet, "/g0litellama/v1/state", nil))
+	if stateRecorder.Code != http.StatusOK || strings.Contains(stateRecorder.Body.String(), `"runnerOrigin"`) {
+		t.Fatalf("public state exposed runner provenance or failed: %d %s", stateRecorder.Code, stateRecorder.Body.String())
+	}
 	internal, err := bus.EventsSince(0)
 	if err != nil || len(internal) != 3 {
 		t.Fatalf("internal events = %#v err=%v", internal, err)
 	}
 	internalPayloads := string(internal[0].Payload) + string(internal[1].Payload) + string(internal[2].Payload)
-	for _, retained := range []string{"upstream-secret", "command-secret", "query-secret", "flag-secret", "env-secret", "probe-diagnostic-secret", "runtime-diagnostic-secret", "task-diagnostic-secret", "task-query-secret"} {
+	for _, retained := range []string{"upstream-secret", "command-secret", "query-secret", "flag-secret", "env-secret", "probe-diagnostic-secret", "runtime-diagnostic-secret", "task-diagnostic-secret", "task-query-secret", `"runnerOrigin":"user"`} {
 		if !strings.Contains(internalPayloads, retained) {
 			t.Fatalf("internal event lost %q: %s", retained, internalPayloads)
 		}
@@ -1229,12 +1263,13 @@ func sensitiveRegistryAction(id store.ActionID) store.ActionEnvelope {
 		Payload: store.MustPayload(store.RunnerRegistrySetPayload{Registry: store.RunnerRegistry{
 			Version: store.RunnerRegistryVersion,
 			Runners: []store.RunnerDefinition{{
-				ID:       "runner",
-				Runtime:  "litert",
-				Role:     "main",
-				Backend:  "cpu",
-				Port:     9491,
-				Upstream: "https://user:upstream-secret@runner.invalid/private?token=query-secret",
+				ID:           "runner",
+				RunnerOrigin: "user",
+				Runtime:      "litert",
+				Role:         "main",
+				Backend:      "cpu",
+				Port:         9491,
+				Upstream:     "https://user:upstream-secret@runner.invalid/private?token=query-secret",
 				Command: []string{
 					"runner",
 					"--endpoint=https://user:command-secret@runner.invalid/private?token=query-secret",
@@ -1249,7 +1284,7 @@ func sensitiveRegistryAction(id store.ActionID) store.ActionEnvelope {
 
 func assertPublicRunnerEvidenceSanitized(t *testing.T, body string) {
 	t.Helper()
-	for _, leaked := range []string{`"upstream"`, "upstream-secret", "command-secret", "query-secret", "flag-secret", "env-secret", "probe-diagnostic-secret", "probe-query-secret", "runtime-diagnostic-secret", "runtime-query-secret", "task-diagnostic-secret", "task-query-secret", "user:", "http://", "https://"} {
+	for _, leaked := range []string{`"upstream"`, `"runnerOrigin"`, "upstream-secret", "command-secret", "query-secret", "flag-secret", "env-secret", "probe-diagnostic-secret", "probe-query-secret", "runtime-diagnostic-secret", "runtime-query-secret", "task-diagnostic-secret", "task-query-secret", "user:", "http://", "https://"} {
 		if strings.Contains(body, leaked) {
 			t.Fatalf("public payload leaked %q: %s", leaked, body)
 		}

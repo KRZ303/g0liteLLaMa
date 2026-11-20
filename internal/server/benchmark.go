@@ -13,6 +13,7 @@ import (
 type benchmarkStartRequest struct {
 	RunnerID string `json:"runnerId"`
 	Role     string `json:"role"`
+	benchmark.EmbeddingOptions
 }
 
 type benchmarkMutationResponse struct {
@@ -92,8 +93,12 @@ func (s *Server) handleBenchmarkStart(w http.ResponseWriter, r *http.Request) {
 		WriteActionAPIError(w, actionAPIError(http.StatusInternalServerError, "generate action id"))
 		return
 	}
-	op, err := s.operations.StartBenchmark(r.Context(), control.OperationRequest{ID: id, Source: store.SourceAPI}, request.RunnerID, request.Role)
+	op, err := s.operations.StartBenchmark(r.Context(), control.OperationRequest{ID: id, Source: store.SourceAPI}, request.RunnerID, request.Role, request.EmbeddingOptions)
 	if err != nil {
+		if errors.Is(err, benchmark.ErrEmbeddingOptions) {
+			WriteActionAPIError(w, badActionRequest(err.Error()))
+			return
+		}
 		if errors.Is(err, control.ErrBenchmarkActive) {
 			WriteActionAPIError(w, &ActionAPIError{Status: http.StatusConflict, Message: err.Error(), Code: "benchmark_active"})
 			return

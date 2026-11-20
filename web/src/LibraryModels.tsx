@@ -9,13 +9,14 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import {
-  deleteModel, downloadModel, formatBytes, libraryModelDownloads, libraryModelState, modelFailureReason, modelMatches, modelNoteDeadline,
-  modelRunners, modelStates, modelTaskPath, resourceTask, type TaskMutation,
+  deleteModel, downloadModel, formatBytes, libraryModelDownloads, libraryModelState, modelDownloadFailure, modelDownloadTaskId,
+  modelFailureReason, modelMatches, modelNoteDeadline, modelRunners, modelStates, modelTaskPath, modelVerificationWarning,
+  resourceTask, type TaskMutation,
 } from '@/features/resources/resources';
 import { runnerRoleLabel } from '@/features/runners/runners';
 import type { ApiClient } from '@/lib/api/client';
 import type { Model, Runner, Task } from '@/lib/workspace';
-import { ConfirmDialog, feedbackError, InlineError, TaskProgress, useFeedbackMutation } from './feedback';
+import { ConfirmDialog, feedbackError, InlineError, TaskProgress, trackTaskNotice, useFeedbackMutation } from './feedback';
 import { LibraryCancel, useLibraryTask } from './LibraryFeedback';
 import { SectionHeading } from './SectionHeading';
 
@@ -31,7 +32,7 @@ function FinishedNote({ task }: { task?: Task }) {
     return () => clearTimeout(timer);
   }, [deadline, now]);
   if (!task || deadline === undefined || deadline <= now || task.status === 'failed') return null;
-  return <p className="text-xs text-secondary-text">{task.status === 'completed' ? task.summary || 'Download completed.' : 'Download cancelled.'}</p>;
+  return <p className="text-xs text-secondary-text">{task.status === 'completed' ? 'Download completed.' : 'Download cancelled.'}</p>;
 }
 
 interface ModelRowState {
@@ -39,7 +40,7 @@ interface ModelRowState {
   task?: Task;
   taskId?: string;
   pending: boolean;
-  error?: string;
+  error?: Error;
   huggingFace: boolean;
 }
 
@@ -60,13 +61,15 @@ function ModelRow({ api, row, runners, start }: {
     request: () => deleteModel(api, model.id), object: name, success: 'deleted.', failure: 'could not be deleted.', change: 'modelDelete',
   });
   const size = model.sizeBytes || model.bytesDownloaded;
-  const reason = error || (progress.state === 'failed' ? progress.message : '') || model.lastError;
-  const safeReason = reason && feedbackError(new Error(reason), 'The model download failed.');
+  const warning = modelVerificationWarning(model);
+  const reason = modelDownloadFailure(model.lastError, progress.task, error?.message);
+  const safeReason = reason && feedbackError(new Error(reason), '');
   const deleteEffect = [model.targetPath && `Exact managed artifact: ${model.targetPath}.`, using && `Used by ${using}.`].filter(Boolean).join(' ');
 
   return <TableRow className="border-(--hairline)">
     <TableCell className="whitespace-normal">
       <p className="font-semibold wrap-anywhere">{name}</p>
+      {warning && <p className="text-xs text-warning">{warning}</p>}
       {using && <p className="text-xs text-secondary-text">Used by {using}</p>}
     </TableCell>
     <TableCell>{runnerRoleLabel(model.role)}</TableCell>
@@ -75,20 +78,24 @@ function ModelRow({ api, row, runners, start }: {
     <TableCell className="w-[30%] min-w-40 whitespace-normal">
       <Badge variant={state === 'error' ? 'destructive' : 'outline'}
         className={state === 'present' ? 'text-success' : state === 'downloading' ? 'text-warning' : 'text-secondary-text'}>{status.label}</Badge>
+      {warning && <Badge variant="outline" className="ml-1 text-warning">Unverified</Badge>}
       {state === 'downloading' && <div className="mt-1.5">
-        <TaskProgress percent={progress.percent} message={progress.message || (pending ? 'Starting…' : undefined)} />
+        <TaskProgress percent={progress.percent} message={progress.state === 'running' ? 'Downloading…' : 'Starting download…'} />
         <InlineError message={progress.error} onDismiss={progress.dismissError} />
       </div>}
-      {state === 'error' && <p className="mt-1 text-xs wrap-anywhere text-destructive" role="alert">
-        {safeReason ? modelFailureReason(safeReason, huggingFace) : 'The model download failed.'}
-      </p>}
+      {state !== 'downloading' && (state === 'error' || reason) && <InlineError
+        message={error ? 'The download could not start.' : 'The model download failed.'}
+        detail={safeReason ? modelFailureReason(safeReason, huggingFace) : undefined} />}
       {state !== 'downloading' && <FinishedNote task={progress.task} />}
     </TableCell>
     <TableCell className="text-right">
       {state === 'downloading' ? <LibraryCancel progress={progress} /> : state === 'present' ? (
-        <ConfirmDialog open={confirmOpen} onOpenChange={setConfirmOpen} title={`Delete ${name}?`}
-          confirm="Delete model" effect={deleteEffect || 'Delete the managed model artifact.'} onConfirm={() => remove.mutateAsync()}
-          trigger={<Button variant="outline" size="sm" className="text-destructive" disabled={!runners || remove.isPending}>Delete</Button>} />
+        <div className="flex flex-wrap justify-end gap-1">
+          {warning && <Button variant="outline" size="sm" onClick={start}>Download again</Button>}
+          <ConfirmDialog open={confirmOpen} onOpenChange={setConfirmOpen} title={`Delete ${name}?`}
+            confirm="Delete model" effect={deleteEffect || 'Delete the managed model artifact.'} onConfirm={() => remove.mutateAsync()}
+            trigger={<Button variant="outline" size="sm" className="text-destructive" disabled={!runners || remove.isPending}>Delete</Button>} />
+        </div>
       ) : <Button variant="outline" size="sm" onClick={start}>{status.action}</Button>}
     </TableCell>
   </TableRow>;
@@ -125,11 +132,10 @@ export function LibraryModels({ api, models, missing, tasks, runners, nextcloudU
   const byID = new Map(transfers.flatMap((transfer) => transfer.variables ? [[transfer.variables.id, transfer] as const] : []));
   const rows = models.map((model): ModelRowState => {
     const transfer = byID.get(model.id);
-    const taskId = transfer?.data?.taskId;
+    const task = resourceTask(tasks, modelTaskPath(model.id));
     return {
-      model, task: resourceTask(tasks, modelTaskPath(model.id)), pending: transfer?.status === 'pending',
-      taskId: taskId && !tasks.some(({ id }) => id === taskId) ? taskId : undefined,
-      error: transfer?.status === 'error' ? feedbackError(transfer.error, 'The download could not start.') : undefined,
+      model, task, pending: transfer?.status === 'pending', taskId: modelDownloadTaskId(tasks, task, transfer?.data?.taskId),
+      error: transfer?.status === 'error' ? transfer.error ?? undefined : undefined,
       huggingFace: transfer?.variables?.huggingFace ?? model.source !== 'nextcloud',
     };
   });
@@ -139,7 +145,10 @@ export function LibraryModels({ api, models, missing, tasks, runners, nextcloudU
   function start(id: string) {
     if (starting.current.has(id)) return;
     starting.current.add(id);
-    void download.mutateAsync({ id, huggingFace: !nextcloudURL.trim() }).catch(() => undefined).finally(() => starting.current.delete(id));
+    const name = models.find((model) => model.id === id)?.filename || id;
+    void download.mutateAsync({ id, huggingFace: !nextcloudURL.trim() })
+      .then(({ taskId }) => trackTaskNotice(taskId, name))
+      .catch(() => undefined).finally(() => starting.current.delete(id));
   }
 
   return <>

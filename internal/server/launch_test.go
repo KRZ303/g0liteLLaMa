@@ -89,6 +89,64 @@ func TestLaunchPlanAndLaunchUseExactCachedSpec(t *testing.T) {
 	}
 }
 
+func TestLaunchUsesDownloadedModelWithChecksumMismatch(t *testing.T) {
+	t.Setenv("HF_TOKEN", "")
+	t.Setenv("HUGGING_FACE_HUB_TOKEN", "")
+	root := t.TempDir()
+	executable := filepath.Join(root, "litert-lm")
+	if err := os.WriteFile(executable, []byte("fixture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("complete fixture with a different digest"))
+	}))
+	t.Cleanup(source.Close)
+	models := catalog.NewDefault(root, catalog.WithBaseURL(source.URL))
+	model, err := models.Download(t.Context(), "gemma4-litert")
+	if err != nil || model.Verification != catalog.VerificationMismatch {
+		t.Fatalf("download = %#v, %v", model, err)
+	}
+	service := launch.NewService(launch.Config{
+		Models:            models.Entries,
+		LiteRTExecutable:  func() string { return executable },
+		LlamaRuntimeRoot:  root,
+		BackendConfigPath: filepath.Join(root, "backends.json"),
+		PortBusy:          func(string, int) bool { return false },
+		HardwareInventory: func(context.Context) (hardware.Inventory, error) {
+			return hardware.Inventory{}, nil
+		},
+	})
+	runners := &captureLaunchRunner{created: make(chan control.RunnerSpec, 1)}
+	srv := New(Options{LaunchService: service, RunnerController: runners, CommandBus: store.NewCommandBus(store.AppState{})})
+	t.Cleanup(srv.Close)
+	handler := srv.Handler()
+	discovery := requestJSON(t, handler, http.MethodGet, "/g0litellama/v1/launch/discovery", nil)
+	if discovery.Code != http.StatusOK || !strings.Contains(discovery.Body.String(), `"verification":"mismatch"`) {
+		t.Fatalf("discovery = %d: %s", discovery.Code, discovery.Body.String())
+	}
+	request := launch.Selection{Runtime: launch.RuntimeLiteRT, Backend: "cpu", Role: launch.RoleMain, ModelID: model.ID, PortAuto: true}
+	preview := requestJSON(t, handler, http.MethodPost, "/g0litellama/v1/launch/plans", request)
+	if preview.Code != http.StatusOK {
+		t.Fatalf("plan = %d: %s", preview.Code, preview.Body.String())
+	}
+	var result struct {
+		Plan launchPlanResponse `json:"plan"`
+	}
+	decodeResponse(t, preview, &result)
+	launched := requestJSON(t, handler, http.MethodPost, "/g0litellama/v1/launches", map[string]string{"planId": result.Plan.ID})
+	if launched.Code != http.StatusAccepted {
+		t.Fatalf("launch = %d: %s", launched.Code, launched.Body.String())
+	}
+	select {
+	case runner := <-runners.created:
+		if runner.ModelPath != model.TargetPath || runner.ModelID != model.ID {
+			t.Fatalf("runner = %#v, want downloaded model %q", runner, model.ID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("runner create was not called")
+	}
+}
+
 func TestLaunchErrorsDoNotExposeUnexpectedDiagnostics(t *testing.T) {
 	secret := "internal failure at /private/runtime?token=secret"
 	service := launch.NewService(launch.Config{

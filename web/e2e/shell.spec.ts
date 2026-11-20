@@ -1,10 +1,42 @@
-import { expect, type Page, type WebSocketRoute } from '@playwright/test';
+import { expect, type Locator, type Page, type WebSocketRoute } from '@playwright/test';
 import { fillPassword, prefix, seedBrowserSession, test } from './headless-core.fixture';
 
 const activity = (page: Page) => page.getByRole('button', { name: /^Activity\b/ });
 const panel = (page: Page) => page.getByRole('region', { name: 'Activity', exact: true });
 const palette = (page: Page) => page.getByRole('dialog', { name: 'Command palette', exact: true });
 const connected = (page: Page) => page.getByRole('button', { name: 'Connected', exact: true });
+
+async function renderedContrast(text: Locator) {
+  return text.evaluate((element) => {
+    const context = document.createElement('canvas').getContext('2d')!;
+    function rgba(color: string) {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      return context.getImageData(0, 0, 1, 1).data;
+    }
+    function composite(color: Uint8ClampedArray, background: number[]) {
+      const alpha = color[3] / 255;
+      return background.map((channel, index) => channel * (1 - alpha) + color[index] * alpha);
+    }
+    const layers: Uint8ClampedArray[] = [];
+    for (let node: Element | null = element; node; node = node.parentElement) {
+      layers.unshift(rgba(getComputedStyle(node).backgroundColor));
+    }
+    const background = layers.reduce((color, layer) => composite(layer, color), [255, 255, 255]);
+    const foreground = composite(rgba(getComputedStyle(element).color), background);
+    function luminance(color: number[]) {
+      const [red, green, blue] = color.map((value) => {
+        const channel = value / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    }
+    const first = luminance(foreground);
+    const second = luminance(background);
+    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+  });
+}
 
 async function commitAction(page: Page, origin: string, type: string, payload: Record<string, unknown>) {
   const response = await page.request.post(`${origin}${prefix}/actions`, {
@@ -38,6 +70,7 @@ test('shows active tasks and failures while the Activity panel is closed', async
   await eventStream;
   await expect(panel(page)).toBeHidden();
   await expect(activity(page)).toContainText('1');
+  await expect(activity(page)).toHaveAccessibleName(/1 running task/);
 
   await page.getByRole('button', { name: /^Search and run/ }).click();
   const search = palette(page).getByRole('combobox', { name: 'Search commands' });
@@ -71,6 +104,7 @@ test('shows active tasks and failures while the Activity panel is closed', async
     taskId: failed, error: 'Fixture runner failed',
   });
   await expect(activity(page)).toHaveAccessibleName(/fail/i);
+  await expect(panel(page)).toBeHidden();
   await activity(page).click();
   await expect(activity(page)).not.toHaveAccessibleName(/fail/i);
   const row = panel(page).getByRole('button', { name: new RegExp(`task:fail.*r${event.revision}\\b`) });
@@ -144,6 +178,63 @@ test('theme controls work when theme storage is blocked', async ({ page, core })
   }
 });
 
+test('body, secondary and primary button text meet AA contrast in every theme and accent', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await page.route(`${core.origin}${prefix}/state/runners`, (route) => route.fulfill({ json: { runners: [], routes: {} } }));
+  await page.goto(`${core.origin}/settings/appearance`);
+  const rail = page.getByRole('navigation', { name: 'Workspace', exact: true });
+  for (const theme of ['Dark', 'Light']) {
+    await page.getByRole('radio', { name: theme, exact: true }).check();
+    for (const accent of ['Bone', 'Iris', 'Peony']) {
+      await page.getByRole('radio', { name: accent, exact: true }).check();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme.toLowerCase());
+      await expect(page.locator('html')).toHaveAttribute('data-accent', accent.toLowerCase());
+      await rail.getByRole('link', { name: 'Runners', exact: true }).click();
+      for (const [label, locator] of [
+        ['body', page.getByText('Launch a runner to serve requests.', { exact: true })],
+        ['secondary', page.getByText('Which runner answers each role on /v1.', { exact: true })],
+        ['primary button', page.getByRole('button', { name: 'New runner', exact: true })],
+      ] as const) {
+        await expect(locator).toBeVisible();
+        expect(await renderedContrast(locator), `${theme}, ${accent}, ${label}`).toBeGreaterThanOrEqual(4.5);
+      }
+      await rail.getByRole('link', { name: 'Settings', exact: true }).click();
+      await expect(page).toHaveURL(`${core.origin}/settings/appearance`);
+    }
+  }
+});
+
+test('reduced motion disables panel and toast animation', async ({ page, core }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await page.goto(`${core.origin}/chat`);
+  await page.getByRole('link', { name: 'Runners', exact: true }).click();
+  await page.getByRole('button', { name: 'New runner', exact: true }).click();
+  const sheet = page.getByRole('dialog', { name: 'New runner', exact: true });
+  const backdrop = page.locator('[data-slot="sheet-overlay"]');
+  await expect(sheet).toBeVisible();
+  await expect(backdrop).toBeVisible();
+  for (const part of [sheet, backdrop]) {
+    await expect(part).toHaveCSS('transition-property', 'none');
+    await expect(part).toHaveCSS('animation-name', 'none');
+  }
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+
+  await activity(page).click();
+  await expect(panel(page)).toBeVisible();
+  await expect(panel(page)).toHaveCSS('animation-name', 'none');
+  await activity(page).click();
+
+  await page.getByRole('button', { name: /^Search and run/ }).click();
+  await expect(palette(page)).toHaveCSS('animation-name', 'none');
+  await palette(page).getByRole('option', { name: 'Cycle theme', exact: true }).click();
+  const toast = page.locator('[data-sonner-toast]').filter({ hasText: /^Theme set to / });
+  await expect(toast).toBeVisible();
+  await expect(toast).toHaveCSS('transition-duration', '0s');
+  await expect(toast).toHaveCSS('animation-duration', '0s');
+});
+
 test('redacts a credential-shaped field in a selected event payload', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
   await page.addInitScript((streamPath) => {
@@ -208,6 +299,7 @@ test('renders, filters, pauses, and clears WebSocket logs without reloading on s
   await expect.poll(() => Boolean(logsSocket)).toBe(true);
   if (!logsSocket) throw new Error('The shell did not subscribe to logs.');
   const socket = logsSocket;
+  await expect(activity(page)).toContainText('No output yet.');
   await expect(page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: /Setup/ }))
     .toContainText('3');
 
@@ -237,6 +329,7 @@ test('renders, filters, pauses, and clears WebSocket logs without reloading on s
   await expect(mango).toBeVisible();
   await expect(lime).toBeVisible();
   await expect(kiwi).toBeVisible();
+  await expect(activity(page)).toContainText('runner:fixture-b · [INFO] Kiwi');
   expect(requests).toEqual([]);
 
   const source = panel(page).getByRole('combobox', { name: 'Source' });
@@ -292,16 +385,53 @@ test('renders, filters, pauses, and clears WebSocket logs without reloading on s
   await expect(lines).toContainText('[INFO] Line 32');
   await expect.poll(distanceFromEnd).toBe(0);
 
+  for (let sequence = 33; sequence <= 2012; sequence++) {
+    send(sequence, 'runner:fixture-b', 'stdout', `[INFO] Line ${sequence}`);
+  }
+  const rows = lines.getByRole('listitem');
+  await expect(rows.last()).toContainText('[INFO] Line 2012');
+  await expect(rows).toHaveCount(2000);
+  await expect(rows.first()).toContainText('[INFO] Line 13');
+  await expect(mango).toHaveCount(0);
+
   await panel(page).getByRole('button', { name: 'Clear', exact: true }).click();
   await expect(mango).toBeHidden();
   await expect(pear).toBeHidden();
 });
 
-test('resizes the Activity panel by keyboard and pointer and keeps it open on reload', async ({ page, core }) => {
+test('toggles and drags the Activity bar and keeps the resized panel on reload', async ({ page, core }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await seedBrowserSession(page, core.origin, core.credentials);
   await page.goto(`${core.origin}/chat`);
-  await activity(page).click();
+  const bar = activity(page);
+  await expect(bar).toHaveAttribute('aria-controls', 'activity-panel');
+  await expect(bar).toHaveAttribute('aria-expanded', 'false');
+  await expect(panel(page)).toBeHidden();
+  await bar.click();
+  await expect(bar).toHaveAttribute('aria-expanded', 'true');
+  await expect(panel(page)).toBeVisible();
+  const barTop = (await bar.boundingBox())!.y;
+  const expanded = (await panel(page).boundingBox())!;
+  expect(expanded.y + expanded.height).toBeLessThanOrEqual(barTop);
+  await bar.click();
+  await expect(panel(page)).toBeHidden();
+  for (const key of ['Enter', 'Space']) {
+    await bar.press(key);
+    await expect(panel(page)).toBeVisible();
+    await bar.press(key);
+    await expect(panel(page)).toBeHidden();
+  }
+
+  const bounds = (await bar.boundingBox())!;
+  const barX = bounds.x + bounds.width / 2;
+  const barY = bounds.y + bounds.height / 2;
+  await page.mouse.move(barX, barY);
+  await page.mouse.down();
+  await page.mouse.move(barX, barY - 248, { steps: 8 });
+  await page.mouse.up();
+  await expect(bar).toHaveAttribute('aria-expanded', 'true');
   const resize = panel(page).getByRole('separator', { name: 'Resize Activity panel' });
+  await expect(resize).toHaveAttribute('aria-valuenow', '248');
   const startHeight = Number(await resize.getAttribute('aria-valuenow'));
   await resize.focus();
   await resize.press('ArrowUp');
@@ -372,12 +502,25 @@ test('the command palette opens every Navigate address and supports keyboard sel
   await expect(page).toHaveURL(/\/library\/(models|runtimes)$/);
   await expect(palette(page)).toBeHidden();
 
+  await activity(page).click();
+  const workspace = page.locator('#main-content');
+  const shellFits = () => workspace.evaluate((main) =>
+    document.documentElement.scrollWidth <= window.innerWidth && main.scrollWidth <= main.clientWidth);
   for (const [name, address] of destinations) {
     await searchButton.click();
     await palette(page).getByRole('option', { name: new RegExp(`^${name}\\b`) }).click();
     await expect(page).toHaveURL(`${core.origin}${address}`);
     await expect(palette(page)).toBeHidden();
+    await expect(activity(page)).toBeVisible();
+    await expect(page.getByRole('banner').getByRole('button', { name: /^Activity\b/ })).toHaveCount(0);
+    await expect(panel(page)).toBeVisible();
+    for (const viewport of [{ width: 1920, height: 1080 }, { width: 1512, height: 982 }]) {
+      await page.setViewportSize(viewport);
+      await expect.poll(shellFits, { message: `${address} fits at ${viewport.width}×${viewport.height}` }).toBe(true);
+    }
   }
+  await activity(page).click();
+  await expect(panel(page)).toBeHidden();
   await searchButton.click();
   await search.press('Escape');
   await expect(palette(page)).toBeHidden();
@@ -408,6 +551,27 @@ test('the command palette opens every Navigate address and supports keyboard sel
   await runAction('Sign out');
   await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   await expect(page.getByText('Account signed out.', { exact: true })).toBeVisible();
+});
+
+test('finds a runner in the palette by name, role, runtime, backend and model', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const runner = {
+    id: 'palette-worker', role: 'embedding', runtime: 'llamacpp', backend: 'vulkan',
+    modelId: 'fixture-vector-model', state: 'stopped', launch: true,
+  };
+  await page.route(`${core.origin}${prefix}/state/runners`, (route) =>
+    route.fulfill({ json: { runners: [runner], routes: {} } }));
+  await page.goto(`${core.origin}/chat`);
+  await page.getByRole('button', { name: /^Search and run/ }).click();
+  const search = palette(page).getByRole('combobox', { name: 'Search commands' });
+  const result = palette(page).getByRole('option', { name: /^palette-worker\b/ });
+  for (const term of [runner.id, runner.role, 'llama.cpp', runner.backend, runner.modelId]) {
+    await search.fill(term);
+    await expect(result, `runner result for ${term}`).toBeVisible();
+  }
+  await result.click();
+  await expect(page).toHaveURL(`${core.origin}/?runner=${runner.id}`);
+  await expect(palette(page)).toBeHidden();
 });
 
 test('keeps failed sign-in input and feedback, then shows success across a deep-link redirect', async ({ page, core }) => {

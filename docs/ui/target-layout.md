@@ -3,10 +3,11 @@
 This document defines the target structure, wording and behaviour of the g0liteLLaMa web UI.
 I accepted it on November 19 as the reference for the UI rebuild.
 WU-31 made this React layout the default on November 20, 2026.
+I tested the result on Windows on November 20. Claude reviewed WU-28 to WU-31 the same day. The items marked WU-34 and WU-35 come from both.
 
 - Use this file as the reference. `target-layout.html` shows the same content with wireframes.
 - When the two files differ, this file is correct.
-- The look stays as it is today. This document does not define colours, type or spacing.
+- The look stays as it is today. This document does not define colours, type or spacing. The rules `LK-1` to `LK-5` are the exception.
 - Model and runner names in the examples are examples.
 - Cite an item by its identifier, for example `R-3` or `M-14`.
 
@@ -73,7 +74,6 @@ Structure:
   - Page title.
   - API address with a Copy button.
   - Search and run. Ctrl K or Cmd K opens the command palette.
-  - Activity button. Show the count of running tasks. Mark a failed task.
   - Connection pill. A click opens a popover with the state and Check connection.
   - Account menu: Account and API key and Appearance. Show Sign out in the browser.
 - **Workspace**
@@ -85,18 +85,28 @@ Structure:
   - Place it at the bottom. Keep it closed by default.
   - Tab Tasks and events: task rows with state, progress and Cancel, then server events.
   - Tab Logs: lines of all sources, filters for source, stream, level and text, Pause, Clear.
+  - The sources are runners, runtime candidates, backend probes, and system helpers.
+- **Activity bar** (WU-35)
+  - One line at the bottom of the workspace. Show it on every page.
+  - Left: the word Activity, the count of running tasks, and the mark of a failed task.
+  - Middle: the source and the text of the latest log line. Show "No output yet." before the first line.
+  - A click on the bar opens the Activity panel above it. A second click closes the panel.
+  - A drag of the bar upward opens the panel and sets its height.
 - **Gates before the shell**
   - Keep the core check, Create account, Sign in and the landing check as they are.
 
 Notes:
 
 - `F-1` (new) The API address sits in the top bar with Copy. Today it is shown only inside System.
-- `F-2` (moved) One Activity button replaces the drawer toggle. It shows the count of running tasks and marks a failure.
+- `F-2` (moved) One Activity control replaces the drawer toggle. It shows the count of running tasks and marks a failure. WU-25 built it as a button in the top bar. WU-35 moves it to the Activity bar (`F-8`).
 - `F-3` (moved) The connection pill opens a small popover with the state and Check connection. Today that control is in the global inspector.
 - `F-4` (new) The account menu opens Account and API key and Appearance. In a browser, Sign out ends the login session.
 - `F-5` (new) Every action answers with a toast that names the result and links to the detail.
 - `F-6` (merged) The Activity panel has two tabs. The Local feedback column is gone, because toasts and task rows carry that information.
 - `F-7` (removed) The global inspector, the Accent and Theme selects in the top bar, and the narrow layout below 900 px.
+- `F-8` (new, WU-35) The Activity bar is the one control that opens the Activity panel. The user pulls the panel up from the bottom. The top bar has no Activity button.
+- `F-9` (new, WU-35) The Logs tab shows the output of each helper process: a runtime install, a runtime check, a backend probe, a hardware scan. The app opens no window for such a process (`PR-1`).
+- `F-10` (kept, WU-34) The command palette offers Start, Stop, and Restart for the selected runner. The search matches the name, role, runtime, backend, and model of a runner.
 
 ### Runners
 
@@ -113,6 +123,7 @@ Structure:
   - Show Start in the cell when the routed runner is stopped.
   - Cell without a runner: the text "No runner" and a Launch button. Launch opens the New runner panel with the role set.
   - A pick in the runner picker sets the route.
+  - In service file mode, show a stopped or unavailable pin and the **No active route** state.
 - **Header**
   - Heading Runners.
   - Primary button New runner.
@@ -132,6 +143,12 @@ Structure:
   - Tabs: Overview, Configuration, Logs, and Capabilities when the runner reports them.
   - Logs tab: Level, a text filter and Pause. Show the lines of this runner only.
   - Configuration tab: a read view and an Edit form.
+  - Mark file-sourced runners in the list and detail, including stopped and unavailable runners.
+  - Show their file definition in a locked Configuration tab.
+  - Confirm the runner ID, source path, and save destination before unlocking.
+  - Keep lifecycle and role actions available while locked.
+  - After successful Save or Cancel, show the locked preview. Keep the draft if Cancel fails.
+  - Offer a fresh read when the file changes or the server has revoked the unlock.
 
 Notes:
 
@@ -163,16 +180,18 @@ Structure:
   - Role select.
   - Model list for the role: name, runtime, state. Show the default model of the role first, with the mark Recommended. Show six rows before the list scrolls.
   - A model that is not downloaded has a Download button. Show the progress on its row.
+  - While a model downloads, show the progress and Cancel on a second line of the row. Hide Download.
+  - A downloaded model whose checksum differs has the mark Unverified. The user can select it.
 - **Runtime and backend**
   - Runtime select. The user can change it.
   - Show the install state of the runtime. Show Install when it is missing, with the progress in place.
   - Backend select with the state of each backend and the recommended mark.
   - Device select.
-  - Port: automatic or a manual number.
+  - Port: automatic or a manual number. While the port is automatic, the field is disabled and shows the word Automatic.
   - Advanced options, collapsed.
 - **Review**
   - The command line with Copy.
-  - Warnings and blockers of the plan.
+  - Warnings and blockers of the plan. An Unverified model gives a warning, not a blocker.
   - Busy port: the buttons Free the port and Use another port.
   - Route line. Role without a route and without a selected runner: the sentence "This runner becomes the <role> route when it is ready." and no checkbox.
   - Route line, every other case: the checkbox Route <role> to this runner. It is on when no usable runner serves the role, and off otherwise.
@@ -191,6 +210,8 @@ Notes:
 - `N-4` (kept) The plan appears by itself, as today. A busy port is handled inside Review with two buttons, and Escape closes the panel.
 - `N-5` (new) A route line. The core routes the first ready runner of a role that has no route, so that case shows a sentence and no checkbox. Every other case shows a checkbox that is on only when no usable runner serves the role. A route that a hidden runner holds (`R-8`) counts as no route. Today the user must find "Use" afterwards.
 - `N-6` (new) The draft survives closing the panel and a server discovery update. It ends on Launch or Discard. Opening the panel with a role, a runtime, or a model changes that field only, and clears a field that the change makes invalid.
+- `N-7` (new, WU-34) A model with a checksum mismatch stays usable. The row and the Review part show the mark Unverified with one sentence that states the cause.
+- `N-8` (new, WU-34) The panel is a floating surface (`LK-1`). Advanced options opens with the same chevron row as Download source in Library.
 
 ### Library, Runtimes
 
@@ -210,6 +231,7 @@ Structure:
   - One card for each runtime: llama.cpp and LiteRT-LM.
   - A runtime with several candidates for this host lists each candidate in the card, with its own state and actions.
   - Name, platform, and state: Installed, Not installed, or Unavailable with the reason.
+  - The version beside the platform. llama.cpp shows the stable version and build tag, for example `v1.0.0 (b12359)`.
   - The recommended mark.
   - Install or Update, and Remove.
   - Select, when more than one candidate of the runtime is installed.
@@ -223,6 +245,8 @@ Structure:
   - Probe, on a backend that the core can probe. Today that is LiteRT-LM CPU and GPU.
   - Override menu: Use detected state, Force on, Force off. Give each entry one line that states its effect.
   - Runtime not installed: state that the backends are checked after the install.
+  - Show output in the failure toast and inline error for a runtime install, update, removal, check, or probe.
+  - Show output opens the Logs tab filtered to that runtime candidate or backend.
 
 Notes:
 
@@ -249,6 +273,7 @@ Structure:
 - **Model row**
   - Name, role, runtime, and size when the core reports it.
   - State: Downloaded, Downloading with percent, Not downloaded, or Failed with the reason.
+  - A downloaded model whose checksum differs shows Downloaded and the mark Unverified. Its actions are Download again and Delete.
   - The runner that uses the model.
   - One action by state: Download, Cancel, Retry, or Delete.
 - **Download source, collapsed**
@@ -261,6 +286,7 @@ Notes:
 - `LM-3` (new) The row names the runner that uses the model. Delete warns when a runner uses it.
 - `LM-4` (moved) The source URL becomes a collapsed row. A failed gated download names the token variable to set.
 - `LM-5` (removed) The three summary cards at the top of Resources and the Storage section, which moves to Settings.
+- `LM-6` (new, WU-34) A checksum mismatch is a warning. The file stays, and a runner can use it. The row states that the file differs from the pinned checksum and that the publisher can have replaced it. A download that ends before the last byte is still a failure.
 
 ### Tools
 
@@ -289,13 +315,17 @@ Structure:
 - **Benchmark**
   - Role, Runner, Run benchmark, Cancel.
   - Progress, metrics, and ranks for each query, as today.
+  - For Embedding, show Plain text and Retrieval formats.
+  - For Retrieval, offer Auto-detect, Qwen, and Gemma model families.
+  - Show the effective format and family in the result.
 
 Notes:
 
 - `T-1` (moved) Three tools, each with its own URL and palette entry. Embeddings leaves its hiding place inside Benchmarks. Rerank is new; the core already has the route for it.
 - `T-2` (merged) One runner picker and one rule for a usable runner in Chat and in every tool: running, and healthy or degraded. "Launch one" opens the New runner panel here with the role set.
 - `T-3` (new) Each tool keeps its input and result while the app is open.
-- `T-4` (kept) Benchmark keeps today's content. A result history needs backend work and is outside this layout.
+- `T-4` (kept) Benchmark keeps progress, metrics, and ranks. Embedding results record the format and model family.
+- `T-5` (new, WU-34) A tool never changes the runner by itself. When the chosen runner is not usable, the tool keeps the choice, disables its action, and names the state of that runner. Rerank has Cancel, like Embeddings.
 
 ### Chat
 
@@ -390,6 +420,7 @@ Structure:
   - List each item of the recommended set with its state.
   - Primary button Install recommended.
   - Show progress, the failure reason and a retry on each item.
+  - Show output on a runtime failure opens Logs filtered to that runtime candidate.
 - **Step 2, Launch the first runner**
   - State the recommended model, runtime and backend.
   - Primary button Launch.
@@ -398,8 +429,9 @@ Structure:
   - Open Chat.
 - **Rail**
   - Hide the Setup item when every step is done.
-  - Keep Setup visible while the first Main runner starts or after the launch fails.
-  - Keep Setup complete when a registered runner stops or is restored, while current task evidence can still report a first-launch failure.
+  - Step 2 is done when a Main runner has passed one health check. It stays done while that runner exists.
+  - Keep Setup visible while the first Main runner starts or after its launch fails.
+  - A runner of another role does not complete step 2.
 
 Notes:
 
@@ -408,6 +440,8 @@ Notes:
 - `SU-3` (new) The launch runs here, with the recommended choice filled in. "Change" opens the New runner panel. Today this step opens a modal and moves the user to Dashboard.
 - `SU-4` (new) Setup leaves the rail when every step is done. It stays reachable by URL and from Settings.
 - `SU-5` (kept) The landing rule of WU-22 stays: the app opens Setup while a step is open.
+  A browser waits for runner state before choosing the landing page. A file-driven service opens Runners.
+- `SU-6` (new, WU-34) The core records the first health check that a managed runner passes. Step 2 reads that fact. A later Start, Stop, or failure of that runner does not reopen Setup.
 
 ## Moves
 
@@ -425,7 +459,7 @@ Each section and frame part of today has one line.
 | `M-08` | Frame: Drawer: Local feedback | Toasts | removed |
 | `M-09` | Frame: Drawer: Durable Activity and task cards | Activity panel, Tasks and events | moved |
 | `M-10` | Frame: Drawer: Raw logs | Activity panel, Logs, for all sources | moved |
-| `M-11` | Frame: Command palette | Stays. Gains New runner, Account, Embeddings, Rerank, Benchmark. A task entry opens the Activity panel | kept |
+| `M-11` | Frame: Command palette | Stays. Gains New runner, Account, Embeddings, Rerank, Benchmark. A task entry opens the Activity panel. The selected runner keeps Start, Stop, and Restart (`F-10`) | kept |
 | `M-12` | Dashboard: This machine | Library, Runtimes (one line) and Settings, About (full) | moved |
 | `M-13` | Dashboard: llama.cpp and LiteRT-LM tiles | Library, Runtimes | moved |
 | `M-14` | Dashboard: Role rows: runtime and model pickers, Start, Use, two clear buttons | Runners, API routes: one runner picker per role | merged |
@@ -482,8 +516,11 @@ The rules apply to every page.
 - `FB-1` Every action ends in a toast that names the object and the result.
 - `FB-2` A control that started a task shows the progress on itself until the task ends.
 - `FB-3` An error appears beside the control that caused it, and stays until the user acts or dismisses it.
-- `FB-4` The Activity button shows running tasks and marks a failure, with the panel closed.
+- `FB-4` The Activity control shows running tasks and marks a failure, with the panel closed.
 - `FB-5` A form stays open until the server accepts it. A failed save keeps the typed values.
+- `FB-6` (WU-34) An error states first what failed, in one sentence of the app. The text of the server follows it. Show at most three lines of server text, with Show more for the rest.
+- `FB-7` (WU-34) A task that failed shows its reason on the control that started it, also after the user leaves the page and comes back.
+- `FB-8` (WU-34) Show a percent as a whole number, a size with one decimal, and a score with three decimals.
 
 ### Confirmation
 
@@ -491,6 +528,19 @@ The rules apply to every page.
 - `CF-2` Ask before stopping a runner that is the route of a role, and say which role loses its route.
 - `CF-3` Stop on a runner without a route needs no question.
 - `CF-4` Every dialog closes on Escape and on its Cancel button. While the confirmed request runs, the dialog stays open and its buttons are disabled.
+
+### Look
+
+- `LK-1` (WU-34) A panel that opens over a page is a floating surface. It has the radius, the border, and the gap to the window edge of a page card. Page content does not show through its text.
+- `LK-2` (WU-34) Every field shows a border in both themes: a select, a text field, a text area, and a disabled field.
+- `LK-3` (WU-34) Buttons, selects, and text fields share one radius. Cards and panels share one radius.
+- `LK-4` (WU-34) A row that the user can select has the border of a card. The selected row has the strong border.
+- `LK-5` (WU-34) A part that opens and closes uses the chevron row. No part shows the native triangle of the browser.
+
+### Processes
+
+- `PR-1` (WU-34) The app opens no window for a process that it starts. This holds for a runner, an install, a check, a probe, and a hardware scan.
+- `PR-2` (WU-34) Stop and Remove report the result after the runner process has ended, or after the wait limit. While the process ends, the row shows the pending text of the action.
 
 ### State
 
@@ -617,7 +667,7 @@ I accepted all six on November 19.
 - The reload cost: chat saves and WebSocket status frames that reload six requests. It is a data-flow fix and needs its own change.
 - The unused backend surface: routes, WebSocket messages, action types and state fields left from the terminal UI.
 - New capabilities besides Rerank: image and audio in Chat, external runners, benchmark history, probes for llama.cpp backends.
-- Visual style. The wireframes show structure and words. Colours, type and spacing stay as they are.
+- Visual style, except `LK-1` to `LK-5`. The wireframes show structure and words. Colours, type and spacing stay as they are.
 
 ## Sources
 

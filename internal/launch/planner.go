@@ -68,8 +68,7 @@ type Service struct {
 	variants    []RuntimeVariant
 	variantRoot string
 	variantStat fileStat
-	hardware    hardware.Inventory
-	hardwareSet bool
+	hardware    *hardware.Cache
 }
 
 type fileStat struct {
@@ -90,9 +89,13 @@ func NewService(config Config) *Service {
 	if config.PortBusy == nil {
 		config.PortBusy = PortIsBusy
 	}
+	scan := config.HardwareInventory
+	if scan == nil {
+		scan = hardware.NewCollector().Inventory
+	}
 	return &Service{
 		config: config, now: now, ttl: ttl,
-		plans: map[string]*storedPlan{},
+		plans: map[string]*storedPlan{}, hardware: hardware.NewCache(scan),
 	}
 }
 
@@ -105,7 +108,7 @@ func (s *Service) Discover(ctx context.Context) (Discovery, error) {
 	if err != nil {
 		return Discovery{}, fmt.Errorf("load backend readiness: %w", err)
 	}
-	inv, err := s.hardwareInventory(ctx)
+	inv, err := s.Inventory(ctx)
 	if err != nil {
 		return Discovery{}, fmt.Errorf("collect hardware inventory: %w", err)
 	}
@@ -119,7 +122,7 @@ func (s *Service) Discover(ctx context.Context) (Discovery, error) {
 	} else if len(profiles) > 0 {
 		defaultProfile = profiles[len(profiles)-1]
 	}
-	variants := s.cachedVariants()
+	variants := s.cachedVariants(ctx)
 	if variants == nil {
 		variants = []RuntimeVariant{}
 	}
@@ -648,11 +651,11 @@ func (s *Service) currentPlanInput(ctx context.Context, selection Selection) (Pl
 	if err != nil {
 		return PlanInput{}, fmt.Errorf("load backend readiness: %w", err)
 	}
-	inv, err := s.hardwareInventory(ctx)
+	inv, err := s.Inventory(ctx)
 	if err != nil {
 		return PlanInput{}, fmt.Errorf("detect hardware readiness: %w", err)
 	}
-	variants := FilterRuntimeVariants(s.cachedVariants(), status)
+	variants := FilterRuntimeVariants(s.cachedVariants(ctx), status)
 	return PlanInput{
 		Selection: selection, Models: s.models(), Variants: variants, BackendStatus: status,
 		BackendReadiness:  backendreadiness.Evaluate(inv, status),
@@ -662,7 +665,7 @@ func (s *Service) currentPlanInput(ctx context.Context, selection Selection) (Pl
 	}, nil
 }
 
-func (s *Service) cachedVariants() []RuntimeVariant {
+func (s *Service) cachedVariants(ctx context.Context) []RuntimeVariant {
 	root := ResolveLlamaRuntimeRoot(s.config.LlamaRuntimeRoot)
 	stat := statPath(root)
 	s.discoveryMu.Lock()
@@ -672,28 +675,13 @@ func (s *Service) cachedVariants() []RuntimeVariant {
 	}
 	s.variantRoot = root
 	s.variantStat = stat
-	s.variants = discoverLlamaRuntimeVariants(root, s.config.LlamaCacheDir)
+	s.variants = discoverLlamaRuntimeVariants(ctx, root, s.config.LlamaCacheDir)
 	return CloneRuntimeVariants(s.variants)
 }
 
-func (s *Service) hardwareInventory(ctx context.Context) (hardware.Inventory, error) {
-	s.discoveryMu.Lock()
-	defer s.discoveryMu.Unlock()
-	if s.hardwareSet {
-		return s.hardware, nil
-	}
-	collector := s.config.HardwareInventory
-	if collector == nil {
-		defaultCollector := hardware.NewCollector()
-		collector = defaultCollector.Inventory
-	}
-	inv, err := collector(ctx)
-	if err != nil {
-		return hardware.Inventory{}, err
-	}
-	s.hardware = inv
-	s.hardwareSet = true
-	return inv, nil
+// Inventory shares the same scan between launch planning and the API.
+func (s *Service) Inventory(ctx context.Context) (hardware.Inventory, error) {
+	return s.hardware.Inventory(ctx)
 }
 
 func (s *Service) runtimeCandidates(ctx context.Context) ([]runtimeinstaller.Candidate, error) {

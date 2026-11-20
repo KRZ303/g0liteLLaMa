@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,10 +30,7 @@ const (
 
 var ErrInvalidDownloadSource = errors.New("invalid model download source")
 
-var (
-	ErrMissingSHA256  = errors.New("catalog entry missing SHA-256")
-	ErrSHA256Mismatch = errors.New("model checksum mismatch")
-)
+var ErrMissingSHA256 = errors.New("catalog entry missing SHA-256")
 
 type State string
 
@@ -41,6 +39,11 @@ const (
 	StatePresent     State = "present"
 	StateDownloading State = "downloading"
 	StateError       State = "error"
+)
+
+const (
+	VerificationVerified = "verified"
+	VerificationMismatch = "mismatch"
 )
 
 type Entry struct {
@@ -58,6 +61,8 @@ type Entry struct {
 	BytesDownloaded int64  `json:"bytesDownloaded,omitempty"`
 	SizeBytes       int64  `json:"sizeBytes,omitempty"`
 	SHA256          string `json:"sha256"`
+	Verification    string `json:"verification,omitempty"`
+	ActualSHA256    string `json:"actualSha256,omitempty"`
 	LastError       string `json:"lastError,omitempty"`
 
 	InputModalities []string `json:"inputModalities,omitempty"`
@@ -135,13 +140,13 @@ type Catalog struct {
 	modelRoot   string
 	client      *http.Client
 	checksums   map[string]string
-	verified    map[string]verifiedFile
+	digests     map[string]fileDigest
 	// versions invalidates refresh results computed outside the lock for an
 	// entry that changed while its files were being hashed.
 	versions map[string]uint64
 }
 
-type verifiedFile struct {
+type fileDigest struct {
 	size    int64
 	modTime int64
 	sum     string
@@ -176,7 +181,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		modelRoot:   filepath.Clean(modelRoot),
 		client:      http.DefaultClient,
 		checksums:   map[string]string{},
-		verified:    map[string]verifiedFile{},
+		digests:     map[string]fileDigest{},
 		versions:    map[string]uint64{},
 	}
 	for _, option := range options {
@@ -186,6 +191,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 	catalog.add(Entry{
 		ID:         "gemma4-gguf",
 		Repo:       "unsloth/gemma-4-E2B-it-qat-GGUF",
+		Revision:   "2ea637031baa8dc847d64b5dbb7011fd6a445849",
 		Filename:   "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "main", "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"),
 		Runtime:    "llamacpp",
@@ -197,6 +203,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 	catalog.add(Entry{
 		ID:         "qwen35-2b-gguf",
 		Repo:       "unsloth/Qwen3.5-2B-GGUF",
+		Revision:   "f6d5376be1edb4d416d56da11e5397a961aca8ae",
 		Filename:   "Qwen3.5-2B-IQ4_NL.gguf",
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "main", "Qwen3.5-2B-IQ4_NL.gguf"),
 		Runtime:    "llamacpp",
@@ -208,6 +215,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 	catalog.add(Entry{
 		ID:         "qwen35-08b-gguf",
 		Repo:       "unsloth/Qwen3.5-0.8B-GGUF",
+		Revision:   "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
 		Filename:   "Qwen3.5-0.8B-UD-Q8_K_XL.gguf",
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "main", "Qwen3.5-0.8B-UD-Q8_K_XL.gguf"),
 		Runtime:    "llamacpp",
@@ -219,6 +227,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 	catalog.add(Entry{
 		ID:         "qwen3-embedding-q8-mungert",
 		Repo:       "Mungert/Qwen3-Embedding-0.6B-GGUF",
+		Revision:   "48ccc6bc9fd9edd966b973ea8b588f59c1f1904a",
 		Filename:   "Qwen3-Embedding-0.6B-q8_0.gguf",
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "embedding", "Qwen3-Embedding-0.6B-q8_0.gguf"),
 		Runtime:    "llamacpp",
@@ -230,6 +239,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 	catalog.add(Entry{
 		ID:         "qwen3-embedding-iq4-mungert",
 		Repo:       "Mungert/Qwen3-Embedding-0.6B-GGUF",
+		Revision:   "48ccc6bc9fd9edd966b973ea8b588f59c1f1904a",
 		Filename:   "Qwen3-Embedding-0.6B-iq4_nl.gguf",
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "embedding", "Qwen3-Embedding-0.6B-iq4_nl.gguf"),
 		Runtime:    "llamacpp",
@@ -241,6 +251,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 	catalog.add(Entry{
 		ID:         "qwen3-reranker-q4km",
 		Repo:       "Voodisss/Qwen3-Reranker-0.6B-GGUF-llama_cpp",
+		Revision:   "eb9ad47d4e53c2a6abd6158b505f1539d1c5650c",
 		Filename:   "Qwen3-Reranker-0.6B-Q4_K_M.gguf",
 		TargetPath: filepath.Join(modelRoot, "llamacpp", "reranking", "Qwen3-Reranker-0.6B-Q4_K_M.gguf"),
 		Runtime:    "llamacpp",
@@ -252,6 +263,7 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 	catalog.add(Entry{
 		ID:         "gemma4-litert",
 		Repo:       "litert-community/gemma-4-E2B-it-litert-lm",
+		Revision:   "2e12bfd869b2962984f97a1f2a26807316d534cc",
 		Filename:   "gemma-4-E2B-it.litertlm",
 		TargetPath: filepath.Join(modelRoot, "litert", "main", "gemma-4-E2B-it.litertlm"),
 		Runtime:    "litert",
@@ -303,11 +315,11 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		}},
 	})
 
-	// Verified at upstream revision 24d962e906c7d332c6428e71c9676855024569e2.
 	catalog.add(Entry{
 		ID:              "embeddinggemma2-litert",
 		InputModalities: []string{"text", "image", "audio"},
 		Repo:            "litert-community/embeddinggemma-2-740m-litert-lm",
+		Revision:        "24d962e906c7d332c6428e71c9676855024569e2",
 		Filename:        "embeddinggemma-2-740m.litertlm",
 		TargetPath:      filepath.Join(modelRoot, "litert", "embedding", "embeddinggemma-2-740m.litertlm"),
 		Runtime:         "litert",
@@ -356,6 +368,8 @@ func (c *Catalog) Download(ctx context.Context, id string, options ...DownloadOp
 	c.versions[id]++
 	entry.State = StateDownloading
 	entry.LastError = ""
+	entry.Verification = ""
+	entry.ActualSHA256 = ""
 	c.entries[id] = entry
 	c.mu.Unlock()
 
@@ -443,7 +457,7 @@ func (c *Catalog) Delete(ctx context.Context, id string) (Entry, error) {
 
 	c.mu.Lock()
 	for _, targetPath := range targetPaths {
-		delete(c.verified, targetPath)
+		delete(c.digests, targetPath)
 	}
 	c.versions[id]++
 	c.mu.Unlock()
@@ -506,12 +520,12 @@ func (c *Catalog) refresh() {
 	c.mu.Lock()
 	entries := make([]Entry, 0, len(c.order))
 	versions := make(map[string]uint64, len(c.order))
-	cached := make(map[string]verifiedFile, len(c.verified))
+	cached := make(map[string]fileDigest, len(c.digests))
 	for _, id := range c.order {
 		entries = append(entries, c.entries[id])
 		versions[id] = c.versions[id]
 	}
-	for path, file := range c.verified {
+	for path, file := range c.digests {
 		cached[path] = file
 	}
 	c.mu.Unlock()
@@ -528,65 +542,60 @@ func (c *Catalog) refresh() {
 			continue
 		}
 		c.entries[result.entry.ID] = result.entry
-		for _, update := range result.verified {
-			c.verified[update.path] = update.file
-		}
-		for _, path := range result.dropped {
-			delete(c.verified, path)
+		for path, digest := range result.digests {
+			if digest.sum == "" {
+				delete(c.digests, path)
+			} else {
+				c.digests[path] = digest
+			}
 		}
 	}
-}
-
-type verifiedCacheUpdate struct {
-	path string
-	file verifiedFile
 }
 
 type refreshResult struct {
-	entry    Entry
-	verified []verifiedCacheUpdate
-	dropped  []string
+	entry   Entry
+	digests map[string]fileDigest
 }
 
-func resolveEntry(entry Entry, cached map[string]verifiedFile) refreshResult {
-	result := refreshResult{entry: entry}
-	stat, err := os.Stat(entry.TargetPath)
-	if err == nil && !stat.IsDir() {
-		entry.SizeBytes = stat.Size()
-		entry.BytesDownloaded = stat.Size()
-		key, verifyErr := validateExistingModelFile(entry, stat, cached)
-		if verifyErr != nil {
-			result.dropped = append(result.dropped, entry.TargetPath)
+func resolveEntry(entry Entry, cached map[string]fileDigest) refreshResult {
+	if entry.State == StateDownloading {
+		return refreshResult{entry: entry}
+	}
+	digests := make(map[string]fileDigest, 1+len(entry.Companions))
+	entry.Verification = ""
+	entry.ActualSHA256 = ""
+	for i, file := range append([]Entry{entry}, companionEntries(entry)...) {
+		digest, err := existingModelDigest(file, cached[file.TargetPath])
+		digests[file.TargetPath] = digest
+		if err != nil {
 			entry.State = StateError
-			entry.LastError = verifyErr.Error()
-		} else {
-			result.verified = append(result.verified, verifiedCacheUpdate{path: entry.TargetPath, file: key})
+			entry.LastError = err.Error()
+			break
+		}
+		if digest.sum == "" {
+			if i == 0 && entry.State == StateError {
+				break
+			}
+			entry.State = StateMissing
+			entry.LastError = ""
+			if i == 0 {
+				entry.SizeBytes = 0
+				entry.BytesDownloaded = 0
+			}
+			break
+		}
+		if i == 0 {
 			entry.State = StatePresent
 			entry.LastError = ""
-			for _, file := range companionEntries(entry) {
-				stat, err := os.Stat(file.TargetPath)
-				if err != nil || stat.IsDir() {
-					entry.State = StateMissing
-					continue
-				}
-				key, verifyErr := validateExistingModelFile(file, stat, cached)
-				if verifyErr != nil {
-					result.dropped = append(result.dropped, file.TargetPath)
-					entry.State = StateError
-					entry.LastError = verifyErr.Error()
-					break
-				}
-				result.verified = append(result.verified, verifiedCacheUpdate{path: file.TargetPath, file: key})
-			}
+			entry.SizeBytes = digest.size
+			entry.BytesDownloaded = digest.size
 		}
-	} else if entry.State != StateDownloading && entry.State != StateError {
-		entry.State = StateMissing
-		entry.SizeBytes = 0
-		entry.BytesDownloaded = 0
-		result.dropped = append(result.dropped, entry.TargetPath)
+		if digest.sum != pinnedDigest(file) && entry.ActualSHA256 == "" {
+			entry.ActualSHA256 = digest.sum
+		}
 	}
-	result.entry = entry
-	return result
+	entry.setVerification()
+	return refreshResult{entry: entry, digests: digests}
 }
 
 func (c *Catalog) entriesLocked() []Entry {
@@ -601,22 +610,37 @@ func (c *Catalog) entriesLocked() []Entry {
 }
 
 func (c *Catalog) download(ctx context.Context, entry Entry, options DownloadOptions) (Entry, error) {
+	var companionMismatch string
 	for _, file := range companionEntries(entry) {
-		if stat, err := os.Stat(file.TargetPath); err == nil && !stat.IsDir() && c.verifyExisting(file) == nil {
-			continue
-		}
-		if _, err := c.downloadFile(ctx, file, options); err != nil {
+		actual, err := c.verifyExisting(file)
+		if err != nil {
 			return Entry{}, err
 		}
+		if actual != "" && actual == pinnedDigest(file) {
+			continue
+		}
+		downloaded, err := c.downloadFile(ctx, file, options)
+		if err != nil {
+			return Entry{}, err
+		}
+		if companionMismatch == "" {
+			companionMismatch = downloaded.ActualSHA256
+		}
 	}
-	return c.downloadFile(ctx, entry, options)
+	if _, err := c.verifyExisting(entry); err != nil {
+		return Entry{}, err
+	}
+	downloaded, err := c.downloadFile(ctx, entry, options)
+	if err == nil && downloaded.ActualSHA256 == "" {
+		downloaded.ActualSHA256 = companionMismatch
+		downloaded.setVerification()
+	}
+	return downloaded, err
 }
 
 func (c *Catalog) downloadFile(ctx context.Context, entry Entry, options DownloadOptions) (Entry, error) {
-	if _, err := expectedSHA256(entry); err != nil {
-		return Entry{}, err
-	}
-	if err := c.verifyExisting(entry); err != nil && !errors.Is(err, ErrSHA256Mismatch) {
+	expected, err := expectedSHA256(entry)
+	if err != nil {
 		return Entry{}, err
 	}
 	if err := os.MkdirAll(filepath.Dir(entry.TargetPath), 0o755); err != nil {
@@ -651,7 +675,7 @@ func (c *Catalog) downloadFile(ctx context.Context, entry Entry, options Downloa
 	}
 	defer response.Body.Close()
 
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		return Entry{}, fmt.Errorf(
 			"download model %q: status %d: %s",
@@ -704,11 +728,10 @@ func (c *Catalog) downloadFile(ctx context.Context, entry Entry, options Downloa
 	if closeErr != nil {
 		return Entry{}, fmt.Errorf("close partial model file: %w", closeErr)
 	}
-	actual := hex.EncodeToString(hash.Sum(nil))
-	expected, _ := expectedSHA256(entry)
-	if actual != expected {
-		return Entry{}, fmt.Errorf("%w for model %q: expected %s, got %s", ErrSHA256Mismatch, entry.ID, expected, actual)
+	if written == 0 {
+		return Entry{}, errors.New("model download returned an empty file")
 	}
+	actual := hex.EncodeToString(hash.Sum(nil))
 	if err := os.Rename(partialPath, entry.TargetPath); err != nil {
 		return Entry{}, fmt.Errorf("rename partial model file: %w", err)
 	}
@@ -719,7 +742,12 @@ func (c *Catalog) downloadFile(ctx context.Context, entry Entry, options Downloa
 	entry.SizeBytes = contentLength(response, written)
 	entry.Source = downloadSourceType(options.Source)
 	entry.LastError = ""
-	c.cacheVerified(entry.TargetPath, written, actual)
+	if actual != expected {
+		logChecksumMismatch(entry, expected, actual)
+		entry.ActualSHA256 = actual
+	}
+	entry.setVerification()
+	c.cacheDigest(entry.TargetPath, written, actual)
 	return entry, nil
 }
 
@@ -739,7 +767,7 @@ func (r *downloadProgressReader) Read(buffer []byte) (int, error) {
 }
 
 func expectedSHA256(entry Entry) (string, error) {
-	checksum := strings.ToLower(strings.TrimSpace(entry.SHA256))
+	checksum := pinnedDigest(entry)
 	if checksum == "" {
 		return "", fmt.Errorf("%w for model %q", ErrMissingSHA256, entry.ID)
 	}
@@ -752,70 +780,88 @@ func expectedSHA256(entry Entry) (string, error) {
 	return checksum, nil
 }
 
-func (c *Catalog) verifyExisting(entry Entry) error {
+func pinnedDigest(entry Entry) string {
+	return strings.ToLower(strings.TrimSpace(entry.SHA256))
+}
+
+func (entry *Entry) setVerification() {
+	switch {
+	case entry.State != StatePresent:
+		entry.Verification = ""
+		entry.ActualSHA256 = ""
+	case entry.ActualSHA256 == "":
+		entry.Verification = VerificationVerified
+	default:
+		entry.Verification = VerificationMismatch
+	}
+}
+
+func logChecksumMismatch(entry Entry, expected, actual string) {
+	log.Printf("model checksum mismatch: model=%q file=%q expected=%s actual=%s", entry.ID, entry.Filename, expected, actual)
+}
+
+func (c *Catalog) verifyExisting(entry Entry) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.verifyExistingLocked(entry)
+	digest, err := existingModelDigest(entry, c.digests[entry.TargetPath])
+	if digest.sum == "" {
+		delete(c.digests, entry.TargetPath)
+	} else {
+		c.digests[entry.TargetPath] = digest
+	}
+	return digest.sum, err
 }
 
-func (c *Catalog) verifyExistingLocked(entry Entry) error {
+func existingModelDigest(entry Entry, cached fileDigest) (fileDigest, error) {
 	stat, err := os.Stat(entry.TargetPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return fileDigest{}, nil
 	}
 	if err != nil {
-		return fmt.Errorf("stat existing model file: %w", err)
+		return fileDigest{}, fmt.Errorf("stat existing model file: %w", err)
 	}
-	if stat.IsDir() {
-		return fmt.Errorf("existing model target %q is a directory", entry.TargetPath)
+	if !stat.Mode().IsRegular() {
+		return fileDigest{}, fmt.Errorf("existing model target %q is not a regular file", entry.TargetPath)
 	}
-	key, err := validateExistingModelFile(entry, stat, c.verified)
-	if err != nil {
-		return err
-	}
-	c.verified[entry.TargetPath] = key
-	return nil
-}
-
-// validateExistingModelFile verifies one model file against its pinned digest.
-// The caller must not hold c.mu; cached digests are read-only input.
-func validateExistingModelFile(entry Entry, stat os.FileInfo, cached map[string]verifiedFile) (verifiedFile, error) {
 	expected, err := expectedSHA256(entry)
 	if err != nil {
-		return verifiedFile{}, err
+		return fileDigest{}, err
 	}
-	key := verifiedFile{size: stat.Size(), modTime: stat.ModTime().UnixNano(), sum: expected}
-	if cached, ok := cached[entry.TargetPath]; ok && cached == key {
-		return key, nil
-	}
-
 	file, err := os.Open(entry.TargetPath)
 	if err != nil {
-		return verifiedFile{}, fmt.Errorf("open existing model file: %w", err)
+		return fileDigest{}, fmt.Errorf("open existing model file: %w", err)
 	}
+	digest := fileDigest{size: stat.Size(), modTime: stat.ModTime().UnixNano()}
+	if cached.sum != "" && cached.size == digest.size && cached.modTime == digest.modTime {
+		if err := file.Close(); err != nil {
+			return fileDigest{}, fmt.Errorf("close existing model file: %w", err)
+		}
+		return cached, nil
+	}
+
 	hash := sha256.New()
 	_, copyErr := io.Copy(hash, file)
 	closeErr := file.Close()
 	if copyErr != nil {
-		return verifiedFile{}, fmt.Errorf("hash existing model file: %w", copyErr)
+		return fileDigest{}, fmt.Errorf("hash existing model file: %w", copyErr)
 	}
 	if closeErr != nil {
-		return verifiedFile{}, fmt.Errorf("close existing model file: %w", closeErr)
+		return fileDigest{}, fmt.Errorf("close existing model file: %w", closeErr)
 	}
-	actual := hex.EncodeToString(hash.Sum(nil))
-	if actual != expected {
-		return verifiedFile{}, fmt.Errorf("%w for existing model %q: expected %s, got %s", ErrSHA256Mismatch, entry.ID, expected, actual)
+	digest.sum = hex.EncodeToString(hash.Sum(nil))
+	if digest.sum != expected {
+		logChecksumMismatch(entry, expected, digest.sum)
 	}
-	return key, nil
+	return digest, nil
 }
 
-func (c *Catalog) cacheVerified(targetPath string, size int64, checksum string) {
+func (c *Catalog) cacheDigest(targetPath string, size int64, checksum string) {
 	stat, err := os.Stat(targetPath)
-	if err != nil || stat.IsDir() || stat.Size() != size {
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() != size {
 		return
 	}
 	c.mu.Lock()
-	c.verified[targetPath] = verifiedFile{size: size, modTime: stat.ModTime().UnixNano(), sum: checksum}
+	c.digests[targetPath] = fileDigest{size: size, modTime: stat.ModTime().UnixNano(), sum: checksum}
 	c.mu.Unlock()
 }
 

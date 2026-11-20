@@ -2,16 +2,64 @@ package supervisoradapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"g0litellama/internal/control"
 	"g0litellama/internal/store"
 	"g0litellama/internal/supervisor"
 )
+
+func TestFileRunnerProjectionPreservesOwnershipAndOmitsChildEnvironment(t *testing.T) {
+	t.Parallel()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	model := filepath.Join(dir, "model.gguf")
+	if err := os.WriteFile(model, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	definition := supervisor.RunnerDefinition{
+		ID: supervisor.DefaultMainRunnerID, SourcePath: filepath.Join(dir, "service.json"), Autostart: true,
+		Runtime: supervisor.RuntimeLlamaCPP, Role: supervisor.RoleMain, Backend: supervisor.BackendCPU,
+		Executable: executable, ModelPath: model, ModelID: "configured", Launch: true, Port: 9876,
+		Env: map[string]string{"APP_RUNNER_VALUE": "private-child-value"},
+	}
+	durable := toStoreRunnerRegistry(supervisor.RunnerRegistry{
+		Version: supervisor.RunnerRegistryVersion, Runners: []supervisor.RunnerDefinition{definition},
+		Routes: map[supervisor.Role]string{supervisor.RoleMain: definition.ID}, ServiceRoutesInitialized: true,
+	})
+	data, err := json.Marshal(durable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "private-child-value") || strings.Contains(string(data), "APP_RUNNER_VALUE") {
+		t.Fatal("durable registry included child environment")
+	}
+	s := supervisor.New(supervisor.Config{DefaultLiteRT: supervisor.LiteRTConfig{Launch: true}})
+	t.Cleanup(s.Close)
+	if issues := RestoreRunnerRegistryKeepingDefault(s, durable); len(issues) != 1 ||
+		!strings.Contains(issues[0].Err.Error(), "requires its service file") {
+		t.Fatalf("restore without a service file issues = %+v", issues)
+	}
+	controller := NewRunnerController(s)
+	snapshot := controller.Snapshot()
+	if len(snapshot.Runners) != 1 || snapshot.Runners[0].ModelID != "configured" ||
+		snapshot.Runners[0].SourcePath != definition.SourcePath || !snapshot.Runners[0].Autostart ||
+		snapshot.Runners[0].State != "unavailable" || snapshot.SelectedRoutes["main"] != definition.ID {
+		t.Fatalf("source-owned no-file snapshot = %+v", snapshot)
+	}
+	if _, err := controller.UpdateRunner(t.Context(), definition.ID, control.RunnerPatch{ModelID: "bypass"}); !errors.Is(err, control.ErrFileRunnerLocked) {
+		t.Fatalf("update without service file = %v", err)
+	}
+}
 
 func TestRunnerControllerCreateInheritsRetainedLiteRTDefaults(t *testing.T) {
 	t.Parallel()
@@ -38,6 +86,26 @@ func TestRunnerControllerCreateInheritsRetainedLiteRTDefaults(t *testing.T) {
 	}
 	if runner.Executable != defaultExecutable || runner.ModelPath != defaultModel {
 		t.Fatalf("runner executable/model = %q/%q, want retained defaults %q/%q", runner.Executable, runner.ModelPath, defaultExecutable, defaultModel)
+	}
+}
+
+func TestRunnerControllerUpdatePersistsBootDefaultAsUserRunner(t *testing.T) {
+	t.Parallel()
+	runtimeSupervisor := supervisor.New(supervisor.Config{Context: t.Context()})
+	t.Cleanup(runtimeSupervisor.Close)
+	if before := toStoreRunnerRegistry(runtimeSupervisor.RunnerRegistry()).Runners[0]; before.RunnerOrigin != supervisor.RunnerOriginBootDefault {
+		t.Fatalf("boot origin = %q", before.RunnerOrigin)
+	}
+	var saved store.RunnerRegistry
+	controller := NewRunnerController(runtimeSupervisor).WithRegistryPersistence(func(_ context.Context, registry store.RunnerRegistry) error {
+		saved = registry
+		return nil
+	})
+	if _, err := controller.UpdateRunner(t.Context(), supervisor.DefaultMainRunnerID, control.RunnerPatch{ModelID: "operator-model"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Runners) != 1 || saved.Runners[0].RunnerOrigin != supervisor.RunnerOriginUser || saved.Runners[0].ModelID != "operator-model" {
+		t.Fatalf("operator edit did not save the default as a user runner: %+v", saved)
 	}
 }
 
@@ -304,6 +372,10 @@ func TestAdapterFieldParity(t *testing.T) {
 			name:   "runner spec",
 			source: control.RunnerSpec{},
 			target: supervisor.RunnerSpec{},
+			targetOmissions: map[string]string{
+				"fileSourced":             "Only the service file loader can mark a runner file-sourced.",
+				"fileArtifactUnavailable": "Only the service file loader resolves its artifacts before restoring.",
+			},
 			sourceToTarget: map[string]string{
 				"ID":               "ID",
 				"Runtime":          "Runtime",
@@ -355,6 +427,9 @@ func TestAdapterFieldParity(t *testing.T) {
 			target: control.RunnerSnapshot{},
 			sourceToTarget: map[string]string{
 				"ID":              "ID",
+				"SourcePath":      "SourcePath",
+				"Autostart":       "Autostart",
+				"Projector":       "Projector",
 				"Runtime":         "Runtime",
 				"Role":            "Role",
 				"Backend":         "Backend",
@@ -378,6 +453,7 @@ func TestAdapterFieldParity(t *testing.T) {
 				"Detail":          "Detail",
 				"Health":          "Health",
 				"LastHealthCheck": "LastHealthCheck",
+				"FirstHealthyAt":  "FirstHealthyAt",
 				"HealthFailures":  "HealthFailures",
 				"RestartPolicy":   "RestartPolicy",
 				"RestartAttempts": "RestartAttempts",
@@ -389,8 +465,9 @@ func TestAdapterFieldParity(t *testing.T) {
 			source: supervisor.Snapshot{},
 			target: control.RunnerSnapshotResponse{},
 			sourceToTarget: map[string]string{
-				"Runners": "Runners",
-				"Routes":  "Routes",
+				"Runners":        "Runners",
+				"Routes":         "Routes",
+				"SelectedRoutes": "SelectedRoutes",
 			},
 		},
 	} {

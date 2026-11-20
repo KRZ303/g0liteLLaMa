@@ -40,27 +40,30 @@ func (e *MaintenanceError) Error() string {
 func (e *MaintenanceError) Unwrap() error { return e.Err }
 
 type MaintenanceOptions struct {
-	CommandBus        *store.CommandBus
-	BackendConfigPath string
-	ModelCatalog      *catalog.Catalog
-	RunnerController  RunnerController
+	CommandBus          *store.CommandBus
+	BackendConfigPath   string
+	ModelCatalog        *catalog.Catalog
+	RunnerController    RunnerController
+	ResetRunnerRegistry func(reset func() error) error
 }
 
 type maintenanceService struct {
-	commandBus        *store.CommandBus
-	backendConfigPath string
-	modelCatalog      *catalog.Catalog
-	runners           RunnerController
+	commandBus          *store.CommandBus
+	backendConfigPath   string
+	modelCatalog        *catalog.Catalog
+	runners             RunnerController
+	resetRunnerRegistry func(reset func() error) error
 }
 
 var _ MaintenanceService = maintenanceService{}
 
 func NewMaintenanceService(options MaintenanceOptions) MaintenanceService {
 	return maintenanceService{
-		commandBus:        options.CommandBus,
-		backendConfigPath: options.BackendConfigPath,
-		modelCatalog:      options.ModelCatalog,
-		runners:           options.RunnerController,
+		commandBus:          options.CommandBus,
+		backendConfigPath:   options.BackendConfigPath,
+		modelCatalog:        options.ModelCatalog,
+		runners:             options.RunnerController,
+		resetRunnerRegistry: options.ResetRunnerRegistry,
 	}
 }
 
@@ -68,11 +71,26 @@ func (s maintenanceService) Reset(ctx context.Context) error {
 	if s.commandBus == nil {
 		return maintenanceError(MaintenanceUnavailable, "command bus not available", nil)
 	}
-	if err := s.EnsureNoActiveManagedRunners(); err != nil {
-		return err
+	reset := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.commandBus.Reset(context.WithoutCancel(ctx)); err != nil {
+			return maintenanceError(MaintenanceFailure, "", err)
+		}
+		return nil
 	}
-	if err := s.commandBus.Reset(ctx); err != nil {
-		return maintenanceError(MaintenanceFailure, "", err)
+	if s.resetRunnerRegistry != nil {
+		if err := s.resetRunnerRegistry(reset); err != nil {
+			return err
+		}
+	} else {
+		if err := s.EnsureNoActiveManagedRunners(); err != nil {
+			return err
+		}
+		if err := reset(); err != nil {
+			return err
+		}
 	}
 	if strings.TrimSpace(s.backendConfigPath) == "" {
 		return nil

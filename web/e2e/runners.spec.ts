@@ -285,7 +285,12 @@ test('opens a runner from the palette and filters and pauses its logs independen
   send(1, active.id, '[INFO] Mango');
   send(2, active.id, '[ERROR] Lime');
   send(3, unrouted.id, '[INFO] Kiwi');
-  await page.getByRole('button', { name: /^Activity\b/ }).click();
+  socket.send(JSON.stringify({ type: 'log', entry: {
+    seq: 4, source: 'runtime:fixture', stream: 'stdout', line: 'Fixture helper output',
+  } }));
+  const bar = page.getByRole('button', { name: /^Activity\b/ });
+  await expect(bar).toContainText('runtime:fixture · Fixture helper output');
+  await bar.click();
   await activity(page).getByRole('tab', { name: 'Logs', exact: true }).click();
   const source = activity(page).getByRole('combobox', { name: 'Source', exact: true });
   await source.selectOption(`runner:${unrouted.id}`);
@@ -299,6 +304,7 @@ test('opens a runner from the palette and filters and pauses its logs independen
   await expect(logs).toContainText('[INFO] Mango');
   await expect(logs).toContainText('[ERROR] Lime');
   await expect(logs).not.toContainText('[INFO] Kiwi');
+  await expect(logs).not.toContainText('Fixture helper output');
   const level = logs.getByRole('combobox', { name: 'Level', exact: true });
   await level.selectOption('error');
   await expect(logs).toContainText('[ERROR] Lime');
@@ -310,8 +316,8 @@ test('opens a runner from the palette and filters and pauses its logs independen
   await expect(logs).not.toContainText('[ERROR] Lime');
   await filter.clear();
   await logs.getByRole('button', { name: 'Pause', exact: true }).click();
-  send(4, active.id, '[INFO] Pear');
-  send(5, unrouted.id, '[INFO] Grapes');
+  send(5, active.id, '[INFO] Pear');
+  send(6, unrouted.id, '[INFO] Grapes');
   await expect(activity(page)).toContainText('[INFO] Grapes');
   await expect(logs).not.toContainText('[INFO] Pear');
   await logs.getByRole('button', { name: /^(Resume|Follow)/ }).click();
@@ -359,9 +365,9 @@ async function seedLaunchInputs(page: Page, origin: string, installed: boolean) 
   return { discovery, discoveries, model, runtime };
 }
 
-async function beginTask(page: Page, origin: string, taskId: string, kind: string, statePath: string, message: string) {
+async function beginTask(page: Page, origin: string, taskId: string, kind: string, statePath: string, message: string, percent = 42) {
   const action = await commitAction(page, origin, 'task:create', { taskId, kind, statePath, status: 'running' });
-  await commitAction(page, origin, 'task:progress', { taskId, progress: { percent: 42, message } });
+  await commitAction(page, origin, 'task:progress', { taskId, progress: { percent, message } });
   return { ...action, taskId };
 }
 
@@ -390,7 +396,7 @@ test('restores the Main default model after an Embedding preset and ignores a hi
 });
 
 for (const theme of ['dark', 'light'] as const) {
-  test(`uses the primary theme tokens for checked controls in ${theme}`, async ({ page, core }) => {
+  test(`uses the panel, field, and checked control tokens in ${theme}`, async ({ page, core }) => {
     await page.emulateMedia({ colorScheme: theme });
     await seedBrowserSession(page, core.origin, core.credentials);
     await seedRunnerProjection(page, core.origin, [active], { main: active.id });
@@ -416,6 +422,33 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(checkbox).toHaveCSS('color', colors.primaryForeground);
     await expect(radio).toHaveCSS('background-color', colors.primary);
     await expect(radio.locator('[data-slot="radio-group-indicator"] span')).toHaveCSS('background-color', colors.primaryForeground);
+    const runtime = panel.getByRole('region', { name: 'Runtime and backend', exact: true });
+    const role = panel.getByRole('combobox', { name: 'Role', exact: true });
+    const port = panel.getByLabel('Port', { exact: true });
+    const launch = panel.getByRole('button', { name: 'Launch', exact: true });
+    const tokens = await runtime.evaluate((card) => {
+      const root = getComputedStyle(document.documentElement);
+      const style = getComputedStyle(card);
+      const swatch = document.createElement('span');
+      swatch.style.color = 'var(--glass-border-strong)';
+      card.append(swatch);
+      const fieldBorder = getComputedStyle(swatch).color;
+      swatch.remove();
+      return {
+        inset: root.getPropertyValue('--shell-pad'), cardRadius: style.borderTopLeftRadius, cardBorder: style.borderTopColor,
+        fieldRadius: root.getPropertyValue('--radius-md'), fieldBorder,
+      };
+    });
+    for (const edge of ['top', 'right', 'bottom']) await expect(panel).toHaveCSS(edge, tokens.inset);
+    await expect(panel).toHaveCSS('border-top-left-radius', tokens.cardRadius);
+    await expect(panel).toHaveCSS('border-top-color', tokens.cardBorder);
+    await expect(panel).toHaveCSS('background-color', theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(24, 24, 27)');
+    const modelRow = panel.getByRole('listitem').filter({ has: page.getByRole('radio', { name: 'fixture-main.litertlm', exact: true }) });
+    await expect(modelRow).toHaveCSS('border-top-color', tokens.fieldBorder);
+    await expect(port).toBeDisabled();
+    await expect(port).toHaveValue('Automatic');
+    for (const control of [role, port, launch]) await expect(control).toHaveCSS('border-top-left-radius', tokens.fieldRadius);
+    for (const field of [role, port]) await expect(field).toHaveCSS('border-top-color', tokens.fieldBorder);
     await capture(page, `checked-controls-${theme}.png`);
   });
 }
@@ -431,7 +464,11 @@ test('opens Advanced options when Chromium finds a match inside', async ({ page,
   const panel = drawer(page);
   const advanced = panel.getByRole('button', { name: 'Advanced options', exact: true });
   await expect(advanced).toHaveAttribute('aria-expanded', 'false');
-  await expect(panel.locator('[data-slot="collapsible-content"]')).toHaveAttribute('hidden', 'until-found');
+  const advancedContent = panel.locator('[data-slot="collapsible-content"]');
+  await expect(advancedContent).toHaveAttribute('hidden', 'until-found');
+  await expect(advancedContent).toHaveCSS('margin-top', '0px');
+  await expect(advancedContent).toHaveCSS('height', '0px');
+  await expect(advanced.locator('svg')).toBeVisible();
   await page.evaluate(() => { location.hash = ':~:text=Find%20the%20fixture%20context%20length'; });
   await expect(advanced).toHaveAttribute('aria-expanded', 'true');
   await expect(panel.getByRole('spinbutton', { name: 'ctx-size', exact: true })).toBeVisible();
@@ -446,7 +483,7 @@ test('keeps the New runner draft on Chat through discovery, download, install, a
   const requests: string[] = [];
   await page.route(native(core.origin, '/models/download'), async (route) => {
     requests.push((route.request().postDataJSON() as { id: string }).id);
-    const mutation = await beginTask(page, core.origin, modelTask, 'modelDownload', `models.${model.id}.download`, 'Downloading fixture model');
+    const mutation = await beginTask(page, core.origin, modelTask, 'modelDownload', `models.${model.id}.download`, 'Downloading fixture model', 9.0012);
     await route.fulfill({ status: 202, json: mutation });
   });
   await page.route(native(core.origin, '/runtime-installs/*/install'), async (route) => {
@@ -478,14 +515,18 @@ test('keeps the New runner draft on Chat through discovery, download, install, a
 
   const modelRow = panel.getByRole('listitem').filter({ hasText: 'fixture-embed' });
   await modelRow.getByRole('button', { name: 'Download', exact: true }).click();
-  await expect(modelRow.getByText(/Downloading fixture model/)).toBeVisible();
+  await expect(modelRow.getByText('9% · Downloading fixture model', { exact: true })).toBeVisible();
+  await expect(modelRow.getByRole('button', { name: 'Download', exact: true })).toHaveCount(0);
+  const modelTop = await modelRow.getByRole('radio').boundingBox();
+  const progressBox = await modelRow.getByRole('progressbar').boundingBox();
+  expect(progressBox!.y).toBeGreaterThanOrEqual(modelTop!.y + modelTop!.height);
   await chooseSelect(page, role, 'Main');
   await expect(modelRow).toHaveCount(0);
   await chooseSelect(page, role, 'Embedding');
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();
   await openPaletteCommand(page, 'New runner');
-  await expect(modelRow.getByRole('progressbar')).toHaveAttribute('value', '42');
+  await expect(modelRow.getByRole('progressbar')).toHaveAttribute('value', '9.0012');
   await expect(modelRow.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
   model.state = 'present';
   await commitAction(page, core.origin, 'task:complete', { taskId: modelTask, summary: 'Fixture model downloaded' });
@@ -528,13 +569,43 @@ test('keeps the New runner draft on Chat through discovery, download, install, a
   await expect(page).toHaveURL(`${core.origin}/chat`);
 });
 
-test('previews, resolves a busy port, and relies on automatic routing for the first runner of a role', async ({ page, core }) => {
+test('shows a failed install toast over New runner and reveals its output', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await seedRunnerProjection(page, core.origin, [active], { main: active.id });
+  const { runtime } = await seedLaunchInputs(page, core.origin, false);
+  const taskId = 'fixture-new-runner-install-failure';
+  await page.route(native(core.origin, `/runtime-installs/${runtime.key}/install`), async (route) => {
+    const mutation = await beginTask(page, core.origin, taskId, 'runtimeInstall', `runtimeInstalls.${runtime.key}`, 'Installing fixture runtime');
+    await route.fulfill({ status: 202, json: mutation });
+  });
+  await page.goto(`${core.origin}/chat`);
+  await openPaletteCommand(page, 'New runner');
+  const panel = drawer(page);
+  await chooseSelect(page, panel.getByRole('combobox', { name: 'Role', exact: true }), 'Embedding');
+  await chooseSelect(page, panel.getByRole('combobox', { name: 'Runtime', exact: true }), 'llama.cpp');
+  const runtimeSection = panel.getByRole('region', { name: 'Runtime and backend', exact: true });
+  await runtimeSection.getByRole('button', { name: 'Install', exact: true }).click();
+  await expect(runtimeSection.getByRole('progressbar')).toBeVisible();
+  const error = 'Fixture New runner installation failed.';
+  await commitAction(page, core.origin, 'task:fail', { taskId, error });
+  await expect(runtimeSection.getByRole('alert')).toContainText(error);
+  const toast = page.locator('[data-sonner-toast]').filter({ hasText: 'llama.cpp task failed.' });
+  await toast.getByRole('button', { name: 'Show output', exact: true }).click();
+  await expect(panel).toBeHidden();
+  await expect(activity(page).getByRole('tab', { name: 'Logs' })).toHaveAttribute('aria-selected', 'true');
+  await expect(activity(page).getByRole('combobox', { name: 'Source' })).toHaveValue(`runtime:${runtime.key}`);
+});
+
+test('warns for an unverified model, resolves a busy port, and automatically routes the first runner of a role', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: core.origin });
   const runners: Runner[] = [active];
   const routes: Record<string, string> = { main: active.id };
   await seedRunnerProjection(page, core.origin, runners, routes);
   const { discovery } = await seedLaunchInputs(page, core.origin, true);
+  await page.route(native(core.origin, '/models'), (route) => route.fulfill({ json: {
+    models: [defaultModel, { ...embeddingModel, verification: 'mismatch', actualSha256: 'a'.repeat(64) }],
+  } }));
   const { port: _port, portAuto: _portAuto, ...profile } = selection;
   discovery.profiles = [{ ...profile, role: 'embedding', modelId: embeddingModel.id }];
   const plans: LaunchSelection[] = [];
@@ -592,7 +663,12 @@ test('previews, resolves a busy port, and relies on automatic routing for the fi
   await button(page, 'New runner').first().click();
   const panel = drawer(page);
   await chooseSelect(page, panel.getByRole('combobox', { name: 'Role', exact: true }), 'Embedding');
-  await panel.getByRole('radio', { name: embeddingModel.filename, exact: true }).check();
+  const unverifiedModel = panel.getByRole('radio', { name: embeddingModel.filename, exact: true });
+  await unverifiedModel.check();
+  await expect(unverifiedModel).toBeChecked();
+  await expect(panel.getByRole('listitem').filter({ has: page.getByRole('radio', { name: embeddingModel.filename, exact: true }) })
+    .getByText('Unverified', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('list', { name: 'Plan warnings' }).getByText(/Unverified\. This file differs from the pinned checksum/)).toHaveCount(1);
   await expect(panel.getByRole('combobox', { name: 'Backend', exact: true })).toHaveText(/^cpu ·/);
   const auto = panel.getByRole('checkbox', { name: 'Choose an available port automatically', exact: true });
   const routeBox = panel.getByRole('checkbox', { name: 'Route Embedding to this runner', exact: true });
@@ -619,12 +695,13 @@ test('previews, resolves a busy port, and relies on automatic routing for the fi
   await button(page, 'New runner').first().click();
   await free.click();
   await expect(panel).toContainText('Fresh fixture process confirmation.');
-  await expect(panel.getByRole('alert')).toContainText('The port recovery confirmation expired.');
+  const reviewAlert = panel.getByRole('region', { name: 'Review', exact: true }).getByRole('alert');
+  await expect(reviewAlert).toContainText('The port recovery confirmation expired.');
   expect(recoveries).toEqual(['fixture-expired']);
   expect(releasedPort).toBeUndefined();
   await free.click();
   await expect(free).toBeHidden();
-  await expect(panel.getByRole('alert')).toBeHidden();
+  await expect(reviewAlert).toBeHidden();
   await expect(launch).toBeEnabled();
   expect(recoveries).toEqual(['fixture-expired', 'fixture-fresh']);
   expect(releasedPort).toBe(unreleasedPort);

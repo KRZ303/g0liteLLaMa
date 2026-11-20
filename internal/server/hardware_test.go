@@ -8,10 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"g0litellama/internal/backendreadiness"
 	"g0litellama/internal/hardware"
+	"g0litellama/internal/launch"
 )
 
 func TestHardwareRouteReturnsInventory(t *testing.T) {
@@ -139,6 +142,42 @@ func TestHardwareRouteReportsCollectorFailure(t *testing.T) {
 		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusInternalServerError, rec.Body.String())
 	}
 	assertStructuredActionError(t, rec, "boom", "internal_error")
+}
+
+func TestHardwareRoutesShareOneScan(t *testing.T) {
+	t.Parallel()
+
+	var scans atomic.Int32
+	service := launch.NewService(launch.Config{
+		HardwareInventory: func(context.Context) (hardware.Inventory, error) {
+			scans.Add(1)
+			return hardware.Inventory{OS: "windows"}, nil
+		},
+	})
+	server := New(Options{
+		BackendConfigPath: filepath.Join(t.TempDir(), "backends.json"),
+		RuntimeInstaller:  &fakeRuntimeInstaller{},
+		LaunchService:     service,
+	})
+	t.Cleanup(server.Close)
+	handler := server.Handler()
+	var requests sync.WaitGroup
+	for _, path := range []string{"/hardware", "/backend-readiness", "/runtime-installs"} {
+		requests.Go(func() {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/g0litellama/v1"+path, nil))
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s returned %d: %s", path, rec.Code, rec.Body.String())
+			}
+		})
+	}
+	requests.Wait()
+	if _, err := service.Inventory(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("hardware scans = %d, want 1", got)
+	}
 }
 
 type fakeHardwareCollector struct {

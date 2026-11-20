@@ -1,12 +1,12 @@
 package runtimeinstaller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -166,8 +166,10 @@ func (i *Installer) checkLiteRTLinux(ctx context.Context) error {
 	if _, err := os.Stat(getconf); err != nil {
 		getconf = "getconf"
 	}
-	version, err := exec.CommandContext(probe, getconf, "GNU_LIBC_VERSION").Output()
-	if err == nil && supportsLiteRTLibc(string(version)) {
+	var version bytes.Buffer
+	cmd := platform.CommandContext(probe, getconf, "GNU_LIBC_VERSION")
+	cmd.Stdout = &version
+	if err := platform.RunCapturedCommand(probe, cmd); err == nil && supportsLiteRTLibc(version.String()) {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {

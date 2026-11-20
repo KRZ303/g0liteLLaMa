@@ -61,6 +61,9 @@ Historical fixture or cross-compile success does not establish production infere
 | 16 | WU-29 / [`react-ui-tools`](../factory/specs/archive/2026-11-19-131-react-ui-tools.md) | archived; accepted November 20 | Tools, Embeddings, Rerank, and Benchmark |
 | 17 | WU-30 / [`react-ui-settings-setup`](../factory/specs/archive/2026-11-19-132-react-ui-settings-setup.md) | archived; accepted November 20 | Settings and in-place Setup |
 | 18 | WU-31 / [`react-ui-cutover`](../factory/specs/archive/2026-11-19-133-react-ui-cutover.md) | archived; accepted November 20 | The default release and Wails use the single React UI in `web/` with TypeScript 7. |
+| 19 | WU-34 / [`windows-and-review-corrections`](../factory/specs/archive/2026-11-20-136-windows-and-review-corrections.md) | archived and accepted November 20 | No window for a process on Windows, a working LiteRT-LM check and runner stop there, a checksum mismatch as a warning, the New runner panel in the look of the app, and the findings of the review of WU-28 to WU-31 |
+| 20 | WU-35 / [`output-panel`](../factory/specs/archive/2026-11-20-137-output-panel.md) | archived; accepted November 20 | An Activity bar at the bottom of every page, and the output of helper processes in the Logs tab |
+| 21 | WU-36 / [`headless-service-config`](../factory/specs/archive/2026-11-20-138-headless-service-config.md) | archived November 20; target verification open | One service file defines runner startup and trusted LAN access. Preserve route pins, edit file-owned runners, and select embedding benchmark formats. |
 | external | WU-13 / `litert-external-capability-acceptance` | inbox; dispatch blocked | Every recorded hardware and upstream prerequisite, then physical capability proof |
 
 Find a spec by its stable ID across `factory/specs/active`, `inbox`, and `archive`.
@@ -72,6 +75,7 @@ Filename 123 identifies WU-21.
 Filename 124 identifies WU-22.
 Filename 125 identifies WU-23.
 Filenames 126 through 133 identify WU-24 through WU-31. Filenames 134 and 135 identify WU-32 and WU-33.
+Filenames 136 through 138 identify WU-34 through WU-36.
 Do not bypass WU-14 through WU-16 because WU-13 has an older filename.
 WU-13 is not a prerequisite for releasing the currently supported capabilities.
 
@@ -124,13 +128,14 @@ Do not add a scheduler, agent framework, or alternative plan directory.
 | --- | --- | --- |
 | Unbounded durable actions/events and full-tail replay | WU-16 records capacity measurements; follow-up only if justified | Define retention and old-revision replay behavior before deleting history |
 | One collision query per persisted event | WU-16 measures append/replay cost | Optimize only if measured cost is material; preserve synchronous collision rejection |
-| Model checksums delay native startup | WU-16 measured and sampled the candidate path | Optimize startup in a focused follow-up; preserve checksum verification before model use |
+| Model checksums delay native startup | WU-16 measured and sampled the candidate path | Optimize startup in a focused follow-up; preserve the checksum computation before model use. Since November 20 a mismatch warns and does not block (WU-34) |
 | Historical archive metadata inconsistencies | Deferred maintenance | Normalize only when explicitly requested; do not rewrite old receipts in this program |
 | Linux headless first-run acceptance | WU-17 after target access | Verify the core and its embedded web UI in a browser on each claimed Linux target |
 | Re-accept the release candidate after runtime, dependency, and UI changes | Before WU-17 activation | Accept one current candidate with WU-16-equivalent evidence for the declared product targets |
 | Pinned llama.cpp targets without native runs | WU-17 or a later target pass | Claim Windows and Linux llama.cpp backends only after native inference on that target |
 | Native tray and screen-reader checks | WU-17 for claimed macOS and Windows app targets | Record actual manual results or leave the target unaccepted |
 | WU-13 external availability | User supplies verified prerequisites | No polling, speculative adapters, or fixture substitution |
+| WU-36 target verification | Target access and installed artifacts | Verify Ubuntu systemd, physical GPU inference, multi-host LAN access, and native Windows |
 
 Capacity measurements do not authorize a retention migration or set a release failure threshold retrospectively.
 Record any measured concern and its product decision before expanding scope.
@@ -411,3 +416,11 @@ WU-28 passed independent review on November 20. The archived spec records the re
 WU-29 passed independent review on November 20. The archived spec records the benchmark runner retention repair and the browser and macOS Wails checks.
 WU-30 passed independent review on November 20. The archived spec records the real first reply and cold restart in macOS Wails.
 WU-31 made React the only web UI on November 20. The archived spec records the control ledger, verification, and platform limits.
+The user tested the release on Windows x64 on November 20: built and installed with the PowerShell scripts, downloaded llama.cpp and a Qwen model, and had a chat.
+The test found five defects: console windows that open and close, a LiteRT-LM check that fails, a Gemma GGUF that a checksum error blocks, a stop that reports a failure, and a New runner panel that does not fit the look.
+Claude traced them and reviewed WU-28 to WU-31 the same day. The review passed the unit suites, the 81 browser cases, and the Go build and vet for macOS and Windows. It found no blocker.
+The causes: no process start sets the no-window flag, the LiteRT-LM check compares `\r\n` output with `\n`, the publisher replaced the Gemma file under an unpinned `main`, and the Windows stop path waits one second. The stop cause is read from code and not reproduced.
+No unit of the rebuild ran on Windows.
+The user decided that a checksum mismatch is a warning and that no window may flash, and asked for a panel to pull up from the bottom.
+WU-34 passed independent core and frontend review and was archived on November 20. Its spec records the background macOS Wails checks, Windows cross-builds, and platform limits. The user checks the result on Windows after each unit.
+WU-35 passed independent core and frontend review and was archived on November 20. Its spec records the macOS Wails captures, release browser checks, and the unobserved Windows case.

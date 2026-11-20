@@ -7,12 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"g0litellama/internal/litert"
 	"g0litellama/internal/platform"
+	"g0litellama/internal/redact"
 )
 
 func findLiteRTExecutable(configured string) (string, error) {
@@ -74,8 +76,7 @@ func buildDefaultRunnerCommand(record *runnerRecord, exe string) []string {
 		serveVerbose := record.mode == RuntimeModeDebug || record.verbose
 		return buildLiteRTServeCommand(exe, snapshot, serveVerbose)
 	case RuntimeLlamaCPP:
-		cmd := buildLlamaServerCommand(context.Background(), exe, snapshot)
-		return append([]string(nil), cmd.Args...)
+		return append([]string{exe}, llamaServerArgs(snapshot, record.args)...)
 	default:
 		return nil
 	}
@@ -85,7 +86,8 @@ func (s *Supervisor) commandContext(ctx context.Context, command []string, snaps
 	if len(command) == 0 {
 		return nil, errors.New("runner command is empty")
 	}
-	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	cmd := platform.CommandContext(ctx, command[0], command[1:]...)
+	cmd.WaitDelay = 2 * time.Second
 	if snapshot.Backend == BackendOpenVINO && snapshot.Device != "" {
 		cmd.Env = setEnv(os.Environ(), "GGML_OPENVINO_DEVICE", snapshot.Device)
 	}
@@ -111,6 +113,13 @@ func setEnv(env []string, key, value string) []string {
 		filtered = append(filtered, entry)
 	}
 	return append(filtered, key+"="+value)
+}
+
+func runnerCommandSecrets(cmd *exec.Cmd) []string {
+	_, argumentSecrets := redact.CommandArgs(cmd.Args)
+	secrets := append(redact.EnvironmentSecrets(cmd.Environ()), argumentSecrets...)
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	return secrets
 }
 
 func buildLiteRTServeCommand(exe string, snapshot RunnerSnapshot, verbose bool) []string {
@@ -196,7 +205,11 @@ func commandLineEscapes(char rune, inDouble bool) bool {
 	return char == '\\' || char == '"' || (!inDouble && (char == ' ' || char == '\t' || char == '\n' || char == '\r' || char == '\''))
 }
 
-func buildLlamaServerCommand(ctx context.Context, exe string, snapshot RunnerSnapshot) *exec.Cmd {
+func buildLlamaServerCommand(ctx context.Context, exe string, snapshot RunnerSnapshot, arguments []string) *exec.Cmd {
+	return platform.CommandContext(ctx, exe, llamaServerArgs(snapshot, arguments)...)
+}
+
+func llamaServerArgs(snapshot RunnerSnapshot, arguments []string) []string {
 	modelID := snapshot.ModelID
 	if modelID == "" {
 		modelID = snapshot.ID
@@ -212,15 +225,21 @@ func buildLlamaServerCommand(ctx context.Context, exe string, snapshot RunnerSna
 		"--port",
 		strconv.Itoa(snapshot.Port),
 	}
+	if snapshot.Projector != "" {
+		args = append(args, "--mmproj", snapshot.Projector)
+	}
+	if arguments != nil {
+		_, explicit, _ := explicitLlamaDevice(arguments)
+		if snapshot.Device != "" && !explicit {
+			args = append(args, "--device", llamaDevice(snapshot.Backend, snapshot.Device))
+		}
+		return append(args, arguments...)
+	}
 	if usesGPUBackend(snapshot.Backend) {
 		args = append(args, "--n-gpu-layers", "999")
 	}
 	if snapshot.Device != "" {
-		device := snapshot.Device
-		if snapshot.Backend == BackendOpenVINO {
-			device = "OPENVINO0"
-		}
-		args = append(args, "--device", device)
+		args = append(args, "--device", llamaDevice(snapshot.Backend, snapshot.Device))
 	}
 	switch snapshot.Role {
 	case RoleEmbedding:
@@ -229,7 +248,35 @@ func buildLlamaServerCommand(ctx context.Context, exe string, snapshot RunnerSna
 		args = append(args, "--embedding", "--pooling", "rank", "--reranking")
 	}
 
-	return exec.CommandContext(ctx, exe, args...)
+	return args
+}
+
+func llamaDevice(backend Backend, device string) string {
+	if backend == BackendOpenVINO && device != "" {
+		return "OPENVINO0"
+	}
+	return device
+}
+
+func explicitLlamaDevice(arguments []string) (string, bool, error) {
+	var device string
+	for index, argument := range arguments {
+		option, value, inline := strings.Cut(argument, "=")
+		if option != "--device" && option != "-dev" {
+			continue
+		}
+		if device != "" {
+			return "", false, errors.New("args must specify --device at most once")
+		}
+		if !inline && index+1 < len(arguments) {
+			value = arguments[index+1]
+		}
+		if value == "" || strings.HasPrefix(value, "-") {
+			return "", false, errors.New("args must supply a value for --device")
+		}
+		device = value
+	}
+	return device, device != "", nil
 }
 
 func usesGPUBackend(backend Backend) bool {
@@ -241,16 +288,17 @@ func usesGPUBackend(backend Backend) bool {
 	}
 }
 
-func detectExecutableVersion(exe, cacheDir string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func detectExecutableVersion(ctx context.Context, exe, cacheVariable, cacheDir string, environment map[string]string) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 
-	cmd := platform.SetCommandEnv(exec.CommandContext(ctx, exe, "--version"), platform.LlamaCacheEnv, cacheDir)
-	output, err := cmd.CombinedOutput()
+	cmd := platform.SetCommandEnv(platform.CommandContext(ctx, exe, "--version"), cacheVariable, cacheDir)
+	platform.SetCommandEnvironment(cmd, environment)
+	output, err := platform.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return "unknown"
 	}
-	version := strings.TrimSpace(string(output))
+	version := strings.TrimSpace(redact.Secrets(string(output), runnerCommandSecrets(cmd)...))
 	if version == "" {
 		return "unknown"
 	}

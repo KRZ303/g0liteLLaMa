@@ -1,8 +1,9 @@
 import type { BenchmarkRead, BenchmarkResult, BenchmarkRole } from '@/features/benchmarks/benchmarks';
 import { validateEmbeddingInput } from '@/features/embeddings/embeddings';
+import { resourceTaskActive } from '@/features/resources/resources';
 import { runnerUsable } from '@/features/runners/runners';
 import type { ApiClient } from '@/lib/api/client';
-import type { InputModality, Runner } from '@/lib/workspace';
+import type { InputModality, Runner, Task } from '@/lib/workspace';
 
 export const toolTabs = ['Embeddings', 'Rerank', 'Benchmark'] as const;
 export type ToolTab = (typeof toolTabs)[number];
@@ -14,7 +15,14 @@ export function toolRunnerRoles(tab: ToolTab, benchmarkRole: BenchmarkRole = 'ma
 
 export function toolRunnerSelection(runners: readonly Runner[], roles: readonly string[], selectedId: string) {
   const candidates = runners.filter((runner) => runnerUsable(runner) && roles.includes(runner.role));
-  return { candidates, selected: candidates.find(({ id }) => id === selectedId) ?? candidates.at(0) };
+  const selected = selectedId ? candidates.find(({ id }) => id === selectedId) : candidates[0];
+  return { candidates, selected, retained: selectedId && !selected ? selectedId : '',
+    unavailable: selectedId && !selected ? runners.find(({ id }) => id === selectedId) : undefined };
+}
+
+export function toolRunnerState(runner?: Runner) {
+  if (runner?.state === 'running' && runner.launch) return runner.health === 'failed' ? 'unhealthy' : 'not ready';
+  return runner?.state ?? 'unavailable';
 }
 
 export function embeddingInputState(text: string, files: readonly Pick<File, 'name' | 'type' | 'size'>[], modalities: readonly InputModality[]) {
@@ -51,16 +59,40 @@ export function rankDocuments(value: unknown, documents: readonly Omit<RankedDoc
   }).sort((left, right) => right.score - left.score || left.position - right.position);
 }
 
-export async function requestRerank(api: ApiClient, runner: Runner, input: RerankInput): Promise<RankedDocument[]> {
+export async function requestRerank(api: ApiClient, runner: Runner, input: RerankInput, signal?: AbortSignal): Promise<RankedDocument[]> {
   const { populated, limit, ready, error } = rerankSubmission(input);
   if (!runner.modelId?.trim()) throw new Error('The selected runner has no model identity.');
   if (!ready) throw new Error(error ?? 'Enter a query and at least two documents.');
   const response = await api.request(`/g0litellama/v1/runners/${encodeURIComponent(runner.id)}/rerank`, {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ model: runner.modelId, query: input.query, documents: populated.map(({ document }) => document), top_n: limit }),
   });
   return rankDocuments(response, populated);
+}
+
+export function benchmarkTaskId(latest: BenchmarkRead | undefined, storedId: string | undefined) {
+  return storedId ?? latest?.task?.id ?? latest?.result?.taskId;
+}
+
+export function benchmarkTaskState(latest: BenchmarkRead | undefined, taskId: string | undefined, observed: Task | undefined, missing: boolean) {
+  const task = missing ? undefined : observed ?? (latest?.task?.id === taskId ? latest?.task : undefined);
+  const active = !missing && taskId !== undefined && (task === undefined || resourceTaskActive(task));
+  return { task, active };
+}
+
+export function benchmarkRunnerSelection(runners: readonly Runner[], roleChoice: BenchmarkRole | undefined,
+  runnerId: string, result: BenchmarkResult | undefined) {
+  const role = roleChoice ?? result?.report.role ?? 'main';
+  const { roles, launchRole } = toolRunnerRoles('Benchmark', role);
+  const preferred = roleChoice ? runnerId : result?.report.runnerId ?? runnerId;
+  return { role, launchRole, preferred, ...toolRunnerSelection(runners, roles, preferred) };
+}
+
+export function benchmarkRunnerForRole(runners: readonly Runner[], runnerId: string, role: BenchmarkRole) {
+  const { roles } = toolRunnerRoles('Benchmark', role);
+  return runners.some(({ id, role }) => id === runnerId && roles.includes(role)) ? runnerId : '';
 }
 
 export function benchmarkResult(latest: BenchmarkRead | undefined, detail: BenchmarkRead | undefined,

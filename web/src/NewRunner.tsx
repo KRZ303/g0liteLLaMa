@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BaseUIEvent } from '@base-ui/react/types';
 import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router';
+import { ChevronDown } from 'lucide-react';
 import {
   applicableLaunchOptions,
   createLaunchAPI,
@@ -14,9 +15,11 @@ import {
   type LaunchRole,
   type LaunchSelection,
 } from '@/features/launch/launch';
-import { downloadModel, installRuntime, modelTaskPath, runtimeTaskPath } from '@/features/resources/resources';
+import { downloadModel, installRuntime, modelStates, modelTaskPath, modelVerificationWarning, runtimeTaskPath } from '@/features/resources/resources';
+import { operationLogSource, runtimeCheckFailure } from '@/features/system/system';
 import { ApiError, type ApiClient } from '@/lib/api/client';
-import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field';
@@ -24,6 +27,7 @@ import { Input } from '@/components/ui/input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { cn } from '@/lib/utils';
 import { InlineError, TaskButton, TaskProgress, feedbackError, toastResult, useFeedbackMutation, useTaskProgress } from './feedback';
 import {
   applyLaunchPreset,
@@ -36,6 +40,7 @@ import {
   launchContextPatch,
   launchModels,
   launchPortRecovery,
+  launchResponseMatchesRunner,
   launchRouteChoice,
   launchRuntimeOffersRole,
   orderLaunchModels,
@@ -102,13 +107,14 @@ function AdvancedOptions({ options, selection, filter, onFilter, onChange, disab
   const visible = filterLaunchOptions(options, filter);
   if (!selection.backend) return <Button variant="outline" disabled>Advanced options</Button>;
   return (
-    <Collapsible className="rounded-md border px-3 py-2">
+    <Collapsible className="rounded-surface border border-border p-2">
       {/* The fieldset disables the settings while the disclosure stays operable. */}
-      <CollapsibleTrigger nativeButton={false} render={<span />} className="group flex w-full cursor-pointer items-center gap-2 text-left font-medium">
-        <span aria-hidden="true" className="size-0 border-y-4 border-l-[7px] border-y-transparent border-l-current group-data-[panel-open]:rotate-90" />
+      <CollapsibleTrigger nativeButton={false} render={<span />}
+        className={cn(buttonVariants({ variant: 'ghost' }), 'group w-full cursor-pointer justify-between')}>
         Advanced options
+        <ChevronDown className="group-data-[panel-open]:rotate-180" data-icon="inline-end" aria-hidden="true" />
       </CollapsibleTrigger>
-      <CollapsibleContent hiddenUntilFound className="mt-3 grid gap-3">
+      <CollapsibleContent hiddenUntilFound className="grid gap-3 data-open:mt-3">
         {options.length > 3 && <Input aria-label="Filter advanced options" placeholder="Filter flags…"
           value={filter} onChange={(event) => onFilter(event.currentTarget.value)} />}
         <span role="status" className="sr-only">{visible.length} of {options.length} options shown.</span>
@@ -173,6 +179,7 @@ export function NewRunner({ api }: { api: ApiClient }) {
   }, [draft, effectiveDraft]);
   const runtime = discovery?.runtimes.find((item) => item.id === selection?.runtime);
   const recommendedCandidate = recommendedLaunchRuntime(candidates, selection?.runtime ?? '');
+  const runtimeCheckError = recommendedCandidate && runtimeCheckFailure(recommendedCandidate);
   const route = selection && launchRouteChoice(selection.role, runnersQuery.data, selectedRoutes, effectiveDraft.route);
 
   const [filter, setFilter] = useState('');
@@ -181,6 +188,7 @@ export function NewRunner({ api }: { api: ApiClient }) {
   const [skippedPort, setSkippedPort] = useState<number>();
   const [staleRecoveryId, setStaleRecoveryId] = useState<string>();
   const model = models.find((item) => item.id === selection?.modelId);
+  const verificationWarning = modelVerificationWarning(model);
   const plannedSelection = draft.open && discovery && selection && model?.state === 'present' && canPlanLaunch(discovery, selection)
     ? selection : undefined;
   const planning = useLaunchPlan(api, plannedSelection, draft.planDelay);
@@ -217,7 +225,7 @@ export function NewRunner({ api }: { api: ApiClient }) {
     networkMode: 'always',
     mutationFn: async ({ plan, route, role }: LaunchRequest) => {
       const mutation = await createLaunchAPI(api).launch(plan.id);
-      if (mutation.runnerId !== plan.spec.id || !mutation.taskId) {
+      if (!launchResponseMatchesRunner(mutation, plan.spec.id)) {
         throw new Error('The launch response did not match the planned runner. Review the refreshed plan before retrying.');
       }
       return { ...mutation, planId: plan.id, route, role };
@@ -247,7 +255,7 @@ export function NewRunner({ api }: { api: ApiClient }) {
     reportedTask.current = launched.taskId;
     const object = `Runner ${launched.runnerId}`;
     if (task.state !== 'completed') {
-      setInlineError(task.message ?? `Launch ${task.state}.`);
+      setInlineError(feedbackError(new Error(task.message), `Launch ${task.state}.`));
       toastResult(object, `launch ${task.state}.`, { error: task.state === 'failed', detail: task.message });
       planning.refresh();
       return;
@@ -373,16 +381,15 @@ export function NewRunner({ api }: { api: ApiClient }) {
 
   return (
     <Sheet open={draft.open} onOpenChange={(open) => { if (!open) closeNewRunner(); }}>
-      <SheetContent keepMounted className="grid grid-rows-[auto_minmax(0,1fr)] gap-0 rounded-none bg-clip-border p-0 shadow-none ring-1 ring-foreground/10 outline-none
-        data-[side=right]:h-dvh data-[side=right]:w-[min(42rem,100%)] data-[side=right]:sm:max-w-none
-        data-[side=right]:data-starting-style:translate-x-full data-[side=right]:data-ending-style:translate-x-full
+      <SheetContent keepMounted className="grid grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 outline-none
+        data-[side=right]:w-[min(42rem,calc(100%_-_2_*_var(--shell-pad)))] data-[side=right]:sm:max-w-none
         [&>[data-slot=sheet-close]]:top-2 [&>[data-slot=sheet-close]]:right-2">
-        <SheetHeader className="gap-2 border-b px-5 py-4">
+        <SheetHeader className="gap-2 px-5 py-4">
           <SheetTitle className="font-display text-xl">New runner</SheetTitle>
         </SheetHeader>
         <div className="overflow-y-auto px-5 py-4">
-          {initialError && <div role="alert" className="mb-4 flex items-center gap-2 text-destructive">
-            <span>{feedbackError(initialError, 'Launch discovery failed.')}</span>
+          {initialError && <div className="mb-4 flex flex-wrap items-start gap-2">
+            <InlineError message={feedbackError(initialError, 'Launch discovery failed.')} />
             <Button variant="outline" size="sm" onClick={() => {
               void discoveryQuery.refetch();
               void modelsQuery.refetch();
@@ -409,25 +416,31 @@ export function NewRunner({ api }: { api: ApiClient }) {
                       {orderLaunchModels(models, recommendedModels).map((item) => {
                         const name = item.filename || item.id;
                         const visible = item.role === selection.role;
+                        const warning = modelVerificationWarning(item);
                         return (
-                          <li key={item.id} hidden={!visible}
-                            className="flex min-h-[4.5rem] min-w-0 items-center justify-between gap-2 rounded-md border px-2.5 py-2">
+                          <li key={item.id} hidden={!visible} data-selected={selection.modelId === item.id || undefined}
+                            className="group/model grid min-h-[4.5rem] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-surface border border-border px-2.5 py-2 data-selected:border-(--border-strong) [&>[data-task-active]]:col-span-full [&>[data-task-error]]:col-span-full">
                             {visible && <label className="flex min-w-0 flex-1 items-center gap-2">
                               <RadioGroupItem value={item.id} aria-label={name} className="size-[13px]" />
-                              <span className="min-w-0">
-                                <span className="line-clamp-2 break-all leading-tight" title={name}>{name}</span>
-                                <span className="block truncate text-xs text-secondary-text">
-                                  {discovery.runtimes.find((candidate) => candidate.id === item.runtime)?.label ?? item.runtime}
-                                  {' · '}{item.state === 'present' ? 'Downloaded' : item.state === 'missing' ? 'Missing' : item.state}
-                                  {recommendedModels.includes(item.id) ? ' · Recommended' : ''}
+                              <span className="min-w-0 truncate leading-tight" title={name}>{name}</span>
+                              <span className="shrink-0 text-xs text-secondary-text">
+                                {discovery.runtimes.find((candidate) => candidate.id === item.runtime)?.label ?? item.runtime}
+                                {' · '}
+                                <span className="group-has-[[data-task-active]]/model:hidden">
+                                  {modelStates[item.state as keyof typeof modelStates]?.label ?? item.state}
                                 </span>
+                                <span className="hidden group-has-[[data-task-active]]/model:inline">Downloading</span>
+                                {recommendedModels.includes(item.id) ? ' · Recommended' : ''}
                               </span>
+                              {warning && <Badge className="shrink-0 text-warning" variant="outline">Unverified</Badge>}
                             </label>}
                             <TaskButton api={api} object={name} start={() => downloadModel(api, item.id)}
                               taskIdentity={{ statePath: modelTaskPath(item.id), kind: 'modelDownload' }}
-                              alreadyAvailable={item.state === 'present'} variant="outline" size="sm" disabled={busyConfig}>
+                              alreadyAvailable={item.state === 'present'} variant="outline" size="sm" disabled={busyConfig}
+                              hideActionWhileActive failureMessage="The model download failed.">
                               Download
                             </TaskButton>
+                            {visible && warning && <p className="col-span-full text-xs text-warning">{warning}</p>}
                           </li>
                         );
                       })}
@@ -475,9 +488,14 @@ export function NewRunner({ api }: { api: ApiClient }) {
                       options={[{ value: 'fit-to-memory', label: 'Fit to memory' }, { value: 'offload-all', label: 'Offload all' }]} />
                     <Field>
                       <FieldLabel htmlFor="new-runner-port">Port</FieldLabel>
-                      <Input id="new-runner-port" type="number" min="1" max="65535"
-                        value={selection.port || ''} disabled={selection.portAuto}
+                      <Input id="new-runner-port" type={selection.portAuto ? 'text' : 'number'} min="1" max="65535"
+                        value={selection.portAuto ? 'Automatic' : selection.port || ''} disabled={selection.portAuto}
                         onChange={(event) => change({ port: event.currentTarget.valueAsNumber || 0 }, 300)} />
+                      <label className="flex items-center gap-2">
+                        <Checkbox className="size-[13px]" disabled={busyConfig} checked={selection.portAuto}
+                          onCheckedChange={(portAuto) => change({ portAuto })} />
+                        Choose an available port automatically
+                      </label>
                     </Field>
                   </FieldGroup>
                   <div className="flex flex-wrap items-center gap-2">
@@ -488,12 +506,14 @@ export function NewRunner({ api }: { api: ApiClient }) {
                           taskIdentity={{ statePath: runtimeTaskPath(item.key), kind: 'runtimeInstall' }}
                           alreadyAvailable={discovery.runtimes.some(({ id, installed }) => id === item.kind && installed)}
                           start={() => installRuntime(api, item.key)} variant="outline" size="sm"
+                          failureMessage="The runtime could not be installed." outputSource={operationLogSource('runtime', item.key)}
+                          onShowOutput={closeNewRunner}
                           disabled={busyConfig || !!item.unavailableReason || !!item.missingPrerequisites?.length}>
                           Install
                         </TaskButton>
                       </div>
                     ))}
-                    {!runtime?.installed && recommendedCandidate &&
+                    {!runtime?.installed && recommendedCandidate && (!runtimeCheckError || runtimeCheckError !== recommendedCandidate.unavailableReason) &&
                       (recommendedCandidate.unavailableReason || !!recommendedCandidate.missingPrerequisites?.length) &&
                       <span className="text-secondary-text">
                         {recommendedCandidate.unavailableReason || recommendedCandidate.missingPrerequisites?.join(', ')}
@@ -501,12 +521,9 @@ export function NewRunner({ api }: { api: ApiClient }) {
                     {!runtime?.installed && runtimeQuery.isSuccess && !recommendedCandidate &&
                       <span className="text-secondary-text">No recommended runtime is available.</span>}
                   </div>
-                  {variant?.error && <p role="alert" className="text-destructive">{variant.error}</p>}
-                  <label className="flex items-center gap-2">
-                    <Checkbox className="size-[13px]" disabled={busyConfig} checked={selection.portAuto}
-                      onCheckedChange={(portAuto) => change({ portAuto })} />
-                    Choose an available port automatically
-                  </label>
+                  {recommendedCandidate?.kind === 'litert' && runtimeCheckError && <InlineError message="LiteRT-LM did not pass its check."
+                    detail={runtimeCheckError} outputSource={operationLogSource('runtime', recommendedCandidate.key)} onShowOutput={closeNewRunner} />}
+                  {variant?.error && <InlineError message="The selected variant did not pass its check." detail={variant.error} />}
                   <AdvancedOptions options={options} selection={selection} filter={filter} onFilter={setFilter} onChange={change} disabled={busyConfig} />
                 </section>
               </fieldset>
@@ -528,8 +545,9 @@ export function NewRunner({ api }: { api: ApiClient }) {
                   </div>
                   <code className="break-all text-xs">{plan.displayCommand}</code>
                 </div>}
-                {!!plan?.warnings.length && <ul aria-label="Plan warnings" className="list-disc space-y-1 pl-4 text-warning">
-                  {plan.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+                {(verificationWarning || !!plan?.warnings.length) && <ul aria-label="Plan warnings" className="list-disc space-y-1 pl-4 text-warning">
+                  {verificationWarning && <li><strong>Unverified.</strong> {verificationWarning}</li>}
+                  {plan?.warnings.map((warning) => <li key={warning}>{warning}</li>)}
                 </ul>}
                 {!!plan?.blockers.length && <ul aria-label="Plan blockers" className="list-disc space-y-1 pl-4 text-destructive">
                   {plan.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}

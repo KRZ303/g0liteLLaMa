@@ -14,6 +14,10 @@ export function RunnerBadge({ value, kind }: { value: string; kind?: 'state' | '
     aria-label={`${kind === 'health' ? 'Health' : 'State'}: ${value}`}>{value}</Badge>;
 }
 
+export function RunnerSourceBadge() {
+  return <Badge variant="secondary" className="h-auto rounded-sm px-[5px] py-px text-[11px] font-normal">File-sourced</Badge>;
+}
+
 export function RunnerProgress({ api, actions, id }: { api: ApiClient; actions: RunnerActions; id: string }) {
   const operation = actions.operations.get(id);
   const task = actions.taskFor(id);

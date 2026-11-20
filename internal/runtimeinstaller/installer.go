@@ -70,6 +70,7 @@ type Candidate struct {
 	Backend              string   `json:"backend"`
 	Platform             string   `json:"platform"`
 	Version              string   `json:"version"`
+	ReleaseVersion       string   `json:"releaseVersion,omitempty"`
 	UpdateState          string   `json:"updateState"`
 	Label                string   `json:"label"`
 	TargetFolder         string   `json:"targetFolder"`
@@ -145,15 +146,21 @@ type Installer struct {
 	diagnosticMu        sync.Mutex
 	diagnostics         map[string]string
 	validationMu        sync.Mutex
-	validationCache     map[string]string
+	validationCache     map[string]liteRTValidation
 	// mutationMu serializes installs, selections, and deletions. operationMu
 	// guards short state transitions so read paths can run during installs.
 	mutationMu  sync.Mutex
 	operationMu sync.RWMutex
 }
 
+type liteRTValidation struct {
+	fingerprint string
+	err         error
+}
+
 const (
 	defaultOpenVINOPackageURL = "https://pypi.org/pypi/openvino"
+	managedLlamaVersion       = "v1.0.0"
 	managedLlamaRelease       = "b12359"
 	llamaReleaseMarker        = ".g0litellama-llama-release"
 	managedLiteRTVersion      = "0.19.2"
@@ -197,6 +204,7 @@ func (i *Installer) SelectedLiteRT(ctx context.Context) (ManagedLiteRT, error) {
 	if err != nil {
 		return ManagedLiteRT{}, err
 	}
+	ctx = platform.WithCommandLogSource(ctx, "runtime:"+def.Key)
 	if err := i.validateInstalledLiteRT(ctx, target); err != nil {
 		return ManagedLiteRT{}, fmt.Errorf("selected managed LiteRT runtime %q is invalid: %w", def.Key, err)
 	}
@@ -344,7 +352,7 @@ func New(config Config) *Installer {
 		syncDirectory:       syncDirectory,
 		liteRTCompatibility: append([]byte(nil), liteRTCompatibility...),
 		diagnostics:         make(map[string]string),
-		validationCache:     make(map[string]string),
+		validationCache:     make(map[string]liteRTValidation),
 	}
 }
 
@@ -377,10 +385,12 @@ func (i *Installer) Install(ctx context.Context, key string) (Candidate, error) 
 	if err != nil {
 		return Candidate{}, err
 	}
+	ctx = platform.WithCommandLogSource(ctx, "runtime:"+def.Key)
 	var diagnostic string
 	committed := false
 	switch def.Kind {
 	case KindLiteRT:
+		defer i.clearLiteRTValidation()
 		diagnostic, err = i.installLiteRT(ctx, def)
 		if err != nil {
 			return Candidate{}, err
@@ -429,6 +439,9 @@ func (i *Installer) Select(ctx context.Context, key string) (Candidate, error) {
 	if err != nil {
 		return Candidate{}, err
 	}
+	if def.Kind == KindLiteRT {
+		i.clearLiteRTValidation()
+	}
 	candidate, err := i.candidate(ctx, def, false)
 	if err != nil {
 		return Candidate{}, err
@@ -465,6 +478,9 @@ func (i *Installer) Delete(ctx context.Context, key string) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if def.Kind == KindLiteRT {
+		defer i.clearLiteRTValidation()
 	}
 	target := i.targetFolder(def)
 	for _, path := range []string{target, i.generationRoot(def)} {
@@ -621,7 +637,7 @@ func (i *Installer) validateLiteRT(ctx context.Context, target string, recordInt
 		"ai-edge-litert=" + managedLiteRTCoreVersion,
 		"sentencepiece=" + managedSentencePieceVersion,
 	}, "\n")
-	if strings.TrimSpace(output) != want {
+	if strings.TrimSpace(strings.ReplaceAll(output, "\r\n", "\n")) != want {
 		return fmt.Errorf("LiteRT-LM component versions are %q, want %q", strings.TrimSpace(output), want)
 	}
 	if recordIntegrity {
@@ -644,24 +660,33 @@ func liteRTPython(target string, goos string) string {
 }
 
 func (i *Installer) validateInstalledLiteRT(ctx context.Context, target string) error {
+	i.validationMu.Lock()
+	defer i.validationMu.Unlock()
 	fingerprint, err := i.liteRTValidationFingerprint(target)
 	if err != nil {
 		return err
 	}
-	i.validationMu.Lock()
-	defer i.validationMu.Unlock()
-	if i.validationCache[target] == fingerprint {
-		return nil
+	if cached, ok := i.validationCache[target]; ok && cached.fingerprint == fingerprint {
+		return cached.err
 	}
-	if err := i.validateLiteRT(ctx, target, false, liteRTStartupValidationTimeout); err != nil {
+	validationErr := i.validateLiteRT(ctx, target, false, liteRTStartupValidationTimeout)
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	fingerprint, err = i.liteRTValidationFingerprint(target)
+	currentFingerprint, err := i.liteRTValidationFingerprint(target)
 	if err != nil {
-		return err
+		return errors.Join(validationErr, err)
 	}
-	i.validationCache[target] = fingerprint
-	return nil
+	if currentFingerprint == fingerprint {
+		i.validationCache[target] = liteRTValidation{fingerprint: fingerprint, err: validationErr}
+	}
+	return validationErr
+}
+
+func (i *Installer) clearLiteRTValidation() {
+	i.validationMu.Lock()
+	clear(i.validationCache)
+	i.validationMu.Unlock()
 }
 
 func (i *Installer) liteRTValidationFingerprint(target string) (string, error) {
@@ -974,6 +999,7 @@ func (i *Installer) candidate(ctx context.Context, def Definition, validatedLite
 	if err := ctx.Err(); err != nil {
 		return Candidate{}, err
 	}
+	ctx = platform.WithCommandLogSource(ctx, "runtime:"+def.Key)
 	missing := []string{}
 	sourceURL := def.URL
 	target := i.targetFolder(def)
@@ -1018,9 +1044,11 @@ func (i *Installer) candidate(ctx context.Context, def Definition, validatedLite
 		missing = append(missing, unavailableReason)
 	}
 	_, version, _ := strings.Cut(def.Package, "==")
+	var releaseVersion string
 	updateState := "current"
 	if def.Kind == KindLlamaCPP {
 		version = managedLlamaRelease
+		releaseVersion = managedLlamaVersion
 		if installed && !i.llamaReleaseCurrent(target) {
 			updateState = "update-needed"
 		}
@@ -1036,6 +1064,7 @@ func (i *Installer) candidate(ctx context.Context, def Definition, validatedLite
 		Backend:              def.Backend,
 		Platform:             i.goos + "/" + i.goarch,
 		Version:              version,
+		ReleaseVersion:       releaseVersion,
 		UpdateState:          updateState,
 		Label:                def.Label,
 		TargetFolder:         i.targetFolder(def),
@@ -1380,9 +1409,9 @@ func (i *Installer) writeSelected(def Definition, target string) error {
 }
 
 func defaultRunCommand(ctx context.Context, path string, args []string, env []string) error {
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := platform.CommandContext(ctx, path, args...)
 	cmd.Env = append(os.Environ(), env...)
-	output, err := cmd.CombinedOutput()
+	output, err := platform.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
 	}
@@ -1390,9 +1419,9 @@ func defaultRunCommand(ctx context.Context, path string, args []string, env []st
 }
 
 func defaultInspectCommand(ctx context.Context, path string, args []string, env []string) (string, error) {
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := platform.CommandContext(ctx, path, args...)
 	cmd.Env = append(os.Environ(), env...)
-	output, err := cmd.CombinedOutput()
+	output, err := platform.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return string(output), fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
 	}

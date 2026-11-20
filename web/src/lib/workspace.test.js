@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 
 import {
   boundedAppend,
-  loadWorkspaceSnapshot,
   matchesLog,
   parseLeadingLogSeverity,
   redactCommandForDisplay,
@@ -69,33 +68,15 @@ describe('desktop workspace projections', () => {
       safeValue: 'visible',
     });
   });
+});
 
-  test('loads actual API shapes and preserves operational evidence', async () => {
-    const replies = {
-      '/g0litellama/v1/status': { state: 'available', persistence: 'sqlite' },
-      '/g0litellama/v1/state': { tasks: { items: { install: {
-        id: 'install', kind: 'runtimeInstall', status: 'failed', progress: { percent: 25, message: 'Installing' }, error: 'checksum mismatch',
-        events: [{ at: '2026-07-22T10:00:00Z', message: 'started' }], createdAt: '2026-07-22T09:59:00Z', updatedAt: '2026-07-22T10:00:00Z',
-      } } } },
-      '/g0litellama/v1/hardware': { os: 'darwin' },
-      '/g0litellama/v1/backend-readiness': {
-        backends: [{ runtime: 'llamacpp', backend: 'metal', state: 'likely', reason: 'Apple GPU detected', sources: ['hardware.gpus:apple'], doctorMessages: ['verify runtime'] }],
-        doctorMessages: ['run backend probes'],
-      },
-      '/g0litellama/v1/state/runners': { runners: [{
-        id: 'main', role: 'main', runtime: 'llamacpp', backend: 'metal', device: 'GPU.0', state: 'running', launch: true,
-        pid: 42, health: 'degraded', logSequence: 9, lastHealthCheck: '2026-07-22T10:00:00Z', healthFailures: 2,
-        restartPolicy: 'on-failure', restartAttempts: 1, lastError: 'probe timed out',
-      }], routes: { main: 'main' } },
-      '/g0litellama/v1/state/models': { models: [{ id: 'qwen', role: 'main', runtime: 'llamacpp', state: 'present', required: true }] },
-    };
-    const snapshot = await loadWorkspaceSnapshot({ request: (path) => Promise.resolve(replies[path]) });
-    expect(snapshot.readiness.backends[0]).toMatchObject({ runtime: 'llamacpp', backend: 'metal', state: 'likely' });
-    expect(snapshot.readiness.doctorMessages).toEqual(['run backend probes']);
-    expect(snapshot.tasks[0]).toMatchObject({ id: 'install', error: 'checksum mismatch', progress: { percent: 25, message: 'Installing' }, updatedAt: '2026-07-22T10:00:00Z' });
-    expect(snapshot.runners[0]).toMatchObject({ device: 'GPU.0', pid: 42, logSequence: 9, healthFailures: 2, restartPolicy: 'on-failure', restartAttempts: 1 });
-    expect(snapshot.models[0]).toMatchObject({ id: 'qwen', state: 'present' });
-  });
+test('model projection preserves a checksum mismatch and its actual digest', async () => {
+  const { modelsProjection } = await import('./workspace');
+  const base = { id: 'fixture', role: 'main', runtime: 'llamacpp', state: 'present', required: false };
+  const mismatch = /** @type {const} */ ({ ...base, verification: 'mismatch', actualSha256: 'f'.repeat(64) });
+  expect(modelsProjection({ models: [mismatch] })).toEqual([mismatch]);
+  expect(modelsProjection({ models: [{ ...base, verification: 'verified', actualSha256: 'unexpected' }] }))
+    .toEqual([{ ...base, verification: 'verified' }]);
 });
 
 test('model projection preserves optional, validated input modality metadata', async () => {

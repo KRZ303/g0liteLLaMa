@@ -304,6 +304,9 @@ func TestInstallLlamaFlattensCompanionLibrariesAndRecordsRelease(t *testing.T) {
 	if candidate.Version != managedLlamaRelease || candidate.UpdateState != "current" {
 		t.Fatalf("version/update = %q/%q, want %s/current", candidate.Version, candidate.UpdateState, managedLlamaRelease)
 	}
+	if candidate.ReleaseVersion != managedLlamaVersion {
+		t.Fatalf("release version = %q, want %q", candidate.ReleaseVersion, managedLlamaVersion)
+	}
 }
 
 func TestInstallLlamaReplacesExistingRuntimeAfterSuccessfulExtract(t *testing.T) {
@@ -664,6 +667,77 @@ func TestValidateLiteRTAllowsColdStartBeyondThreeSeconds(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("inspect calls = %d, want 2", calls)
+	}
+}
+
+func TestValidateLiteRTWindowsComponentVersionsUseCRLF(t *testing.T) {
+	target := t.TempDir()
+	contract, source, _ := testLiteRTCompatibilityContract(t)
+	writeLiteRTEngineFixture(t, target, source)
+	if err := recordLiteRTIntegrity(target, contract); err != nil {
+		t.Fatal(err)
+	}
+	installer := New(Config{
+		GOOS:                "windows",
+		GOARCH:              "amd64",
+		LiteRTCompatibility: contract,
+		InspectCommand: func(ctx context.Context, path string, args []string, env []string) (string, error) {
+			output, err := validLiteRTInspectCommand(ctx, path, args, env)
+			return strings.ReplaceAll(output, "\n", "\r\n"), err
+		},
+	})
+	if err := installer.validateLiteRT(t.Context(), target, false, liteRTInstallValidationTimeout); err != nil {
+		t.Fatalf("validate Windows runtime: %v", err)
+	}
+}
+
+func TestListCachesFailedLiteRTValidation(t *testing.T) {
+	definition := Definition{
+		Key: "litert-test", Kind: KindLiteRT, Folder: "test", PlatformOS: "windows", PlatformArch: "amd64",
+	}
+	checks := 0
+	installer := New(Config{
+		Root: t.TempDir(), GOOS: "windows", GOARCH: "amd64",
+		Definitions: []Definition{definition},
+		InspectCommand: func(ctx context.Context, path string, args []string, env []string) (string, error) {
+			if len(args) == 1 && args[0] == "--version" {
+				checks++
+				return validLiteRTInspectCommand(ctx, path, args, env)
+			}
+			return "", errors.New("components could not be read")
+		},
+	})
+	target := installer.targetFolder(definition)
+	if err := os.MkdirAll(filepath.Join(target, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	list := func() {
+		t.Helper()
+		candidates, err := installer.List(t.Context())
+		if err != nil || len(candidates) != 1 {
+			t.Fatalf("list runtimes = %#v, %v", candidates, err)
+		}
+		if got := candidates[0]; got.Installed || !strings.Contains(got.Diagnostic, "components could not be read") {
+			t.Fatalf("invalid runtime = %#v", got)
+		}
+	}
+	list()
+	list()
+	if checks != 1 {
+		t.Fatalf("LiteRT checks = %d, want 1", checks)
+	}
+	if err := os.WriteFile(filepath.Join(target, "bin", "litert-lm.exe"), []byte("updated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list()
+	if checks != 2 {
+		t.Fatalf("checks after fingerprint changed = %d, want 2", checks)
+	}
+	if _, err := installer.Select(t.Context(), definition.Key); err == nil {
+		t.Fatal("selected an invalid runtime")
+	}
+	if checks != 3 {
+		t.Fatalf("checks after selection attempt = %d, want 3", checks)
 	}
 }
 

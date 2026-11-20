@@ -28,6 +28,7 @@ import (
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/server"
+	"g0litellama/internal/serviceconfig"
 	"g0litellama/internal/store"
 	"g0litellama/internal/supervisor"
 	"g0litellama/internal/supervisoradapter"
@@ -69,6 +70,8 @@ func SelectMode(headless bool, desktop bool) (Mode, error) {
 type Config struct {
 	// Mode selects the boot shape; empty means ModeHeadless.
 	Mode Mode
+	// ServiceFile supplies the headless listener and declared runners.
+	ServiceFile string
 	// Addr is the listen address.
 	Addr string
 	// AppRoot overrides G0LITELLAMA_HOME.
@@ -127,6 +130,24 @@ func Boot(ctx context.Context, cfg Config) error {
 	if cfg.Mode == ModeDesktopService {
 		cfg.LaunchRuntime = false
 	}
+	var serviceFile *serviceconfig.File
+	if cfg.ServiceFile != "" {
+		if cfg.Mode != ModeHeadless {
+			return errors.New("a service configuration requires headless mode")
+		}
+		file, err := serviceconfig.Open(cfg.ServiceFile)
+		if err != nil {
+			return fmt.Errorf("read service configuration: %w", err)
+		}
+		if err := validateServiceSettings(file.Config); err != nil {
+			return err
+		}
+		serviceFile = &file
+		cfg.Addr = file.Config.Listen.Address
+		cfg.AllowUnsafeBind = true
+		cfg.LaunchRuntime = false
+		cfg.ImportModel = true
+	}
 	if err := ValidateListenAddr(cfg.Addr, cfg.AllowUnsafeBind, cfg.AllowEphemeralPort); err != nil {
 		return err
 	}
@@ -149,14 +170,9 @@ func Boot(ctx context.Context, cfg Config) error {
 		cfg.ModelFile = artifacts.defaultModelFile
 	}
 	followRuntimeSelection := strings.TrimSpace(cfg.RuntimeExe) == ""
-	if cfg.LaunchRuntime && followRuntimeSelection {
-		cfg.RuntimeExe, err = selectedLiteRTExecutableResult(artifacts.runtimeInstaller, startupRuntimeInspectionTimeout)
-		if err != nil {
-			return fmt.Errorf("resolve selected managed LiteRT runtime: %w", err)
-		}
-	}
 	return runConfiguredApplication(ctx, cfg.Addr, applicationOptions{
 		mode:                   cfg.Mode,
+		serviceFile:            serviceFile,
 		artifacts:              artifacts,
 		upstream:               cfg.Upstream,
 		launchRuntime:          cfg.LaunchRuntime,
@@ -179,6 +195,7 @@ func Boot(ctx context.Context, cfg Config) error {
 }
 
 type applicationOptions struct {
+	serviceFile            *serviceconfig.File
 	mode                   Mode
 	artifacts              applicationArtifacts
 	upstream               string
@@ -207,8 +224,10 @@ type applicationOptions struct {
 }
 
 func runConfiguredApplication(ctx context.Context, addr string, options applicationOptions) error {
+	logs := server.NewLogBroadcaster(server.ActivityLogCapacity)
+	ctx = platform.WithCommandLogs(ctx, logs.CommandWriter)
 	if options.launchRuntime && options.followRuntimeSelection {
-		selected, err := selectedLiteRTExecutableResult(options.artifacts.runtimeInstaller, startupRuntimeInspectionTimeout)
+		selected, err := selectedLiteRTExecutableResult(ctx, options.artifacts.runtimeInstaller, startupRuntimeInspectionTimeout)
 		if err != nil {
 			return fmt.Errorf("resolve selected managed LiteRT runtime: %w", err)
 		}
@@ -230,26 +249,16 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 	if err != nil {
 		return fmt.Errorf("open %s persistence: %w", options.mode, err)
 	}
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return errors.Join(fmt.Errorf("listen on %s: %w", addr, err), commandBusCloser.Close())
-	}
-	defer listener.Close()
-	if options.mode == ModeDesktopService {
-		if err := validateDesktopDevOriginHost(options.desktopDevOrigin, desktopBaseURL(listener)); err != nil {
-			return errors.Join(err, commandBusCloser.Close())
-		}
-	}
 	runCtx, cancel := context.WithCancel(ctx)
-	logs := server.NewLogBroadcaster(512)
 	statusEvents := server.NewStatusBroadcaster()
 	modelCatalog := options.artifacts.modelCatalog
 	stdoutTee, stderrTee := terminalLogTees(options.mode, emitReadiness)
-	startDefaultRunner := shouldStartDefaultRunner(options.mode)
+	startDefaultRunner := options.serviceFile == nil && shouldStartDefaultRunner(options.mode)
 	var supervisorLogf func(string, ...any)
 	if options.mode == ModeHeadless {
 		supervisorLogf = log.Printf
 	}
+	registryPersistence := persistRunnerRegistry(commandBus)
 	runtimeSupervisor := supervisor.New(supervisor.Config{
 		DefaultLiteRT: supervisor.LiteRTConfig{
 			Launch:     options.launchRuntime,
@@ -263,6 +272,8 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 			Verbose:    options.runtimeVerbose,
 		},
 		DisableDefaultLiteRT: !startDefaultRunner,
+		ServiceMode:          options.serviceFile != nil,
+		ServiceListenAddr:    addr,
 		Logs:                 logs,
 		StdoutTee:            stdoutTee,
 		StderrTee:            stderrTee,
@@ -271,12 +282,43 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 		OnStatusChange: func(supervisor.Snapshot) {
 			statusEvents.Publish()
 		},
+		PersistFirstHealthy: func(registry supervisor.RunnerRegistry) error {
+			return registryPersistence.Save(runCtx, registry)
+		},
 		Logf:             supervisorLogf,
 		RunnerRuntimeDir: filepath.Join(options.artifacts.root, "runtime", "runners"),
 		LiteRTCacheDir:   litert.CacheDir(options.artifacts.home.SavedLiteRTCache()),
 		LlamaCacheDir:    options.artifacts.home.SavedLlamaCache(),
 	})
-	restoreIssues := restoreRunnerRegistry(runtimeSupervisor, commandBus.State().RunnerRegistry, startDefaultRunner)
+	var serviceRegistry supervisor.RunnerRegistry
+	if options.serviceFile != nil {
+		serviceRegistry, err = reconcileServiceRegistry(runCtx, *options.serviceFile, options.artifacts, runtimeSupervisor, commandBus.State().RunnerRegistry)
+		if err != nil {
+			return errors.Join(fmt.Errorf("prepare service runners: %w", err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+		}
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return errors.Join(fmt.Errorf("listen on %s: %w", addr, err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+	}
+	defer listener.Close()
+	if options.mode == ModeDesktopService {
+		if err := validateDesktopDevOriginHost(options.desktopDevOrigin, desktopBaseURL(listener)); err != nil {
+			return errors.Join(err, closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+		}
+	}
+	var restoreIssues []supervisor.RestoreIssue
+	if options.serviceFile == nil {
+		restoreIssues = restoreRunnerRegistry(runtimeSupervisor, commandBus.State().RunnerRegistry, startDefaultRunner)
+	} else {
+		restoreIssues = runtimeSupervisor.RestoreRegistry(serviceRegistry)
+		if err := initializeServiceSettings(runCtx, commandBus, options.serviceFile.Config); err != nil {
+			return errors.Join(fmt.Errorf("seed service settings: %w", err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+		}
+		if err := registryPersistence.Save(runCtx, runtimeSupervisor.RunnerRegistry()); err != nil {
+			return errors.Join(fmt.Errorf("save service runner registry: %w", err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+		}
+	}
 	if !emitReadiness {
 		logRestoreIssues(restoreIssues)
 	}
@@ -296,17 +338,17 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 	}
 	upstreamProxy.SetRunnerTargetResolver(proxyTargetResolver(runtimeSupervisor))
 
-	registryPersistence := persistRunnerRegistry(commandBus)
 	runtimeController := supervisoradapter.NewRuntimeController(runtimeSupervisor).WithRegistryPersistence(registryPersistence)
-	liteRTDefaults := liteRTDefaultsResolver(options.artifacts.runtimeInstaller, options.followRuntimeSelection, options.runtimeExe, options.modelFile)
+	liteRTDefaults := liteRTDefaultsResolver(runCtx, options.artifacts.runtimeInstaller, options.followRuntimeSelection, options.runtimeExe, options.modelFile)
 	runnerController := supervisoradapter.NewRunnerController(runtimeSupervisor, liteRTDefaults).WithRegistryPersistence(registryPersistence)
 	runtimeInstaller := options.artifacts.runtimeInstaller
 	backendOverrides := control.NewBackendOverrides(options.artifacts.backendConfigPath, commandBus)
 	maintenance := control.NewMaintenanceService(control.MaintenanceOptions{
-		CommandBus:        commandBus,
-		BackendConfigPath: options.artifacts.backendConfigPath,
-		ModelCatalog:      modelCatalog,
-		RunnerController:  runnerController,
+		CommandBus:          commandBus,
+		BackendConfigPath:   options.artifacts.backendConfigPath,
+		ModelCatalog:        modelCatalog,
+		RunnerController:    runnerController,
+		ResetRunnerRegistry: runnerController.ResetRunnerRegistry,
 	})
 	benchmarkService := benchmark.NewService(nil)
 	backendProber := backendprobe.New(backendprobe.Config{
@@ -320,9 +362,8 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 			if err != nil {
 				return backendprobe.ManagedRuntime{}, err
 			}
-			_, model := liteRTDefaults()
 			return backendprobe.ManagedRuntime{
-				Executable: selected.Executable, Model: model, ModelID: options.modelID, Identity: selected.Identity,
+				Executable: selected.Executable, Model: options.modelFile, ModelID: options.modelID, Identity: selected.Identity,
 			}, nil
 		},
 	})
@@ -394,7 +435,7 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 	if options.mode == ModeDesktopService && options.desktopDevOrigin != "" {
 		allowedOrigins = []string{options.desktopDevOrigin}
 	}
-	apiServer := server.New(server.Options{
+	apiOptions := server.Options{
 		Proxy:             upstreamProxy,
 		RuntimeController: runtimeController,
 		RunnerController:  runnerController,
@@ -434,6 +475,7 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 			request server.MultimodalRunRequest,
 		) (server.MultimodalRunResponse, error) {
 			config := runtimeSupervisor.DefaultLiteRTConfig()
+			ctx = platform.WithCommandLogSource(ctx, "runner:"+supervisor.DefaultMainRunnerID)
 			return server.RunLiteRTMultimodal(ctx, server.LiteRTMultimodalConfig{
 				RuntimeExe:       config.Executable,
 				ModelFile:        config.ModelFile,
@@ -443,7 +485,12 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 				CacheDir:         litert.CacheDir(options.artifacts.home.SavedLiteRTCache()),
 			}, request)
 		},
-	})
+	}
+	if options.serviceFile != nil {
+		apiOptions.AccessPolicy = options.serviceFile.Config.Policy
+		apiOptions.FileRunners = fileRunnerSource(*options.serviceFile, options.artifacts, runtimeSupervisor)
+	}
+	apiServer := server.New(apiOptions)
 	httpServer := &http.Server{
 		BaseContext:       func(net.Listener) context.Context { return runCtx },
 		Handler:           apiServer.Handler(),
@@ -516,6 +563,10 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 				startDefaultRunnerFunc()
 			}()
 		}
+	}
+
+	if options.serviceFile != nil {
+		lifecycle.runnerStartDone = startServiceRunners(runCtx, runtimeSupervisor, options.serviceFile.Config.Runners)
 	}
 
 	if options.embedded && options.onListening != nil {

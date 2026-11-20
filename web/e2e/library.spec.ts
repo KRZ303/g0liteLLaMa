@@ -19,13 +19,14 @@ const defaultRerank = { ...onlineModel, id: 'fixture-rerank', filename: 'Fixture
 const defaultModels = [onlineModel.id, defaultEmbedding.id, defaultRerank.id];
 const llamaCPU = {
   key: 'linux-cpu', kind: 'llamacpp', backend: 'cpu', label: 'Linux CPU',
-  platform: 'linux/amd64', version: 'fixture', installed: true, selected: true, recommended: true,
+  platform: 'linux/amd64', version: 'b12359', releaseVersion: 'v1.0.0', installed: true, selected: true, recommended: true,
   targetFolder: '/fixture/runtimes/linux-cpu',
 };
 const llamaVulkan = { ...llamaCPU, key: 'linux-vulkan', label: 'Linux Vulkan', backend: 'vulkan', selected: false, recommended: false };
 const llamaCUDA = { ...llamaCPU, key: 'linux-cuda', label: 'Linux CUDA', backend: 'cuda', installed: false, selected: false, recommended: false };
 const liteRT = {
   ...llamaCPU, key: 'linux-litert', kind: 'litert', label: 'LiteRT Linux', installed: true, selected: true, recommended: true,
+  version: '0.19.2', releaseVersion: undefined,
 };
 const runner = {
   id: 'fixture-model-runner', runtime: 'litert', backend: 'cpu', role: 'main', modelId: onlineModel.id,
@@ -38,9 +39,9 @@ async function action(page: Page, origin: string, type: string, payload: Record<
   return await response.json() as { actionId: string; revision: number };
 }
 
-async function task(page: Page, origin: string, taskId: string, kind: string, statePath: string, message: string) {
+async function task(page: Page, origin: string, taskId: string, kind: string, statePath: string, message: string, percent = 42) {
   await action(page, origin, 'task:create', { taskId, kind, statePath, status: 'running' });
-  return action(page, origin, 'task:progress', { taskId, progress: { percent: 42, message } });
+  return action(page, origin, 'task:progress', { taskId, progress: { percent, message } });
 }
 
 async function capture(page: Page, name: string) {
@@ -108,8 +109,10 @@ test('groups Linux candidates, selects an installed variant, and reports a runti
   const lite = runtime(page, 'LiteRT-LM');
   await expect(llama.getByRole('article', { name: /^Linux / })).toHaveCount(3);
   await expect(candidate(llama, 'Linux CPU')).toContainText('Recommended');
+  await expect(candidate(llama, 'Linux CPU').getByText('linux/amd64 · v1.0.0 (b12359)', { exact: true })).toBeVisible();
   await expect(lite.getByText('uv · Downloaded on the first LiteRT-LM install', { exact: true })).toBeVisible();
   const absent = candidate(lite, unavailable.label);
+  await expect(absent.getByText('linux/amd64 · 0.19.2', { exact: true })).toBeVisible();
   await expect(absent).toContainText('Unavailable');
   await expect(absent).toContainText('Requires glibc 2.27 or later.');
   await expect(button(absent, 'Install')).toHaveCount(0);
@@ -137,6 +140,118 @@ test('groups Linux candidates, selects an installed variant, and reports a runti
   await button(confirm, 'Cancel').click();
   await expect(confirm).toBeHidden();
   await capture(page, 'runtime-candidates.png');
+});
+
+test('rounds runtime task progress and retains a failed install on its entry after navigation', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await page.route(native(core.origin, '/runtime-installs'), (route) =>
+    route.fulfill({ json: { candidates: [llamaCPU, llamaCUDA], uvState: 'path' } }));
+  const taskId = 'library-runtime-failed-install';
+  await page.route(native(core.origin, '/runtime-installs/linux-cuda/install'), async (route) => {
+    const result = await task(page, core.origin, taskId, 'runtimeInstall', 'runtimeInstalls.linux-cuda', 'Unpacking fixture CUDA runtime', 9.0012);
+    await route.fulfill({ status: 202, json: { ...result, taskId } });
+  });
+  await page.goto(`${core.origin}/library/runtimes`);
+  const cuda = candidate(runtime(page, 'llama.cpp'), llamaCUDA.label);
+  await button(cuda, 'Install').click();
+  await expect(cuda.getByText('9% · Unpacking fixture CUDA runtime', { exact: true })).toBeVisible();
+  await expect(cuda).not.toContainText('9.0012%');
+  const error = 'The fixture CUDA archive could not be unpacked.';
+  await action(page, core.origin, 'task:fail', { taskId, error });
+  await expect(cuda).toContainText('The runtime installation failed.');
+  await expect(cuda).toContainText(error);
+
+  const rail = page.getByRole('navigation', { name: 'Workspace', exact: true });
+  await rail.getByRole('link', { name: 'Chat', exact: true }).click();
+  await rail.getByRole('link', { name: 'Library', exact: true }).click();
+  await expect(page).toHaveURL(`${core.origin}/library/runtimes`);
+  await expect(cuda).toContainText(error);
+  await button(cuda, 'Show output').click();
+  const activityPanel = page.getByRole('region', { name: 'Activity', exact: true });
+  await expect(activityPanel.getByRole('tab', { name: 'Logs' })).toHaveAttribute('aria-selected', 'true');
+  await expect(activityPanel.getByRole('combobox', { name: 'Source' })).toHaveValue('runtime:linux-cuda');
+  await button(cuda, 'Dismiss error').click();
+  await expect(cuda).not.toContainText(error);
+  await expect(button(cuda, 'Install')).toBeEnabled();
+  await rail.getByRole('link', { name: 'Chat', exact: true }).click();
+  await rail.getByRole('link', { name: 'Library', exact: true }).click();
+  await expect(cuda).toBeVisible();
+  await expect(cuda).not.toContainText(error);
+});
+
+test('keeps a failed runtime removal in the confirmation, candidate, and toast', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const fixture = { ...llamaVulkan, key: 'linux-vulkan-removal' };
+  await page.route(native(core.origin, '/runtime-installs'), (route) =>
+    route.fulfill({ json: { candidates: [fixture], uvState: 'path' } }));
+  const taskId = 'library-runtime-failed-removal';
+  await page.route(native(core.origin, `/runtime-installs/${fixture.key}`), async (route) => {
+    expect(route.request().method()).toBe('DELETE');
+    const result = await task(page, core.origin, taskId, 'runtimeDelete', `runtimeInstalls.${fixture.key}`, 'Removing fixture runtime');
+    await route.fulfill({ status: 202, json: { ...result, taskId } });
+  });
+  await page.goto(`${core.origin}/library/runtimes`);
+  const vulkan = candidate(runtime(page, 'llama.cpp'), fixture.label);
+  await button(vulkan, 'Remove').click();
+  const confirm = page.getByRole('dialog', { name: `Remove ${fixture.label}?`, exact: true });
+  const accepted = page.waitForResponse(native(core.origin, `/runtime-installs/${fixture.key}`));
+  await button(confirm, 'Remove runtime').click();
+  expect((await accepted).status()).toBe(202);
+  await expect(button(confirm, 'Remove runtime')).toBeDisabled();
+  const error = 'The fixture runtime folder could not be removed.';
+  await action(page, core.origin, 'task:fail', { taskId, error });
+  await expect(confirm.getByRole('alert')).toContainText('The runtime removal failed.');
+  await expect(confirm.getByRole('alert')).toContainText(error);
+  await expect(button(confirm, 'Show output')).toBeVisible();
+  const toast = page.locator('[data-sonner-toast]').filter({ hasText: `${fixture.label} task failed.` });
+  await button(toast, 'Show output').click();
+  await expect(confirm).toBeHidden();
+  const activityPanel = page.getByRole('region', { name: 'Activity', exact: true });
+  await expect(activityPanel.getByRole('tab', { name: 'Logs' })).toHaveAttribute('aria-selected', 'true');
+  await expect(activityPanel.getByRole('combobox', { name: 'Source' })).toHaveValue(`runtime:${fixture.key}`);
+  await expect(vulkan.getByRole('alert')).toContainText(error);
+});
+
+test('opens output for runtime check and backend probe failures', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const check = { ...liteRT, key: 'fixture-check', label: 'Fixture failed check', installed: false,
+    selected: false, updateState: 'update-needed', diagnostic: 'Fixture runtime version check failed.' };
+  await page.route(native(core.origin, '/runtime-installs'), (route) =>
+    route.fulfill({ json: { candidates: [liteRT, check], uvState: 'path' } }));
+  await page.route(native(core.origin, '/backend-readiness'), (route) => route.fulfill({ json: {
+    revision: 1, backends: [{ runtime: 'litert', backend: 'gpu', detectedState: 'likely', effectiveState: 'likely',
+      probeState: 'unknown', operatorOverride: 'default', sources: [] }],
+  } }));
+  const taskId = 'library-failed-gpu-probe';
+  await page.route(native(core.origin, '/backend-probes'), async (route) => {
+    const result = await task(page, core.origin, taskId, 'backendProbe', 'backendProbes', 'Running fixture GPU probe');
+    await route.fulfill({ status: 202, json: { ...result, taskId } });
+  });
+  await page.goto(`${core.origin}/library/runtimes`);
+  const lite = runtime(page, 'LiteRT-LM');
+  const activityBar = page.getByRole('button', { name: /^Activity\b/ });
+  const activityPanel = page.getByRole('region', { name: 'Activity', exact: true });
+  const source = activityPanel.getByRole('combobox', { name: 'Source' });
+  const toasts = page.locator('[data-sonner-toast]');
+  await expect(candidate(lite, check.label).getByRole('alert')).toContainText(check.diagnostic);
+  await button(toasts.filter({ hasText: `${check.label} check failed.` }), 'Show output').click();
+  await expect(source).toHaveValue(`runtime:${check.key}`);
+  await activityBar.click();
+  await button(candidate(lite, check.label), 'Show output').click();
+  await expect(source).toHaveValue(`runtime:${check.key}`);
+  await activityBar.click();
+
+  const gpu = backend(lite, 'GPU');
+  await button(gpu, 'Probe').click();
+  await expect(gpu.getByRole('progressbar')).toBeVisible();
+  const error = 'Fixture GPU probe failed.';
+  await action(page, core.origin, 'task:fail', { taskId, error });
+  await expect(gpu.getByRole('alert')).toContainText(error);
+  await button(toasts.filter({ hasText: 'LiteRT-LM GPU probe task failed.' }), 'Show output').click();
+  await expect(source).toHaveValue('probe:gpu');
+  await activityBar.click();
+  await button(gpu, 'Show output').click();
+  await expect(source).toHaveValue('probe:gpu');
 });
 
 test('probes one backend, applies each revisioned override, and offers the probed backend in New runner', async ({ page, core }) => {
@@ -203,12 +318,20 @@ test('probes one backend, applies each revisioned override, and offers the probe
   await expect(gpuRow.getByRole('progressbar')).toHaveAttribute('value', '42');
   await expect(gpuRow).toContainText('Running fixture GPU probe');
   expect(probes).toEqual([{ managed: [{ runtime: 'litert', backend: 'gpu' }] }]);
+  const rail = page.getByRole('navigation', { name: 'Workspace', exact: true });
+  await rail.getByRole('link', { name: 'Chat', exact: true }).click();
+  await rail.getByRole('link', { name: 'Library', exact: true }).click();
+  await expect(page).toHaveURL(`${core.origin}/library/runtimes`);
+  await expect(lite.getByRole('progressbar')).toHaveAttribute('value', '42');
+  await expect(lite).toContainText('Running fixture GPU probe');
+  await expect(button(gpuRow, 'Probe')).toBeDisabled();
   gpu.probeState = 'available';
   gpu.effectiveState = 'available';
   gpu.probeDetail = 'Fixture GPU probe passed';
   revision += 1;
   await action(page, core.origin, 'task:complete', { taskId, summary: 'Fixture GPU probe passed' });
   await expect(gpuRow).toContainText(/Probe\s+available/i);
+  await button(gpuRow, 'Evidence and recovery').click();
   await expect(gpuRow).toContainText(gpu.probeDetail);
 
   async function setOverride(label: string) {
@@ -309,13 +432,23 @@ test('downloads only missing defaults and keeps model state, source, and delete 
   ]));
   await expect(button(recommended, 'Download recommended')).toBeDisabled();
 
-  const completed = 'Fixture transfer verified';
-  for (const item of [defaultEmbedding, defaultRerank]) {
-    models = models.map((model) => model.id === item.id ? { ...model, state: 'present' } : model);
-    await action(page, core.origin, 'task:complete', { taskId: `download-${item.id}`, summary: completed });
-  }
+  await page.getByLabel('State', { exact: true }).selectOption('downloading');
+  models = models.map((model) => model.id === defaultEmbedding.id ? { ...model, state: 'present' } : model);
+  await action(page, core.origin, 'task:complete', { taskId: `download-${defaultEmbedding.id}`, summary: 'Fixture transfer verified' });
+  await expect(embedding).toHaveCount(0);
+  await expect(page.getByText(`${defaultEmbedding.filename} task completed.`, { exact: true })).toBeVisible();
+
+  const rail = page.getByRole('navigation', { name: 'Workspace', exact: true });
+  await rail.getByRole('link', { name: 'Chat', exact: true }).click();
+  await expect(page).toHaveURL(`${core.origin}/chat`);
+  models = models.map((model) => model.id === defaultRerank.id ? { ...model, state: 'present' } : model);
+  await action(page, core.origin, 'task:complete', { taskId: `download-${defaultRerank.id}`, summary: 'Fixture transfer verified' });
+  const rerankNotice = page.getByText(`${defaultRerank.filename} task completed.`, { exact: true });
+  await expect(rerankNotice).toBeVisible();
+  await rail.getByRole('link', { name: 'Library', exact: true }).click();
   await expect(recommended).toHaveCount(0);
-  const note = embedding.getByText(completed, { exact: true });
+  await expect(rerankNotice).toHaveCount(1);
+  const note = embedding.getByText('Download completed.', { exact: true });
   await expect(note).toBeVisible();
   await expect(note).toHaveCount(0, { timeout: 12_000 });
   await expect(button(embedding, 'Delete')).toBeEnabled();
@@ -346,4 +479,34 @@ test('downloads only missing defaults and keeps model state, source, and delete 
   await button(failure, 'Cancel').click();
   expect((await cancelled).ok()).toBe(true);
   await expect(button(failure, 'Retry')).toBeEnabled();
+});
+
+test('shows catalog error details and marks a complete mismatched model as downloaded', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await page.route(native(core.origin, '/state/runners'), (route) => route.fulfill({ json: { runners: [] } }));
+  const detail = [
+    'The fixture catalog is unavailable.',
+    'The request reached the fixture server.',
+    'The transfer ended before data arrived.',
+    'Retry to read the fixture inventory.',
+  ].join('\n');
+  let fail = true;
+  await page.route(native(core.origin, '/models'), (route) => fail
+    ? route.fulfill({ status: 403, json: { error: { message: detail } } })
+    : route.fulfill({ json: { models: [{ ...onlineModel, verification: 'mismatch', actualSha256: 'a'.repeat(64) }] } }));
+  await page.goto(`${core.origin}/library/models`);
+  const alert = page.getByRole('alert').filter({ hasText: 'The model catalog could not be loaded.' });
+  await expect(alert).toContainText(detail);
+  const serverText = alert.getByText(detail, { exact: true });
+  await expect(serverText).toHaveCSS('-webkit-line-clamp', '3');
+  await button(alert, 'Show more').click();
+  await expect(serverText).toHaveCSS('-webkit-line-clamp', 'none');
+  fail = false;
+  await button(page, 'Retry').click();
+  const row = modelRow(page, onlineModel.filename);
+  await expect(row.getByText('Downloaded', { exact: true })).toBeVisible();
+  await expect(row.getByText('Unverified', { exact: true })).toBeVisible();
+  await expect(row).toContainText('This file differs from the pinned checksum. The publisher can have replaced it.');
+  await expect(button(row, 'Download again')).toBeEnabled();
+  await expect(button(row, 'Delete')).toBeEnabled();
 });

@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"g0litellama/internal/litert"
 	"g0litellama/internal/platform"
+	"g0litellama/internal/redact"
 	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/runtimeinstaller"
 )
@@ -154,6 +154,7 @@ func (p *Prober) runManaged(ctx context.Context, probe ManagedProbe, markFailed 
 	if runtimeName != "litert" || requestedBackend != backend || !runtimeconfig.KnownBackend(runtimeName, backend) {
 		return fmt.Errorf("managed probe does not support %s/%s", runtimeName, backend)
 	}
+	ctx = platform.WithCommandLogSource(ctx, "probe:"+backend)
 	fail := func(err error) error {
 		if clearErr := runtimeconfig.ClearAuthoritativeBackendResult(p.backendConfigPath, runtimeName, backend); clearErr != nil {
 			return errors.Join(err, fmt.Errorf("clear failed managed probe evidence: %w", clearErr))
@@ -219,7 +220,7 @@ func (p *Prober) runManaged(ctx context.Context, probe ManagedProbe, markFailed 
 	if !modelMatches {
 		importOutput, importErr := p.runRuntimeCommand(commandCtx, runtimeinstaller.KindLiteRT, executable, []string{"import", model, modelID})
 		if importErr != nil {
-			cleanupErr := p.cleanupProbeModel(executable, modelID)
+			cleanupErr := p.cleanupProbeModel(ctx, executable, modelID)
 			if ctxErr := commandCtx.Err(); ctxErr != nil {
 				return errors.Join(ctxErr, cleanupErr)
 			}
@@ -307,12 +308,12 @@ func (p *Prober) runManagedInference(ctx context.Context, executable string, arg
 	return output, err
 }
 
-func (p *Prober) cleanupProbeModel(executable, modelID string) error {
+func (p *Prober) cleanupProbeModel(ctx context.Context, executable, modelID string) error {
 	timeout := p.commandTimeout
 	if timeout <= 0 || timeout > 30*time.Second {
 		timeout = 30 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	output, err := p.runRuntimeCommand(ctx, runtimeinstaller.KindLiteRT, executable, []string{"delete", modelID})
 	if err != nil {
@@ -381,6 +382,7 @@ func (p *Prober) runOne(ctx context.Context, probe Probe, markFailed bool) error
 	if len(probe.Command) == 0 {
 		return fmt.Errorf("probe command is empty")
 	}
+	ctx = platform.WithCommandLogSource(ctx, diagnosticLogSource(probe))
 	ctx, cancel := p.commandContext(ctx)
 	defer cancel()
 	output, err := p.runRuntimeCommand(ctx, runtimeinstaller.Kind(strings.ToLower(strings.TrimSpace(probe.Runtime))), probe.Command[0], probe.Command[1:])
@@ -408,6 +410,19 @@ func (p *Prober) runOne(ctx context.Context, probe Probe, markFailed bool) error
 		Model:   probe.Model,
 		Output:  output,
 	})
+}
+
+func diagnosticLogSource(probe Probe) string {
+	backend := runtimeconfig.CanonicalBackend(probe.Backend)
+	if runtimeconfig.KnownBackend("litert", backend) || runtimeconfig.KnownBackend("llamacpp", backend) {
+		return "probe:" + backend
+	}
+	if len(probe.Backend) > 256 || strings.ContainsAny(probe.Backend, "\r\n") {
+		return "probe:[source omitted]"
+	}
+	_, argumentSecrets := redact.CommandArgs(probe.Command[1:])
+	secrets := append(redact.EnvironmentSecrets(os.Environ()), argumentSecrets...)
+	return "probe:" + runtimeconfig.CanonicalBackend(redact.Secrets(probe.Backend, secrets...))
 }
 
 func (p *Prober) commandContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -451,14 +466,14 @@ func (p *Prober) runRuntimeCommand(ctx context.Context, kind runtimeinstaller.Ki
 	if p.runCommand != nil {
 		return p.runCommand(ctx, exe, args)
 	}
-	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd := platform.CommandContext(ctx, exe, args...)
 	switch kind {
 	case runtimeinstaller.KindLiteRT:
 		platform.SetCommandEnv(cmd, platform.LiteRTCacheEnv, p.liteRTCacheDir)
 	case runtimeinstaller.KindLlamaCPP:
 		platform.SetCommandEnv(cmd, platform.LlamaCacheEnv, p.llamaCacheDir)
 	}
-	output, err := cmd.CombinedOutput()
+	output, err := platform.CombinedOutput(ctx, cmd)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return string(output), ctxErr
 	}

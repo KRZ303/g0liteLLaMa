@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"runtime"
 	"time"
@@ -13,8 +14,15 @@ var (
 	interruptStartedProcess = interruptManagedProcess
 	killStartedProcess      = killManagedProcess
 	stopGracePeriod         = runnerStopGracePeriod
-	stopPostKillWait        = time.Second
+	stopPostKillWait        = postKillWaitForOS(runtime.GOOS)
 )
+
+func postKillWaitForOS(goos string) time.Duration {
+	if goos == "windows" {
+		return 10 * time.Second
+	}
+	return time.Second
+}
 
 func startManagedProcess(cmd *exec.Cmd) error {
 	if err := cmd.Start(); err != nil {
@@ -165,6 +173,7 @@ func (s *Supervisor) wait(ctx context.Context, id string, cmd *exec.Cmd, done ch
 		done <- err
 	}()
 	err = cmd.Wait()
+	flushRunnerOutput(cmd)
 	s.finishWait(ctx, id, cmd, err)
 }
 
@@ -218,5 +227,14 @@ func killUnpublishedProcess(cmd *exec.Cmd) {
 	// left for after the reap.
 	killManagedProcess(cmd)
 	_ = cmd.Wait()
+	flushRunnerOutput(cmd)
 	releaseManagedProcess(cmd)
+}
+
+func flushRunnerOutput(cmd *exec.Cmd) {
+	for _, stream := range []io.Writer{cmd.Stdout, cmd.Stderr} {
+		if flusher, ok := stream.(interface{ Flush() }); ok {
+			flusher.Flush()
+		}
+	}
 }

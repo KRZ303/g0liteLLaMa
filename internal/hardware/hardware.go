@@ -5,13 +5,14 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"g0litellama/internal/platform"
 )
 
 const defaultInventoryTimeout = 15 * time.Second
@@ -108,7 +109,7 @@ func (c Collector) Inventory(ctx context.Context) (Inventory, error) {
 	c.collectCUDA(ctx, &inv)
 	c.collectVulkan(ctx, &inv)
 	c.collectROCm(ctx, &inv)
-	return inv, nil
+	return inv, ctx.Err()
 }
 
 func (c Collector) withDefaults() Collector {
@@ -235,7 +236,7 @@ func (c Collector) runText(ctx context.Context, name string, args ...string) str
 type commandRunner struct{}
 
 func (commandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	return platform.CombinedOutput(ctx, platform.CommandContext(ctx, name, args...))
 }
 
 type fileReader struct{}

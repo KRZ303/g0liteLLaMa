@@ -11,6 +11,7 @@ import {
   launchContextPatch,
   launchModels,
   launchPortRecovery,
+  launchResponseMatchesRunner,
   launchRouteChoice,
   openNewRunner,
   openPreparedNewRunner,
@@ -207,6 +208,23 @@ test('omits manual routing for an unselected role and honors an explicit checkbo
   expect(shouldRouteLaunchedRunner(false, 'next', 'active')).toBe(false);
   expect(shouldRouteLaunchedRunner(true, 'next', 'next')).toBe(false);
   expect(shouldRouteLaunchedRunner(true, 'next', 'active')).toBe(true);
+});
+
+test('leaves the launch route unchecked when a service pins a stopped runner', () => {
+  const stopped = { id: 'reserved', role: 'embedding', runtime: 'llamacpp', backend: 'gpu', launch: true, state: 'stopped' };
+  const pinned = { embedding: stopped.id };
+  const service = { routes: {}, selectedRoutes: pinned, runners: [stopped], serviceMode: true };
+  expect(launchRouteChoice('embedding', service, undefined, undefined)).toEqual({ automatic: false, checked: false });
+  expect(launchRouteChoice('embedding', service, {}, true)).toEqual({ automatic: false, checked: true });
+  expect(launchRouteChoice('main', service, pinned, undefined)).toEqual({ automatic: true, checked: false });
+  expect(launchRouteChoice('embedding', { routes: {}, runners: [stopped] }, pinned, undefined))
+    .toEqual({ automatic: false, checked: true });
+});
+
+test('a launch response must name the planned runner and the accepted task', () => {
+  expect(launchResponseMatchesRunner({ runnerId: 'planned', taskId: 'task' }, 'planned')).toBe(true);
+  expect(launchResponseMatchesRunner({ runnerId: 'other', taskId: 'task' }, 'planned')).toBe(false);
+  expect(launchResponseMatchesRunner({ runnerId: 'planned', taskId: '' }, 'planned')).toBe(false);
 });
 
 test('Use another port keeps only a launchable fallback and suppresses its matching busy-port prompt', () => {

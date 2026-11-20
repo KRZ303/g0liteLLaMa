@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -51,8 +52,8 @@ type WizardSettingsPatch struct {
 	ModelID         string            `json:"modelId,omitempty"`
 	OffloadMode     string            `json:"offloadMode,omitempty"`
 	OptionOverrides map[string]string `json:"optionOverrides,omitempty"`
-	CustomArgs      []string          `json:"customArgs,omitempty"`
-	RemovedDefaults []string          `json:"removedDefaults,omitempty"`
+	CustomArgs      []string          `json:"customArgs,omitzero"`
+	RemovedDefaults []string          `json:"removedDefaults,omitzero"`
 }
 
 type UISettingsPatch struct {
@@ -551,10 +552,10 @@ func ReduceSettings(state AppState, action ActionEnvelope) AppState {
 			settings.WizardDefaults.OptionOverrides = cloneStringMap(p.WizardDefaults.OptionOverrides)
 		}
 		if p.WizardDefaults.CustomArgs != nil {
-			settings.WizardDefaults.CustomArgs = append([]string(nil), p.WizardDefaults.CustomArgs...)
+			settings.WizardDefaults.CustomArgs = slices.Clone(p.WizardDefaults.CustomArgs)
 		}
 		if p.WizardDefaults.RemovedDefaults != nil {
-			settings.WizardDefaults.RemovedDefaults = append([]string(nil), p.WizardDefaults.RemovedDefaults...)
+			settings.WizardDefaults.RemovedDefaults = slices.Clone(p.WizardDefaults.RemovedDefaults)
 		}
 		settings.WizardDefaults = normalizedWizardProfile(settings.WizardDefaults)
 		settings.WizardProfiles = upsertWizardProfile(settings.WizardProfiles, settings.WizardDefaults)
@@ -605,10 +606,10 @@ func EffectiveSettings(state AppState) SettingsState {
 		}
 		settings.WizardDefaults.OptionOverrides = cloneStringMapOrEmpty(settings.WizardDefaults.OptionOverrides)
 		settings.WizardDefaults = normalizedWizardProfile(settings.WizardDefaults)
-		settings.WizardProfiles = cloneWizardProfiles(settings.WizardProfiles)
-		if len(settings.WizardProfiles) == 0 && hadPersistedWizard {
+		if settings.WizardProfiles == nil && hadPersistedWizard {
 			settings.WizardProfiles = []WizardState{cloneWizardProfile(settings.WizardDefaults)}
 		}
+		settings.WizardProfiles = cloneWizardProfiles(settings.WizardProfiles)
 		return settings
 	}
 	return settings
@@ -623,15 +624,15 @@ func normalizedWizardProfile(profile WizardState) WizardState {
 	profile.ModelID = strings.TrimSpace(profile.ModelID)
 	profile.OffloadMode = strOrDefault(strings.TrimSpace(profile.OffloadMode), "fit-to-memory")
 	profile.OptionOverrides = cloneStringMapOrEmpty(profile.OptionOverrides)
-	profile.CustomArgs = append([]string(nil), profile.CustomArgs...)
-	profile.RemovedDefaults = append([]string(nil), profile.RemovedDefaults...)
+	profile.CustomArgs = slices.Clone(profile.CustomArgs)
+	profile.RemovedDefaults = slices.Clone(profile.RemovedDefaults)
 	return profile
 }
 
 func cloneWizardProfile(profile WizardState) WizardState {
 	profile.OptionOverrides = cloneStringMapOrEmpty(profile.OptionOverrides)
-	profile.CustomArgs = append([]string(nil), profile.CustomArgs...)
-	profile.RemovedDefaults = append([]string(nil), profile.RemovedDefaults...)
+	profile.CustomArgs = slices.Clone(profile.CustomArgs)
+	profile.RemovedDefaults = slices.Clone(profile.RemovedDefaults)
 	return profile
 }
 

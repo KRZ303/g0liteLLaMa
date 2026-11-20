@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
-  downloadModel, formatBytes, libraryModelDownloads, libraryModelState, libraryRuntimeCandidates, missingDefaultModels, modelFailureReason, modelMatches,
-  modelNoteDeadline, modelRunners, modelStates, modelTaskPath, resourceTask, resourceTaskDetail,
+  downloadModel, formatBytes, libraryModelDownloads, libraryModelState, libraryRuntimeCandidates, libraryTaskActive, libraryTaskId,
+  missingDefaultModels, modelDownloadFailure, modelDownloadTaskId, modelFailureReason, modelMatches, modelNoteDeadline, modelRunners,
+  modelStates, modelTaskPath, modelVerificationWarning, resourceTask, resourceTaskDetail,
   runtimeInstallAction, runtimePrerequisites, runtimeTaskPath, updateHost,
 } from './resources';
 
@@ -12,6 +13,45 @@ const api = (calls) => ({
     calls.push({ path, init });
     return /** @type {any} */ ({});
   },
+});
+
+test('keeps an unverified present model installed and shows its warning', () => {
+  const mismatch = /** @type {const} */ ({ id: 'main', state: 'present', verification: 'mismatch' });
+  expect(libraryModelState(mismatch)).toBe('present');
+  expect(missingDefaultModels([mismatch], ['main'])).toEqual([]);
+  expect(modelVerificationWarning(mismatch)).toBe('This file differs from the pinned checksum. The publisher can have replaced it.');
+  expect(modelVerificationWarning({ ...mismatch, state: 'error' })).toBeUndefined();
+  expect(modelVerificationWarning({ ...mismatch, verification: 'verified' })).toBeUndefined();
+});
+
+test('chooses the active observed task and keeps an accepted task while it arrives', () => {
+  const running = { id: 'observed', status: 'running' };
+  const finished = { ...running, status: 'completed' };
+  expect(libraryTaskId(running, 'accepted')).toBe('observed');
+  expect(libraryTaskId(finished, 'accepted')).toBe('accepted');
+  expect(libraryTaskId(finished)).toBe('observed');
+  expect(libraryTaskActive('accepted')).toBe(true);
+  expect(libraryTaskActive(running.id, running)).toBe(true);
+  expect(libraryTaskActive(finished.id, finished)).toBe(false);
+  expect(libraryTaskActive('missing', undefined, true)).toBe(false);
+  expect(libraryTaskActive()).toBe(false);
+});
+
+test('keeps the accepted download ID until its task is superseded', () => {
+  const finished = { id: 'accepted', status: 'completed' };
+  const newer = { id: 'newer', status: 'running' };
+  const model = { id: 'main', state: 'present' };
+  expect(modelDownloadTaskId([], undefined, finished.id)).toBe(finished.id);
+  expect(modelDownloadTaskId([finished], finished, finished.id)).toBe(finished.id);
+  expect(modelDownloadTaskId([finished, newer], newer, finished.id)).toBeUndefined();
+  expect(libraryModelDownloads([], [{ model, task: finished, taskId: finished.id, pending: false }]).states.get(model.id)).toBe('present');
+});
+
+test('prefers the start failure, then the failed task, then the catalog error', () => {
+  const failed = { id: 'download', kind: 'modelDownload', status: 'failed', error: 'Task failed.' };
+  expect(modelDownloadFailure('Catalog failure.', failed, 'Request failed.')).toBe('Request failed.');
+  expect(modelDownloadFailure('Catalog failure.', failed)).toBe('Task failed.');
+  expect(modelDownloadFailure('Catalog failure.', { ...failed, status: 'completed' })).toBe('Catalog failure.');
 });
 
 test('uses one action for each model state and excludes present defaults', () => {
@@ -36,10 +76,10 @@ test('recommends only missing or failed defaults without an active download', ()
     { model: { id: 'present', state: 'present' }, pending: false },
     { model: { id: 'pending', state: 'missing' }, pending: true },
     { model: { id: 'accepted', state: 'missing' }, pending: false, taskId: 'accepted-task' },
-    { model: { id: 'queued', state: 'missing' }, pending: false, task: { status: 'pending' } },
-    { model: { id: 'running', state: 'missing' }, pending: false, task: { status: 'running' } },
+    { model: { id: 'queued', state: 'missing' }, pending: false, task: { id: 'queued-task', status: 'pending' } },
+    { model: { id: 'running', state: 'missing' }, pending: false, task: { id: 'running-task', status: 'running' } },
     { model: { id: 'downloading', state: 'downloading' }, pending: false },
-    { model: { id: 'failed', state: 'missing' }, pending: false, task: { status: 'failed' } },
+    { model: { id: 'failed', state: 'missing' }, pending: false, task: { id: 'failed-task', status: 'failed' } },
     { model: { id: 'start-error', state: 'missing' }, pending: false, error: 'Request failed.' },
     { model: { id: 'optional', state: 'missing' }, pending: false },
   ];

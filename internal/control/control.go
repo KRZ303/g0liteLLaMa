@@ -22,9 +22,10 @@ const (
 )
 
 var (
-	ErrRunnerNotFound  = errors.New("runner not found")
-	ErrBenchmarkActive = errors.New("a benchmark is already running")
-	ErrOperationActive = errors.New("operation state path is already active")
+	ErrRunnerNotFound   = errors.New("runner not found")
+	ErrFileRunnerLocked = errors.New("file-sourced runner is locked")
+	ErrBenchmarkActive  = errors.New("a benchmark is already running")
+	ErrOperationActive  = errors.New("operation state path is already active")
 )
 
 const (
@@ -134,6 +135,9 @@ type RunnerPatch struct {
 
 type RunnerSnapshot struct {
 	ID              string
+	SourcePath      string
+	Autostart       bool
+	Projector       string
 	Runtime         string
 	Role            string
 	Backend         string
@@ -157,6 +161,7 @@ type RunnerSnapshot struct {
 	Detail          string
 	Health          string
 	LastHealthCheck time.Time
+	FirstHealthyAt  time.Time
 	HealthFailures  int
 	RestartPolicy   string
 	RestartAttempts int
@@ -164,8 +169,9 @@ type RunnerSnapshot struct {
 }
 
 type RunnerSnapshotResponse struct {
-	Runners []RunnerSnapshot
-	Routes  map[string]string
+	Runners        []RunnerSnapshot
+	Routes         map[string]string
+	SelectedRoutes map[string]string
 }
 
 type RuntimeController interface {
@@ -212,7 +218,7 @@ type Operations interface {
 	InstallRuntime(context.Context, OperationRequest, string) (Operation, error)
 	DeleteRuntime(context.Context, OperationRequest, string) (Operation, error)
 	ProbeBackends(context.Context, OperationRequest, backendprobe.Request) (Operation, error)
-	StartBenchmark(context.Context, OperationRequest, string, string) (Operation, error)
+	StartBenchmark(context.Context, OperationRequest, string, string, benchmark.EmbeddingOptions) (Operation, error)
 	Cancel(context.Context, TaskCancellation) (TaskCancellationResult, error)
 	Active(store.TaskID) bool
 	Close()

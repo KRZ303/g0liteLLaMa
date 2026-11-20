@@ -21,6 +21,9 @@ class RustFreeContractTests(unittest.TestCase):
         self.assertIsNotNone(rust_free.violations(Path("web/e2e/test.ts"), "window.__TAURI_INTERNALS__ = {}"))
         self.assertIsNotNone(rust_free.violations(Path("package.json"), '"@tauri-apps/api": "1"'))
 
+    def test_tauri_import_in_react_code_is_rejected(self):
+        self.assertIsNotNone(rust_free.violations(Path("web/src/App.tsx"), 'import { invoke } from "@tauri-apps/api/core"'))
+
     def test_live_toolchain_commands_are_rejected(self):
         self.assertIsNotNone(rust_free.violations(Path("install.sh"), "cargo build --release"))
         self.assertIsNone(rust_free.violations(Path("install.sh"), "# cargo was removed"))

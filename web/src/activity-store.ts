@@ -1,23 +1,48 @@
 import { create } from 'zustand';
 import type { LogEntry } from '@/lib/api/websocket';
-import { boundedAppend, parseLeadingLogSeverity, type LogSeverity } from '@/lib/workspace';
+import { boundedAppend, parseLeadingLogSeverity, type LogSeverity, type Task } from '@/lib/workspace';
 
 const openKey = 'g0litellama.shell.log-open.v2';
 const sizeKey = 'g0litellama.shell.log-size.v1';
 const defaultHeight = 216;
 export const minActivityHeight = 160;
-const maxLogLines = 500;
+export const activityBarHeight = 32;
+const maxLogLines = 2_000;
 
 type Tab = 'tasks' | 'logs';
 type LogRow = LogEntry & { key: number; severity: LogSeverity };
 type Viewport = { viewportWidth: number; viewportHeight: number; dpr: number };
+const defaultLogFilters = { source: 'all', stream: 'all', level: 'all', text: '' };
 
 function currentViewport(): Viewport {
   return { viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, dpr: window.devicePixelRatio };
 }
 
 export function maxActivityHeight(viewportHeight: number): number {
-  return Math.max(minActivityHeight, Math.min(360, viewportHeight - 360));
+  return Math.max(minActivityHeight, Math.min(360, viewportHeight - 360 - activityBarHeight));
+}
+
+export function activityDragHeight(startHeight: number, distance: number, viewportHeight: number): number {
+  return Math.max(minActivityHeight, Math.min(maxActivityHeight(viewportHeight), Math.round(startHeight + distance)));
+}
+
+export function activityBarText(
+  tasks: readonly Pick<Task, 'id' | 'status'>[],
+  acknowledged: ReadonlySet<string> | undefined,
+  latest: Pick<LogEntry, 'source' | 'line'> | undefined,
+) {
+  let running = 0;
+  const failures: string[] = [];
+  for (const { status, id } of tasks) {
+    if (status === 'running' || status === 'pending') running++;
+    if (status === 'failed' && !acknowledged?.has(id)) failures.push(id);
+  }
+  return {
+    running,
+    runningText: `${running} running ${running === 1 ? 'task' : 'tasks'}`,
+    failures,
+    output: latest ? `${latest.source} · ${latest.line}` : 'No output yet.',
+  };
 }
 
 export function readActivityHeight(saved: string | null, viewport: Viewport): number {
@@ -57,13 +82,16 @@ interface ActivityState {
   height: number;
   tab: Tab;
   selectedTask?: string;
+  logFilters: typeof defaultLogFilters;
   logs: LogRow[];
   pending: LogRow[];
   paused: boolean;
   setOpen(open: boolean): void;
-  setHeight(height: number): void;
+  setHeight(startHeight: number, distance: number): void;
   setTab(tab: Tab): void;
   selectTask(id: string): void;
+  setLogFilter(filter: keyof typeof defaultLogFilters, value: string): void;
+  showOutput(source: string): void;
   appendLog(entry: LogEntry): void;
   togglePause(): void;
   clearLogs(): void;
@@ -75,6 +103,7 @@ export const useActivityPanel = create<ActivityState>()((set, get) => {
     open: storedPreference(openKey) === 'true',
     height: typeof window === 'undefined' ? defaultHeight : readActivityHeight(storedPreference(sizeKey), currentViewport()),
     tab: 'tasks',
+    logFilters: defaultLogFilters,
     logs: [],
     pending: [],
     paused: false,
@@ -82,9 +111,10 @@ export const useActivityPanel = create<ActivityState>()((set, get) => {
       savePreference(openKey, String(open));
       set({ open });
     },
-    setHeight: (height) => {
+    setHeight: (startHeight, distance) => {
       const viewport = currentViewport();
-      const value = Math.max(minActivityHeight, Math.min(maxActivityHeight(viewport.viewportHeight), Math.round(height)));
+      const value = activityDragHeight(startHeight, distance, viewport.viewportHeight);
+      if (value === get().height) return;
       savePreference(sizeKey, JSON.stringify({ value, ...viewport }));
       set({ height: value });
     },
@@ -92,6 +122,11 @@ export const useActivityPanel = create<ActivityState>()((set, get) => {
     selectTask: (id) => {
       savePreference(openKey, 'true');
       set({ open: true, tab: 'tasks', selectedTask: id });
+    },
+    setLogFilter: (filter, value) => set(({ logFilters }) => ({ logFilters: { ...logFilters, [filter]: value } })),
+    showOutput: (source) => {
+      savePreference(openKey, 'true');
+      set({ open: true, tab: 'logs', logFilters: { ...defaultLogFilters, source } });
     },
     appendLog: (entry) => {
       const { logs, pending, paused } = get();

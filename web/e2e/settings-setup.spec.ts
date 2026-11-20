@@ -261,6 +261,24 @@ test('installs each missing available item in place, displays progress, and retr
   }
 });
 
+test('returns an install row to idle when the accepted task no longer exists', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await page.route(endpoint(core.origin, '/runtime-installs'), (route) => route.fulfill({ json: {
+    candidates: [recommended], uvState: 'path',
+  } }));
+  await page.route(endpoint(core.origin, '/models'), (route) => route.fulfill({ json: { models: [], defaultSetupModelIDs: [] } }));
+  const taskId = 'fixture-setup-missing';
+  await page.route(endpoint(core.origin, `/runtime-installs/${recommended.key}/install`), (route) =>
+    route.fulfill({ status: 202, json: { taskId, actionId: taskId, revision: 1 } }));
+  await page.goto(`${core.origin}/setup`);
+  const install = page.getByRole('button', { name: 'Install recommended' });
+  const missing = page.waitForResponse(endpoint(core.origin, `/tasks/${taskId}`));
+  await install.click();
+  expect((await missing).status()).toBe(404);
+  await expect(page.getByRole('listitem', { name: recommended.label }).getByText('Missing', { exact: true })).toBeVisible();
+  await expect(install).toBeEnabled();
+});
+
 test('signs in, installs in Setup and receives the first reply through the Main route', async ({ page, core }) => {
   const installedMain = { ...main, state: 'present' };
   await page.route(endpoint(core.origin, '/models'), (route) => route.fulfill({ json: {
@@ -294,8 +312,9 @@ test('signs in, installs in Setup and receives the first reply through the Main 
       argv: [], displayCommand: 'fixture plan', warnings: [], blockers: [] } } });
   });
   let runnerState = '';
+  let firstHealthyAt: string | undefined;
   await page.route(endpoint(core.origin, '/state/runners'), (route) => route.fulfill({ json: {
-    runners: runnerState ? [{ ...runner, state: runnerState, health: runnerState === 'running' ? 'healthy' : 'unknown' }] : [],
+    runners: runnerState ? [{ ...runner, state: runnerState, firstHealthyAt, health: runnerState === 'running' ? 'healthy' : 'unknown' }] : [],
     routes: runnerState === 'running' ? { main: runner.id } : {},
   } }));
   let launches = 0;
@@ -352,6 +371,7 @@ test('signs in, installs in Setup and receives the first reply through the Main 
   expect(await (await retry).json()).toMatchObject({ taskId: taskId(3) });
   await expect(launchStep.getByRole('progressbar')).toHaveAttribute('value', '53');
   runnerState = 'running';
+  firstHealthyAt = new Date().toISOString();
   await dispatch(page, core.origin, 'task:complete', { taskId: taskId(3), summary: `runner ${runner.id} started` });
   await expect(page).toHaveURL(`${core.origin}/setup`);
   await expect(page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: /Setup/ })).toHaveCount(0);
@@ -371,6 +391,24 @@ test('signs in, installs in Setup and receives the first reply through the Main 
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(page.getByRole('log', { name: 'Transcript' })).toContainText('Fixture first reply');
 
+  const restartTask = 'fixture-setup-restart';
+  const rail = page.getByRole('navigation', { name: 'Workspace' });
+  runnerState = 'starting';
+  await task(page, core.origin, restartTask, 'runnerStart', `runners.${runner.id}.start`);
+  await page.goto(core.origin);
+  await expect(rail.getByRole('link', { name: /Setup/ })).toHaveCount(0);
+  await expect(page).toHaveURL(`${core.origin}/`);
+  runnerState = 'unavailable';
+  await dispatch(page, core.origin, 'task:fail', { taskId: restartTask, error: 'Fixture restart failed' });
+  await page.goto(core.origin);
+  await expect(rail.getByRole('link', { name: /Setup/ })).toHaveCount(0);
+  await expect(page).toHaveURL(`${core.origin}/`);
+  runnerState = 'stopped';
+  await page.reload();
+  await expect(rail.getByRole('link', { name: /Setup/ })).toHaveCount(0);
+  await expect(page).toHaveURL(`${core.origin}/`);
+
+  firstHealthyAt = undefined;
   await page.route(endpoint(core.origin, '/state'), async (route) => {
     const snapshot = await route.fetch();
     await route.fulfill({ response: snapshot, json: { ...await snapshot.json(), tasks: {} } });
@@ -388,7 +426,7 @@ test('signs in, installs in Setup and receives the first reply through the Main 
   }
 });
 
-test('keeps Setup complete when the core has an explicitly registered external runner', async ({ page, core }) => {
+test('keeps Setup complete when the core has a healthy registered external Main runner', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
   const id = 'fixture-setup-external';
   const register = await page.request.post(endpoint(core.origin, '/runners'), { data: {
@@ -397,6 +435,12 @@ test('keeps Setup complete when the core has an explicitly registered external r
   expect(register.status()).toBe(201);
   try {
     expect((await register.json()).runner).toMatchObject({ id, state: 'external', launch: false });
+    await page.route(endpoint(core.origin, '/state/runners'), async (route) => {
+      const response = await route.fetch();
+      const state = await response.json();
+      await route.fulfill({ response, json: { ...state, runners: state.runners.map((item: { id: string }) =>
+        item.id === id ? { ...item, health: 'healthy' } : item) } });
+    });
     await page.route(endpoint(core.origin, '/models'), (route) => route.fulfill({ json: {
       models: [{ ...main, state: 'present' }], defaultSetupModelIDs: [main.id],
     } }));
@@ -416,4 +460,45 @@ test('keeps Setup complete when the core has an explicitly registered external r
     const close = await page.request.post(endpoint(core.origin, `/runners/${id}/close`));
     expect(close.ok()).toBe(true);
   }
+});
+
+test('clears a missing benchmark receipt and resets Tools after Factory Reset', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await page.route(endpoint(core.origin, '/state/runners'), (route) => route.fulfill({ json: { runners: [runner] } }));
+  const missingId = 'fixture-benchmark-missing';
+  let benchmarkCalls = 0;
+  await page.route(endpoint(core.origin, '/benchmarks'), async (route) => {
+    if (route.request().method() === 'GET') return route.fallback();
+    const accepted = ++benchmarkCalls === 1
+      ? { taskId: missingId, actionId: missingId, revision: 1 }
+      : await task(page, core.origin, 'fixture-benchmark-running', 'runnerStart', 'benchmarks.current');
+    await route.fulfill({ status: 202, json: accepted });
+  });
+  await page.goto(`${core.origin}/tools/benchmark`);
+  const run = page.getByRole('button', { name: 'Run benchmark', exact: true });
+  const missing = page.waitForResponse(endpoint(core.origin, `/tasks/${missingId}`));
+  await run.click();
+  expect((await missing).status()).toBe(404);
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(page.getByRole('progressbar')).toHaveAttribute('value', '53');
+  await page.getByRole('tab', { name: 'Rerank', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Query', exact: true }).fill('Draft to reset');
+
+  await page.getByRole('button', { name: 'Search and run', exact: true }).click();
+  const search = page.getByRole('combobox', { name: 'Search commands', exact: true });
+  await search.fill('Settings Maintenance');
+  await page.getByRole('option', { name: /Settings, Maintenance/ }).click();
+  await page.getByRole('button', { name: 'Factory Reset', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Factory Reset', exact: true });
+  await dialog.getByLabel('Type RESET APP STATE').fill('RESET APP STATE');
+  await dialog.getByRole('button', { name: 'Factory Reset', exact: true }).click();
+  await expect(page.getByText('Factory Reset completed.', { exact: true })).toBeVisible();
+
+  await page.getByRole('link', { name: 'Tools', exact: true }).click();
+  await page.getByRole('tab', { name: 'Rerank', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Query', exact: true })).toHaveValue('');
+  await page.getByRole('tab', { name: 'Benchmark', exact: true }).click();
+  await expect(run).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0);
 });

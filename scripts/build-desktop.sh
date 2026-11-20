@@ -94,6 +94,7 @@ mkdir -p "$stage"
 
 cd "$root"
 bun install --frozen-lockfile
+bun run desktop:check
 bun run web:build
 
 case "$target" in

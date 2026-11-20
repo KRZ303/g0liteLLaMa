@@ -1,12 +1,13 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { createServer } from 'node:net';
 
 import { expect, test as base, type Locator, type Page } from '@playwright/test';
 
@@ -28,14 +29,17 @@ export function randomPassword(): string {
 interface Core {
   origin: string;
   home: string;
+  serviceFile?: string;
   credentials: Credentials;
   accountCommand: AccountCommand;
   stop(): Promise<void>;
   restart(): Promise<void>;
 }
 
-export const test = base.extend<object, { core: Core }>({
-  core: [async ({}, use) => {
+export const test = base.extend<object, { core: Core; helperCommands: Record<string, string>; trustedService: boolean }>({
+  helperCommands: [{}, { option: true, scope: 'worker' }],
+  trustedService: [false, { option: true, scope: 'worker' }],
+  core: [async ({ helperCommands, trustedService }, use) => {
     const home = await mkdtemp(join(tmpdir(), 'g0litellama-headless-e2e-'));
     let stopCurrentCore: (() => Promise<void>) | undefined;
     const stop = async () => {
@@ -55,6 +59,14 @@ export const test = base.extend<object, { core: Core }>({
       }
       const executable = join(release, `g0litellama-${targetOS}-${targetArch}`, windows ? 'g0litellama.exe' : 'g0litellama');
 
+      const helperDir = join(home, 'fixture-commands');
+      const helpers = Object.entries(helperCommands);
+      if (helpers.length > 0) {
+        await mkdir(helperDir);
+        for (const [name, script] of helpers) {
+          await writeFile(join(helperDir, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+        }
+      }
       const env = {
         ...process.env,
         HOME: home,
@@ -68,6 +80,7 @@ export const test = base.extend<object, { core: Core }>({
         UV_CACHE_DIR: join(home, 'uv-cache'),
         HF_TOKEN: '',
         HUGGING_FACE_HUB_TOKEN: '',
+        PATH: helpers.length > 0 ? `${helperDir}${delimiter}${process.env.PATH ?? ''}` : process.env.PATH,
         G0LITELLAMA_EMIT_READINESS: '1',
       };
       const accountCommand: AccountCommand = async (args, input) => {
@@ -85,8 +98,29 @@ export const test = base.extend<object, { core: Core }>({
       await accountCommand(['set-password'], `${credentials.username}\n${credentials.password}\n`);
       expect(await accountCommand(['account']) === credentials.username, 'fixture account command prints the username').toBe(true);
 
+      let initialAddress = '127.0.0.1:0';
+      let serviceFile: string | undefined;
+      if (trustedService) {
+        const listener = createServer();
+        await once(listener.listen(0, '127.0.0.1'), 'listening');
+        const address = listener.address();
+        await promisify(listener.close.bind(listener))();
+        if (!address || typeof address === 'string') throw new Error('Fixture could not allocate a TCP port');
+        initialAddress = `127.0.0.1:${address.port}`;
+        serviceFile = join(home, 'service.json');
+        await writeFile(serviceFile, JSON.stringify({
+          listen: { address: initialAddress, allowedClients: ['127.0.0.1'], trustedOperators: ['127.0.0.1'] },
+          runners: [{
+            id: 'service-fixture', role: 'embedding', runtime: 'llamacpp', backend: 'cpu',
+            executable: 'missing-llama', modelPath: 'missing.gguf', modelId: 'before-save',
+            port: 9481, args: ['--embedding', '--pooling', 'mean', '--fixture-label', ' two words ', ''],
+          }],
+        }));
+      }
+
       async function start(executable: string, addr: string): Promise<string> {
-        const core = spawn(executable, [`-addr=${addr}`, '-launch-runtime=false'], {
+        const args = serviceFile ? ['-config', serviceFile] : [`-addr=${addr}`, '-launch-runtime=false'];
+        const core = spawn(executable, args, {
           cwd: home,
           env,
           stdio: ['ignore', 'pipe', 'inherit'],
@@ -106,12 +140,12 @@ export const test = base.extend<object, { core: Core }>({
         return baseURL;
       }
 
-      const origin = await start(executable, '127.0.0.1:0');
+      const origin = await start(executable, initialAddress);
       const restart = async () => {
         await stop();
         expect(await start(executable, new URL(origin).host)).toBe(origin);
       };
-      await use({ origin, home, credentials, accountCommand, stop, restart });
+      await use({ origin, home, serviceFile, credentials, accountCommand, stop, restart });
     } finally {
       try {
         await stop();

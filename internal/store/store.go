@@ -5,6 +5,7 @@ package store
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"g0litellama/internal/catalog"
@@ -169,6 +170,9 @@ type ViewportState struct {
 // RunnerSnapshot mirrors the native runner API snapshot inside AppState.
 type RunnerSnapshot struct {
 	ID              string            `json:"id"`
+	SourcePath      string            `json:"sourcePath,omitempty"`
+	Autostart       bool              `json:"autostart,omitempty"`
+	Projector       string            `json:"projector,omitempty"`
 	Runtime         string            `json:"runtime"`
 	Role            string            `json:"role"`
 	Backend         string            `json:"backend"`
@@ -192,16 +196,19 @@ type RunnerSnapshot struct {
 	Detail          string            `json:"detail,omitempty"`
 	Health          string            `json:"health"`
 	LastHealthCheck time.Time         `json:"lastHealthCheck,omitempty"`
+	FirstHealthyAt  time.Time         `json:"firstHealthyAt,omitzero"`
 	HealthFailures  int               `json:"healthFailures,omitempty"`
 	RestartPolicy   string            `json:"restartPolicy"`
 	RestartAttempts int               `json:"restartAttempts,omitempty"`
 	LiteRT          *LiteRTSettings   `json:"litert,omitempty"`
 }
 
-// RunnersState holds runner snapshots and active role routes.
+// RunnersState holds runner snapshots, serving routes, and explicit selections.
 type RunnersState struct {
-	Runners []RunnerSnapshot  `json:"runners,omitempty"`
-	Routes  map[string]string `json:"routes,omitempty"`
+	ServiceMode    bool              `json:"serviceMode,omitempty"`
+	Runners        []RunnerSnapshot  `json:"runners,omitempty"`
+	Routes         map[string]string `json:"routes,omitempty"`
+	SelectedRoutes map[string]string `json:"selectedRoutes,omitempty"`
 }
 
 // ModelsState holds model catalog entries current state.
@@ -285,8 +292,8 @@ type WizardState struct {
 	ModelID         string            `json:"modelId,omitempty"`
 	OffloadMode     string            `json:"offloadMode,omitempty"`
 	OptionOverrides map[string]string `json:"optionOverrides"`
-	CustomArgs      []string          `json:"customArgs,omitempty"`
-	RemovedDefaults []string          `json:"removedDefaults,omitempty"`
+	CustomArgs      []string          `json:"customArgs,omitzero"`
+	RemovedDefaults []string          `json:"removedDefaults,omitzero"`
 }
 
 const SettingsVersion = 2
@@ -351,6 +358,7 @@ func cloneAppState(state AppState) AppState {
 		state.Runners.Runners[i].LiteRT = cloneLiteRTSettings(state.Runners.Runners[i].LiteRT)
 	}
 	state.Runners.Routes = cloneStringMap(state.Runners.Routes)
+	state.Runners.SelectedRoutes = cloneStringMap(state.Runners.SelectedRoutes)
 	state.RunnerRegistry = cloneRunnerRegistry(state.RunnerRegistry)
 	state.Models.Models = append([]catalog.Entry(nil), state.Models.Models...)
 	for i := range state.Models.Models {
@@ -373,12 +381,14 @@ func cloneAppState(state AppState) AppState {
 	}
 
 	state.Wizard.OptionOverrides = cloneStringMap(state.Wizard.OptionOverrides)
-	state.Wizard.CustomArgs = append([]string(nil), state.Wizard.CustomArgs...)
-	state.Wizard.RemovedDefaults = append([]string(nil), state.Wizard.RemovedDefaults...)
+	state.Wizard.CustomArgs = slices.Clone(state.Wizard.CustomArgs)
+	state.Wizard.RemovedDefaults = slices.Clone(state.Wizard.RemovedDefaults)
 	state.Settings.WizardDefaults.OptionOverrides = cloneStringMap(state.Settings.WizardDefaults.OptionOverrides)
-	state.Settings.WizardDefaults.CustomArgs = append([]string(nil), state.Settings.WizardDefaults.CustomArgs...)
-	state.Settings.WizardDefaults.RemovedDefaults = append([]string(nil), state.Settings.WizardDefaults.RemovedDefaults...)
-	state.Settings.WizardProfiles = cloneWizardProfiles(state.Settings.WizardProfiles)
+	state.Settings.WizardDefaults.CustomArgs = slices.Clone(state.Settings.WizardDefaults.CustomArgs)
+	state.Settings.WizardDefaults.RemovedDefaults = slices.Clone(state.Settings.WizardDefaults.RemovedDefaults)
+	if state.Settings.WizardProfiles != nil {
+		state.Settings.WizardProfiles = cloneWizardProfiles(state.Settings.WizardProfiles)
+	}
 
 	if state.Tasks.Items != nil {
 		items := make(map[string]Task, len(state.Tasks.Items))

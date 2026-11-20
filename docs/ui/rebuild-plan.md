@@ -91,7 +91,13 @@ One module in the React UI holds this table. No component invalidates a key by i
 
 After an own request, the module can refetch the key that the request changed, before the event arrives.
 It does that for `runners` and `status` after a runner action, for `discovery` after a launch profile save, and for `tasks` after a task cancel.
-Keep every cached key for the life of the page. Set `gcTime: Infinity`.
+Keep every shared cached key for the life of the page. Set `gcTime: Infinity`.
+Scope the file definition preview to the active runner's Configuration tab.
+Obtain the session-scoped revision with an explicit unlock POST.
+Send DELETE on Cancel. Keep the draft if Cancel fails.
+Clear the draft after successful Cancel or Save.
+After Save, refresh the runner projection. On conflict, allow an explicit reread.
+Trusted browser bootstrap uses the account response code and retains explicit sign-out.
 
 - Settings events, legacy tab events, and proxy events refetch nothing.
 - An event of an unknown type refetches every key.
@@ -100,6 +106,9 @@ Keep every cached key for the life of the page. Set `gcTime: Infinity`.
 - Omit individual replayed frames beyond the browser's 8 MiB event limit. Continue replaying later frames.
 - On reconnect, use the last received revision or the authoritative revision returned by stream recovery.
 - After a gap in the event stream, refetch every key.
+- Keep the latest 2,000 WebSocket log lines in Activity. While paused, hold up to 2,000 pending lines separately.
+- Refresh the bar preview at most four times per second.
+- Show output opens Logs and selects the exact runtime candidate or backend source.
 
 ## Units
 
@@ -126,6 +135,18 @@ The specs have the filenames 126 to 135. WU-28 and WU-29 depend on WU-33.
 Run WU-28 before WU-29. Run one unit at a time.
 Claude reviewed WU-32 and WU-33 on November 20 and found no blocker. WU-28 carries the small corrections from that review.
 
+WU-28 to WU-31 are accepted and archived. I tested the release on Windows x64 on November 20 and found five defects.
+Claude reviewed the four units the same day and found no blocker. Two units follow the rebuild.
+
+| Order | Work unit / spec ID | Builds | Layout items | Depends on |
+| --- | --- | --- | --- | --- |
+| 9 | WU-34 / `windows-and-review-corrections` | No window for a process, the LiteRT-LM check on Windows, the stop wait, the checksum warning, the look of the New runner panel, and the review findings | `PR-1`, `PR-2`, `LK-1` to `LK-5`, `FB-6` to `FB-8`, `N-7`, `N-8`, `LM-6`, `T-5`, `SU-6`, `F-10` | WU-31 |
+| 10 | WU-35 / `output-panel` | The Activity bar, and the output of helper processes in the Logs tab | `F-2`, `F-8`, `F-9`, `FB-4` | WU-34 |
+
+The specs have the filenames 136 and 137.
+Both units can change the API. Each change goes into `API.md` and the OpenAPI file in the same commit.
+No unit of the rebuild ran on Windows. Each defect of my Windows test was in the core before the rebuild, or in a look that no unit captured.
+
 ## UI Rules
 
 - State each acceptance case against a layout identifier.
@@ -143,6 +164,8 @@ Claude reviewed WU-32 and WU-33 on November 20 and found no blocker. WU-28 carri
 - Verify each changed screen in Wails development mode on macOS.
 - Update `g0litellama_ui_analysis_report.md` with actual capture provenance.
 - Add no route and change no API in a rebuild unit. Record a missing backend capability in "Follow-Ups" below.
+- Capture each new panel and page at 1920×1080 in both themes. Compare its radius, its borders, and its fields with a page card (`LK-1` to `LK-5`).
+- A unit that changes how the core starts a process, reads command output, or handles a path covers the Windows path with a unit test. A native Windows observation is not required for acceptance.
 - Use disposable application data for every check.
 - Follow "Limits For Checks" below.
 
@@ -155,6 +178,8 @@ These limits hold for every check and every real run of a unit.
 - For a real run, set the disposable app's model folder to the user-designated model directory. Read it only.
 - Do not add, change, or delete a file in that directory. Do not start a model download or delete while that directory is selected.
 - Do not download a model for a real run. Do not use the Hugging Face token.
+- LiteRT-LM hard-links an imported model when the registry is on the same filesystem. That changes the link count of the source file. For an import check, use a copy of the model in a disposable folder.
+- Do not save the selected model directory in Settings, Storage. Save writes a probe file. Use a copy.
 - If a real run needs a model that is not in that folder, cover that part with a fixture and record it in the spec.
 - Do not use or change `~/.g0liteLLaMa`, `~/.litert-lm`, or the `uv` caches.
 - Do not access or start a VM.
@@ -198,6 +223,7 @@ These need a change to the core. No rebuild unit makes them.
 
 The HTML wireframes still show Sign out without the browser condition in `F-4` and Settings.
 They also lack the November 19 changes to `R-8`, `N-5`, `N-6`, `C-1`, `C-2`, and `CF-4`, and the November 20 changes to `N-5` and `C-1`.
+They lack every item of WU-34 and WU-35: `F-8` to `F-10`, `N-7`, `N-8`, `LM-6`, `T-5`, `SU-6`, `FB-6` to `FB-8`, `LK-1` to `LK-5`, `PR-1`, and `PR-2`.
 
 ## Not In This Plan
 

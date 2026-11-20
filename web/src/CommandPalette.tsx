@@ -3,6 +3,7 @@ import { ChevronRight, Search } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type { Runner, Task } from '@/lib/workspace';
+import { runnerRuntimeLabel } from '@/features/runners/runners';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -69,7 +70,7 @@ export function CommandPalette({
           id: `runner-${runner.id}`,
           label: runner.id,
           detail: runner.state,
-          keywords: `runner ${runner.id}`,
+          keywords: ['runner', runner.role, runner.runtime, runnerRuntimeLabel(runner.runtime), runner.backend, runner.modelId].join(' '),
           to: `/?${new URLSearchParams({ runner: runner.id })}`,
         })),
         ...tasks.map((task): Command => ({

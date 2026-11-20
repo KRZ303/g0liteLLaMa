@@ -99,7 +99,7 @@ export function AccountGate({ create, api, onComplete, passwordChanged }: {
         {passwordChanged && <p className="mb-3 text-secondary-text" role="status">Your password changed. Sign in with your new password.</p>}
         <form className={cn(
           'grid gap-5',
-          '[&_[data-slot=button]]:rounded-[9999px] [&_[data-slot=button]]:bg-[#fafafa] [&_[data-slot=button]]:bg-clip-border [&_[data-slot=button]]:font-semibold [&_[data-slot=button]]:text-[#09090b]',
+          '[&_[data-slot=button]]:bg-[#fafafa] [&_[data-slot=button]]:bg-clip-border [&_[data-slot=button]]:font-semibold [&_[data-slot=button]]:text-[#09090b]',
           '[&_[data-slot=button]]:[box-shadow:0_1px_2px_rgba(0,0,0,0.4)]',
           '[&_[data-slot=button]:hover:not(:disabled)]:bg-white [&_[data-slot=button]:hover:not(:disabled)]:[box-shadow:0_0_12px_rgba(255,255,255,0.2)]',
         )} method="post" onSubmit={(event) => void submit(event)}>

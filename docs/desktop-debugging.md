@@ -118,7 +118,7 @@ It creates a task record in the disposable core.
 })();
 ```
 
-1. Focus the webview. Confirm that the closed Activity button shows one running task.
+1. Focus the webview. Confirm that the closed Activity bar shows one running task.
 2. Press Cmd K on macOS or Ctrl K on Windows. Capture the command palette.
 3. Search for `wu25-native-fixture`. Press Enter.
 4. Capture Tasks and events with the selected task, progress, and Cancel button.
@@ -301,6 +301,89 @@ Close the inspector before capturing the native window.
 Use the embedded Chromium cases for the hidden route fixture, streaming save recovery, and find in page.
 Run the keyboard focus case against WU-33 and the current release to compare the Message field.
 
+### Verify WU-34
+
+Use a disposable application home and start the Wails development shell.
+Set the content viewport to 1920×1080 CSS pixels for both panel captures.
+Record the display, usable bounds, content viewport, and device scale.
+
+1. Place fixture bytes at the Gemma 4 GGUF target path in the disposable model folder.
+2. Provide a disposable llama.cpp fixture that serves an OpenAI-compatible health response from `/v1/models`.
+3. Open Library, Models. Confirm Downloaded and Unverified with a checksum warning.
+4. Open Runners and select New runner. Select the Unverified Main model.
+5. Confirm the Port field shows Automatic and the checkbox sits below it.
+6. Confirm Advanced options is closed and occupies only its trigger row.
+7. Capture the sheet in dark and light themes. Use the filenames in the capture manifest.
+8. Scroll to Review. Confirm one checksum warning and an enabled Launch action.
+9. Launch the fixture. Confirm the Main route and open Setup from Maintenance.
+10. Review the completed second Setup step before and after stopping the fixture.
+11. Open Chat with a disposable transcript that contains reasoning. Confirm Thinking is closed.
+12. Focus Message. Confirm the solid outline and the visible field border.
+13. Open Library, Runtimes. Confirm Evidence and recovery is closed.
+14. Open all three Tools tabs. Confirm the runner picker, field borders, and Metric guide disclosure.
+15. Open Settings, About this machine. Confirm the hardware inventory renders.
+
+To capture without taking focus, use a temporary build overlay for the Wails shell.
+Set `ActivationPolicyProhibited`, skip tray creation, and set `G0LITELLAMA_BACKGROUND_TEST=1`.
+Size the hidden `WKWebView` to 1920×1080 points. Use the webview's page context for checks.
+Settle paused entry transitions before exporting both themes through `WKWebView.takeSnapshot`.
+Record the window visibility and activation state. Keep the overlay out of the production build.
+[WU-34 capture manifest](screenshots/current/README.md#november-20-windows-and-review-corrections)
+
+### Verify WU-35
+
+Use the background Wails development procedure from WU-34. Set a unique
+instance identifier in the temporary overlay and skip tray creation.
+Use a disposable application home and sign in with a disposable account.
+Build with `-tags private_mac_apis` and replace the inspector hook in the overlay.
+Use `WKWebView.callAsyncJavaScript` in the page world to inspect the hidden webview.
+Set `G0LITELLAMA_DESKTOP_INSPECTOR=1` to enable the temporary hook.
+Set `window.BASE_UI_ANIMATIONS_DISABLED = true` in the page world before selecting Logs.
+Finish paused CSS entry animations in the capture overlay before exporting.
+
+1. In Runners, wait for the hardware scan to populate the Activity bar.
+2. Confirm that the bar shows the source and text of the latest line.
+3. Open Activity with the bar and select Logs.
+4. Confirm that `system` shows the command and exit lines.
+5. Close Activity with the bar. Send window-local mouse down, drag, and up events to pull it up.
+6. Reload the webview and confirm that Activity returns at the saved height.
+7. Seed one running task and one failed task through the disposable core's task actions.
+8. At 1920×1080 CSS pixels, close Activity and export the bar with `WKWebView.takeSnapshot`.
+9. Open Activity on Logs and export the panel.
+10. Set the saved theme and dispatch its storage event. Repeat both exports in the other theme.
+11. Record the display bounds, usable bounds, viewport, device scale, window visibility, and activation state.
+
+Use [the capture manifest](screenshots/current/README.md#november-20-activity-bar-and-process-output)
+for filenames and provenance. Stop the disposable shell and Vite after the checks.
+
+### Verify WU-36
+
+Use the [hidden Wails development procedure](#verify-wu-35). Record the display,
+usable bounds, viewport, device scale, window visibility, and activation state.
+
+1. Register a managed fixture runner that answers embeddings and captures text.
+2. Open Tools, then Benchmark. Select Embedding and the fixture runner.
+3. Run Plain text, Qwen retrieval, and Gemma retrieval against the same dataset.
+4. Verify each result's format and model family. Compare the captured input strings.
+5. Export the retrieval controls and result through `WKWebView.takeSnapshot`.
+6. Intercept WebKit requests for the service-only runner list and file definition.
+7. Include one stopped and one unavailable file-sourced runner.
+8. Open the stopped runner and select Configuration. Export the locked preview.
+9. Select Unlock. Export the warning with the runner ID and source path.
+10. Cancel the warning and verify that no unlock request was sent.
+11. Confirm Unlock and edit an argument. Export the editor.
+12. Select Cancel and return a failed DELETE response. Verify that the draft remains.
+13. Retry Cancel and return 204. Verify that the editor relocks.
+14. Unlock again and edit an argument.
+15. Return a write failure and verify that the draft remains.
+16. Return a stale revision conflict. Export the conflict and select Read current file.
+17. Return a successful save. Verify that the editor relocks.
+18. Stop the disposable Wails and Vite processes.
+
+Use the [capture manifest](screenshots/current/README.md#november-20-service-configuration-and-embedding-benchmark)
+for the export names. Run the headless integration tests for actual file I/O.
+
+
 ### Verify React Library
 
 Start the React Wails development shell with disposable application data.
@@ -309,7 +392,8 @@ Detach the inspector. Record the display, usable area, viewport, and scale.
 1. Open Library. Confirm that Models shows the missing default count and one action per row.
 2. Capture the catalog. Enter `reranker` in Find and confirm that only the reranker remains.
 3. Open Download source. Capture the empty Nextcloud field and Clear source.
-4. Open Runtimes. Capture the hardware line, candidates, and backend states.
+4. Open Runtimes. Confirm that the llama.cpp candidate shows `v1.0.0 (b12359)`.
+   Capture the hardware line, candidates, and backend states.
 5. Expand Evidence and recovery on LiteRT-LM CPU. Capture the reason, sources, and probe result.
 6. Select Force off on the disposable CPU backend. Confirm Blocked and Override active.
 7. Capture the three Override entries, then select Use detected state. Confirm the mark clears.
@@ -547,7 +631,7 @@ Verify that the registered main model resolves to the configured canonical file 
 5. Check the inspector console and reload the authenticated service.
 6. Capture the completed task and both backend rows.
 
-Use stable state names `wails-library-probes-idle`, `wails-library-probe-running`, and `wails-library-probe-completed`.
+Use stable state names `wails-system-managed-probes-idle`, `wails-system-managed-probes-running`, and `wails-system-managed-probes-completed`.
 Record inline captures separately from exported PNG files.
 The [November 7 receipt](managed-probe-button-20261107.md) records the actual completed observations.
 

@@ -53,6 +53,11 @@ test('links the three tools and presets New runner without navigating away', asy
     await page.reload();
     await expect(tab(page, name)).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByText('No usable runner for this tool.', { exact: true })).toBeVisible();
+    if (name === 'Embeddings') {
+      await page.getByRole('textbox', { name: 'Embedding text' }).fill('Text without a runner');
+      await expect(button(page, 'Create embedding')).toBeDisabled();
+      await expect(button(page, 'Add files')).toBeDisabled();
+    }
     await button(page, 'Launch one').click();
     const sheet = page.getByRole('dialog', { name: 'New runner', exact: true });
     await expect(sheet.getByRole('combobox', { name: 'Role', exact: true })).toHaveText(role);
@@ -90,6 +95,7 @@ test('embeds text and an image on a degraded runner, copies JSON, and keeps both
   await (await chooser).setFiles(png);
   await button(page, 'Create embedding').click();
   await expect(page.getByText('Created one embedding with 3 dimensions.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Embedding completed.', { exact: true })).toBeVisible();
   await button(page, 'Copy JSON').click();
   await expect(page.getByText('Embedding JSON copied.', { exact: true })).toBeVisible();
   expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toEqual({ model: image.modelId, dimensions: 3, embedding: [0.25, -0.5, 0.125] });
@@ -115,9 +121,41 @@ test('embeds text and an image on a degraded runner, copies JSON, and keeps both
   expect(pageErrors).toEqual([]);
 });
 
+test('Embeddings rejects unsupported files, accepts the same file again, and reports a 502 response', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await routeRunners(page, core.origin, () => [image]);
+  await page.route(native(core.origin, '/models'), (route) => route.fulfill({ json: { models: [
+    { id: image.modelId, runtime: image.runtime, role: image.role, state: 'present', inputModalities: ['text', 'image', 'audio', 'video'] },
+  ] } }));
+  const error = 'Fixture encoder is unavailable.';
+  const embeddingsPath = native(core.origin, `/runners/${image.id}/embeddings`);
+  await page.route(embeddingsPath, (route) => route.fulfill({ status: 502, json: { error: { message: error } } }));
+  await page.goto(`${core.origin}/tools/embeddings`);
+  await expect(button(page, 'Add files')).toBeEnabled();
+  const input = page.getByLabel('Embedding files', { exact: true });
+  await input.setInputFiles({ name: 'unsupported.webp', mimeType: 'image/webp', buffer: Buffer.from('webp') });
+  await expect(page.getByRole('alert')).toContainText('unsupported.webp: use PNG, JPEG, WAV, or MP4 files.');
+  await expect(input).toHaveValue('');
+  await expect(button(page, 'Create embedding')).toBeDisabled();
+  await input.setInputFiles(png);
+  await button(page, `Remove ${png.name}`).click();
+  await input.setInputFiles(png);
+  const selected = page.getByRole('list', { name: 'Selected embedding files' }).getByRole('listitem');
+  await expect(selected).toHaveCount(1);
+  await expect(selected).toContainText(png.name);
+  const response = page.waitForResponse(embeddingsPath);
+  await button(page, 'Create embedding').click();
+  expect((await response).status()).toBe(502);
+  await expect(page.getByRole('alert').filter({ hasText: error })).toBeVisible();
+  await expect(page.getByText('Embedding failed.', { exact: true })).toBeVisible();
+  await expect(selected).toHaveCount(1);
+  await expect(button(page, 'Create embedding')).toBeEnabled();
+});
+
 test('shows ranked documents for a dedicated or Main runner and reports a failure in place', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
-  await routeRunners(page, core.origin, () => [ranker, main]);
+  let runners = [ranker, main];
+  await routeRunners(page, core.origin, () => runners);
   const documents = ['First document', 'Second document', 'Third document'];
   for (const runner of [ranker, main]) {
     await page.route(native(core.origin, `/runners/${runner.id}/rerank`), (route) => {
@@ -138,7 +176,9 @@ test('shows ranked documents for a dedicated or Main runner and reports a failur
   await button(page, 'Rerank').click();
   const rows = page.getByRole('table', { name: 'Ranking result' }).locator('tbody tr');
   await expect(rows).toHaveCount(3);
-  expect(await rows.locator('td').allTextContents()).toEqual(['1', documents[2], '3', '0.9', '2', documents[0], '1', '0.5', '3', documents[1], '2', '0.2']);
+  expect(await rows.locator('td').allTextContents()).toEqual(['1', documents[2], '3', '0.900', '2', documents[0], '1', '0.500', '3', documents[1], '2', '0.200']);
+  await expect(page.getByText(`Runner: ${ranker.id}`, { exact: true })).toBeVisible();
+  await expect(page.getByText('Rerank completed.', { exact: true })).toBeVisible();
   await capture(page, 'tools-rerank-result.png');
   await selectRunner(page, main);
   const mainResponse = page.waitForResponse(native(core.origin, `/runners/${main.id}/rerank`));
@@ -155,6 +195,31 @@ test('shows ranked documents for a dedicated or Main runner and reports a failur
   await button(page, 'Rerank').click();
   await expect(page.getByRole('alert').filter({ hasText: 'Fixture runner did not rank the documents.' })).toBeVisible();
   await expect(rows).toHaveCount(3);
+
+  const path = native(core.origin, `/runners/${main.id}/rerank`);
+  let releaseRequest!: () => void;
+  const waiting = new Promise<void>((resolve) => { releaseRequest = resolve; });
+  await page.route(path, async (route) => {
+    await waiting;
+    await route.abort().catch(() => {});
+  });
+  try {
+    const started = page.waitForRequest(path);
+    await button(page, 'Rerank').click();
+    await started;
+    const cancelled = page.waitForEvent('requestfailed', (request) => request.url() === path);
+    await button(page, 'Cancel').click();
+    await cancelled;
+    await expect(page.getByText('Rerank cancelled.', { exact: true })).toBeVisible();
+  } finally {
+    releaseRequest();
+  }
+  await expect(button(page, 'Rerank')).toBeEnabled();
+  runners = [ranker, { ...main, state: 'stopped' }];
+  await action(page, core.origin, 'runners:registry-set', { registry: { version: 1, runners: [], routes: {} } });
+  await expect(runnerPicker(page)).toHaveText(runnerLabel(main));
+  await expect(page.getByText(`${main.id} is stopped.`, { exact: true })).toBeVisible();
+  await expect(button(page, 'Rerank')).toBeDisabled();
 });
 
 test('keeps the Benchmark runner when the new role still supports it', async ({ page, core }) => {
@@ -169,6 +234,15 @@ test('keeps the Benchmark runner when the new role still supports it', async ({ 
   await expect(runnerPicker(page)).toHaveText(runnerLabel(secondMain));
   await role.selectOption('embedding');
   await expect(runnerPicker(page)).toHaveText(runnerLabel(image));
+  const format = page.getByLabel('Input format', { exact: true });
+  const family = page.getByLabel('Model family', { exact: true });
+  await expect(format).toHaveValue('plain');
+  await expect(family).toBeHidden();
+  await format.selectOption('retrieval');
+  await expect(family).toHaveValue('');
+  await family.selectOption('gemma');
+  await expect(family).toHaveValue('gemma');
+  await capture(page, 'tools-benchmark-embedding-format.png');
 
   const task = { id: 'wu29-role-report', kind: 'benchmark', status: 'completed' };
   const saved = { task, result: { taskId: task.id, report: {
@@ -183,6 +257,39 @@ test('keeps the Benchmark runner when the new role still supports it', async ({ 
   await expect(runnerPicker(page)).toHaveText(runnerLabel(secondMain));
   await role.selectOption('reranking');
   await expect(runnerPicker(page)).toHaveText(runnerLabel(secondMain));
+  await expect(format).toBeHidden();
+});
+
+test('sends and displays the selected retrieval family for a local embedding model', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const local = { ...image, id: 'fixture-local-embedding', modelId: 'local-model' };
+  await routeRunners(page, core.origin, () => [local]);
+  const task = { id: 'wu36-embedding-benchmark', kind: 'benchmark', status: 'completed' };
+  const saved = { task, result: { taskId: task.id, report: {
+    runnerId: local.id, role: 'embedding', format: 'retrieval', modelFamily: 'qwen',
+    durationMs: 100, throughput: 360, throughputUnit: 'texts/s',
+    p50Ms: 1, p95Ms: 2, hitAt1: 1, recallAt3: 1, mrr: 1, ndcgAt10: 1,
+    cases: [{ query: 'Fixture query', relevantDocument: 0, rank: 1 }],
+  } } };
+  await page.route(native(core.origin, '/benchmarks'), async (route) => {
+    if (route.request().method() === 'GET') return route.continue();
+    expect(route.request().postDataJSON()).toEqual({
+      runnerId: local.id, role: 'embedding', format: 'retrieval', modelFamily: 'qwen',
+    });
+    return route.fulfill({ status: 202, json: { taskId: task.id, actionId: task.id, revision: 1 } });
+  });
+  await page.route(native(core.origin, `/tasks/${task.id}`), (route) => route.fulfill({ json: task }));
+  await page.route(native(core.origin, `/benchmarks/${task.id}`), (route) => route.fulfill({ json: saved }));
+
+  await page.goto(`${core.origin}/tools/benchmark`);
+  await page.getByLabel('Role', { exact: true }).selectOption('embedding');
+  await page.getByLabel('Input format', { exact: true }).selectOption('retrieval');
+  await page.getByLabel('Model family', { exact: true }).selectOption('qwen');
+  await button(page, 'Run benchmark').click();
+  const metrics = page.getByRole('region', { name: 'Benchmark metrics' });
+  await expect(metrics.getByText('Retrieval', { exact: true })).toBeVisible();
+  await expect(metrics.getByText('Qwen', { exact: true })).toBeVisible();
+  await capture(page, 'tools-benchmark-embedding-result.png');
 });
 
 test('tracks Benchmark progress, all ranks, a stopped runner, server errors, and cancellation', async ({ page, core }) => {
@@ -225,6 +332,14 @@ test('tracks Benchmark progress, all ranks, a stopped runner, server errors, and
   await tab(page, 'Benchmark').click();
   await expect(page.getByRole('heading', { name: 'Benchmark metrics' })).toBeVisible();
   await expect(page.getByText('0.957', { exact: true })).toBeVisible();
+  const guide = button(page, 'Metric guide');
+  const metricHelp = page.getByText('Finds the relevant document first.', { exact: true });
+  await expect(guide).toHaveAttribute('aria-expanded', 'false');
+  await expect(metricHelp).toBeHidden();
+  await guide.click();
+  await expect(metricHelp).toBeVisible();
+  await guide.click();
+  await expect(metricHelp).toBeHidden();
   const ranks = page.getByRole('table', { name: 'Per-query relevant ranks' });
   await expect(ranks.locator('tbody tr')).toHaveCount(13);
   await capture(page, 'tools-benchmark-result.png');
@@ -239,7 +354,7 @@ test('tracks Benchmark progress, all ranks, a stopped runner, server errors, and
   await button(page, 'Run benchmark').click();
   await expect(page.getByRole('progressbar')).toHaveAttribute('value', '42');
   await action(page, core.origin, 'task:fail', { taskId: taskId(), error: reason });
-  await expect(page.getByRole('alert').filter({ hasText: reason })).toHaveText(reason);
+  await expect(page.getByRole('alert').filter({ hasText: reason })).toBeVisible();
   await expect(ranks.getByText('Fixture query 13', { exact: true })).toBeVisible();
 
   await button(page, 'Run benchmark').click();

@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { FileX2, Pause, Play } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { ChevronDown, ChevronUp, CircleAlert, FileX2, Pause, Play } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -8,15 +8,103 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { ApiClient } from '@/lib/api/client';
 import type { CommittedEvent } from '@/lib/api/sse';
 import { LOG_SEVERITIES, matchesLog, sanitizeStructuredEvidence, type Task } from '@/lib/workspace';
-import { maxActivityHeight, minActivityHeight, useActivityPanel } from './activity-store';
+import { activityBarHeight, activityBarText, maxActivityHeight, minActivityHeight, useActivityPanel } from './activity-store';
 import { InlineError, isActiveTask, TaskProgress, toastResult, useTaskCancellation } from './feedback';
 import { LogList } from './LogList';
 
 export { useActivityPanel } from './activity-store';
 
+function useActivityDrag() {
+  const drag = useRef<{ height: number; y: number; moved: boolean } | undefined>(undefined);
+
+  function start(event: PointerEvent<HTMLElement>, height: number) {
+    if (!event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
+    drag.current = { height, y: event.clientY, moved: false };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function move(event: PointerEvent<HTMLElement>) {
+    const position = drag.current;
+    if (!position || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    const distance = position.y - event.clientY;
+    if (!position.moved && Math.abs(distance) < 4) return;
+    position.moved = true;
+    const { open, setHeight, setOpen } = useActivityPanel.getState();
+    if (!open && distance <= 0) return;
+    setHeight(position.height, distance);
+    if (!open) setOpen(true);
+  }
+
+  function cancel() { drag.current = undefined; }
+
+  return { start, move, cancel, moved: () => drag.current?.moved === true };
+}
+
+function latestLog({ logs, pending }: ReturnType<typeof useActivityPanel.getState>) {
+  return pending.at(-1) ?? logs.at(-1);
+}
+
+export function ActivityBar({ tasks, snapshotReady }: { tasks: readonly Task[]; snapshotReady: boolean }) {
+  const open = useActivityPanel((state) => state.open);
+  const [latest, setLatest] = useState(() => latestLog(useActivityPanel.getState()));
+  const [acknowledged, setAcknowledged] = useState<Set<string>>();
+  const { running, runningText, failures, output } = activityBarText(tasks, acknowledged, latest);
+  const drag = useActivityDrag();
+  const Chevron = open ? ChevronDown : ChevronUp;
+
+  if (snapshotReady && (!acknowledged || open && failures.length > 0)) {
+    setAcknowledged(new Set([...(acknowledged ?? []), ...failures]));
+  }
+
+  useEffect(() => {
+    let timer: number | undefined;
+    function schedulePreview() {
+      if (timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        setLatest(latestLog(useActivityPanel.getState()));
+      }, 250);
+    }
+    const unsubscribe = useActivityPanel.subscribe((state, previous) => {
+      if (latestLog(state) !== latestLog(previous)) schedulePreview();
+    });
+    schedulePreview();
+    return () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+    };
+  }, []);
+
+  return (
+    <Button variant="ghost" aria-expanded={open} aria-controls="activity-panel" aria-describedby="activity-preview"
+      className="glass-chrome col-start-2 flex min-w-0 cursor-ns-resize touch-none justify-start gap-3 rounded-surface px-[var(--card-pad)] text-[calc(var(--ui-font)_-_2px)] transition-none active:translate-y-0"
+      style={{ height: activityBarHeight }}
+      onClick={(event) => {
+        if (event.detail === 0 || !drag.moved()) useActivityPanel.getState().setOpen(!open);
+        drag.cancel();
+      }}
+      onPointerDown={(event) => {
+        const { height } = useActivityPanel.getState();
+        drag.start(event, open ? Math.min(height, maxActivityHeight(window.innerHeight)) : 0);
+      }}
+      onPointerMove={drag.move} onPointerCancel={drag.cancel}>
+      <span className="font-semibold">Activity</span>
+      {running > 0 && <>
+        <span className="rounded-sm bg-[var(--hover)] px-[5px] font-mono" aria-hidden="true">{running}</span>
+        <span className="sr-only">{runningText}</span>
+      </>}
+      {acknowledged && !open && failures.length > 0 && <CircleAlert className="text-danger" role="img" aria-label="New task failure" />}
+      <span id="activity-preview" className="min-w-0 flex-1 truncate text-left font-mono font-normal text-secondary-text" aria-hidden="true" title={output}>{output}</span>
+      <Chevron className="text-secondary-text" aria-hidden="true" />
+    </Button>
+  );
+}
+
 function ActivityResize({ height, maximum }: { height: number; maximum: number }) {
   const setHeight = useActivityPanel((state) => state.setHeight);
-  const drag = useRef({ height, y: 0 });
+  const drag = useActivityDrag();
 
   return (
     <div
@@ -30,21 +118,13 @@ function ActivityResize({ height, maximum }: { height: number; maximum: number }
       aria-valuemax={maximum}
       aria-valuenow={height}
       aria-valuetext={`${height} pixels`}
-      onPointerDown={(event) => {
-        if (!event.isPrimary || event.button !== 0) return;
-        event.preventDefault();
-        event.currentTarget.focus({ preventScroll: true });
-        drag.current = { height, y: event.clientY };
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }}
-      onPointerMove={(event) => {
-        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-        setHeight(drag.current.height + drag.current.y - event.clientY);
-      }}
+      onPointerDown={(event) => drag.start(event, height)}
+      onPointerMove={drag.move}
+      onPointerCancel={drag.cancel}
       onKeyDown={(event) => {
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
         event.preventDefault();
-        setHeight(height + (event.key === 'ArrowUp' ? 16 : -16));
+        setHeight(height, event.key === 'ArrowUp' ? 16 : -16);
       }}
     />
   );
@@ -153,10 +233,8 @@ function Logs({ active }: { active: boolean }) {
   const logs = useActivityPanel((state) => state.logs);
   const pending = useActivityPanel((state) => state.pending.length);
   const paused = useActivityPanel((state) => state.paused);
-  const [source, setSource] = useState('all');
-  const [stream, setStream] = useState('all');
-  const [level, setLevel] = useState('all');
-  const [text, setText] = useState('');
+  const { source, stream, level, text } = useActivityPanel((state) => state.logFilters);
+  const setFilter = useActivityPanel((state) => state.setLogFilter);
   const list = useRef<HTMLUListElement>(null);
   const pinned = useRef(true);
   const sources = Array.from(new Set(logs.map((entry) => entry.source))).sort();
@@ -186,10 +264,10 @@ function Logs({ active }: { active: boolean }) {
     <div className="flex h-full flex-col gap-1.5 px-1 pt-1 pb-0.5">
       <div className="flex items-end justify-between gap-3">
         <div className="grid flex-1 grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.5fr)] gap-2 [&_label]:grid [&_label]:gap-0.5 [&_label]:text-[0.85em] [&_label]:text-secondary-text">
-          <LogFilter label="Source" value={source} options={sources} onChange={setSource} />
-          <LogFilter label="Stream" value={stream} options={streams} onChange={setStream} />
-          <LogFilter label="Level" value={level} options={LOG_SEVERITIES} onChange={setLevel} />
-          <label>Text<Input type="search" className="h-7" value={text} placeholder="Filter raw logs" onChange={(event) => setText(event.target.value)} /></label>
+          <LogFilter label="Source" value={source} options={sources} onChange={(value) => setFilter('source', value)} />
+          <LogFilter label="Stream" value={stream} options={streams} onChange={(value) => setFilter('stream', value)} />
+          <LogFilter label="Level" value={level} options={LOG_SEVERITIES} onChange={(value) => setFilter('level', value)} />
+          <label>Text<Input type="search" className="h-7" value={text} placeholder="Filter raw logs" onChange={(event) => setFilter('text', event.target.value)} /></label>
         </div>
         <div className="flex gap-1.5">
           <Button variant="outline" size="sm" onClick={togglePause}>
@@ -243,7 +321,7 @@ export function ActivityPanel({ api, tasks, events }: { api: ApiClient; tasks: r
   }, []);
 
   return (
-    <section className="glass-chrome col-start-2 row-start-3 flex min-w-0 flex-col overflow-hidden rounded-xl px-[var(--card-pad)] pb-2"
+    <section className="glass-chrome col-start-2 row-start-3 flex min-w-0 flex-col overflow-hidden rounded-surface px-[var(--card-pad)] pb-2 motion-safe:animate-in motion-safe:fade-in"
       id="activity-panel" aria-label="Activity" hidden={!open} style={{ height: effectiveHeight }}>
       <ActivityResize height={effectiveHeight} maximum={maximum} />
       <Tabs className="min-h-0 flex-1" id="activity-tabs" value={tab} onValueChange={setTab}>

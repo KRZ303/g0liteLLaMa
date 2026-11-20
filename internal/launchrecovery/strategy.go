@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"g0litellama/internal/platform"
 )
 
 type commandRunner func(context.Context, string, ...string) ([]byte, error)
@@ -252,7 +254,7 @@ func loopbackPortBusy(port int) bool {
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
 	commandCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(commandCtx, name, args...).CombinedOutput()
+	output, err := platform.CombinedOutput(commandCtx, platform.CommandContext(commandCtx, name, args...))
 	if err != nil {
 		return output, fmt.Errorf("%s: %w", name, err)
 	}

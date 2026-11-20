@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -221,10 +220,10 @@ func ResolveSelectionDefaults(selection Selection, variants []RuntimeVariant, mo
 }
 
 func DiscoverLlamaRuntimeVariants(root string) []RuntimeVariant {
-	return discoverLlamaRuntimeVariants(root, "")
+	return discoverLlamaRuntimeVariants(context.Background(), root, "")
 }
 
-func discoverLlamaRuntimeVariants(root, cacheDir string) []RuntimeVariant {
+func discoverLlamaRuntimeVariants(ctx context.Context, root, cacheDir string) []RuntimeVariant {
 	root = ResolveLlamaRuntimeRoot(root)
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -241,7 +240,7 @@ func discoverLlamaRuntimeVariants(root, cacheDir string) []RuntimeVariant {
 		}
 		backend := RuntimeBackend(entry.Name())
 		devices, deviceErr := DiscoverDevices(backend, entry.Name(), func(environment map[string]string) (string, error) {
-			return runDeviceList(executable, cacheDir, environment)
+			return runDeviceList(ctx, executable, cacheDir, environment)
 		})
 		variant := RuntimeVariant{Name: entry.Name(), Backend: backend, Executable: executable, Devices: devices, Ready: deviceErr == nil}
 		if deviceErr != nil {
@@ -517,17 +516,18 @@ func FindRepoRoot() string {
 	}
 }
 
-func runDeviceList(executable, cacheDir string, environment map[string]string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), deviceProbeTimeout)
+func runDeviceList(ctx context.Context, executable, cacheDir string, environment map[string]string) (string, error) {
+	// Device discovery fills a shared cache even if its first request disconnects.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deviceProbeTimeout)
 	defer cancel()
-	cmd := platform.SetCommandEnv(exec.CommandContext(ctx, executable, "--list-devices"), platform.LlamaCacheEnv, cacheDir)
+	cmd := platform.SetCommandEnv(platform.CommandContext(ctx, executable, "--list-devices"), platform.LlamaCacheEnv, cacheDir)
 	if len(environment) > 0 {
 		cmd.Env = cmd.Environ()
 		for key, value := range environment {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
 	}
-	output, err := cmd.CombinedOutput()
+	output, err := platform.CombinedOutput(ctx, cmd)
 	if err != nil {
 		if ctx.Err() != nil {
 			return string(output), fmt.Errorf("%s --list-devices: %w", filepath.Base(executable), ctx.Err())

@@ -1,5 +1,5 @@
 import { needsFirstChat } from './setup-decisions';
-import { MessageSquarePlus, Pencil, Send, Square, Trash2 } from 'lucide-react';
+import { ChevronDown, MessageSquarePlus, Pencil, Send, Square, Trash2 } from 'lucide-react';
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -64,14 +64,15 @@ function ChatTranscript({ id, messages, thinking, thinkingText }: Pick<ChatSessi
           return (
             <Fragment key={chatMessageKey(message, index)}>
               {index === thinkingIndex && (thinking || thinkingText !== '') && (
-                <Collapsible className="w-full max-w-[min(84%,72ch)] flex-none self-start rounded-sm border border-(--hairline) bg-raised px-3 py-2 text-xs text-secondary-text">
-                  <CollapsibleTrigger className="group/thinking block w-full cursor-pointer text-left">
-                    <span className="list-inside list-item [list-style-type:disclosure-closed] group-data-[panel-open]/thinking:[list-style-type:disclosure-open]">
+                <Collapsible className="w-full max-w-[min(84%,72ch)] flex-none self-start rounded-sm border border-(--hairline) bg-raised px-2 py-1 text-xs text-secondary-text">
+                  <CollapsibleTrigger render={<Button variant="ghost" size="sm" />} className="group w-full justify-between text-left text-secondary-text">
+                    <span>
                       <strong>Thinking</strong> {thinkingText ? '· Reasoning details' : '· No reasoning tokens received'}
                     </span>
+                    <ChevronDown className="group-data-[panel-open]:rotate-180" data-icon="inline-end" aria-hidden="true" />
                   </CollapsibleTrigger>
                   {thinkingText && <CollapsibleContent render={<pre />} hiddenUntilFound
-                    className="mt-1.5 max-h-44 overflow-auto wrap-anywhere whitespace-pre-wrap leading-[1.55]">{thinkingText}</CollapsibleContent>}
+                    className="max-h-44 overflow-auto wrap-anywhere whitespace-pre-wrap leading-[1.55] data-open:mt-1.5 data-open:px-1">{thinkingText}</CollapsibleContent>}
                 </Collapsible>
               )}
               <article data-role={message.role} data-status={status} className={cn(
@@ -267,7 +268,7 @@ export function Chat({ api, baseOrigin, projection, runnerQueryError, actions, f
   return (
     <section className="flex h-full min-h-0 flex-col gap-3" aria-label="Chat workspace">
       {chat.loadError && <section className="glass-card flex items-center justify-between gap-2 px-(--card-pad) py-2">
-        <p role="alert">{chat.loadError}</p>
+        <InlineError message={chat.loadError} />
         <Button variant="outline" size="sm" onClick={chat.retry}>Retry</Button>
       </section>}
       {session && <nav className="glass-card flex items-center justify-between gap-2 px-(--card-pad) py-2" aria-label="Conversation tabs">
@@ -316,9 +317,9 @@ export function Chat({ api, baseOrigin, projection, runnerQueryError, actions, f
             </header>
             <InlineError message={chat.settingsErrors?.runnerId} onDismiss={() => chat.dismissSettingsError('runnerId')} />
             {projection ? <ChatRunnerBanner api={api} actions={actions} availability={availability} hasMainRunner={eligible.length > 0} /> :
-              <ChatBanner as="p" role={runnerQueryError ? 'alert' : 'status'}>
-                {runnerQueryError ? feedbackError(runnerQueryError, 'Runner status could not be loaded.') : 'Checking runners…'}
-              </ChatBanner>}
+              runnerQueryError ? <ChatBanner>
+                <InlineError message={feedbackError(runnerQueryError, 'Runner status could not be loaded.')} />
+              </ChatBanner> : <ChatBanner as="p" role="status">Checking runners…</ChatBanner>}
             <ChatTranscript key={session.id} id={session.id} messages={session.messages}
               thinking={session.thinking} thinkingText={session.thinkingText} />
             <form className="grid gap-2 border-t border-(--hairline) bg-card px-(--card-pad) py-2.5"
@@ -334,9 +335,9 @@ export function Chat({ api, baseOrigin, projection, runnerQueryError, actions, f
                     send();
                   }} />
               </Field>
-              {chat.error && <p role="alert" className="text-sm text-destructive">{chat.error}</p>}
+              <InlineError message={chat.error} />
               {chat.unsavedReply && <div className="flex flex-wrap items-center gap-2">
-                <p role="alert" className="text-sm text-destructive">Reply not saved. {chat.unsavedReply.error}</p>
+                <InlineError message={chat.unsavedReply.error} />
                 <Button type="button" variant="outline" size="sm" disabled={chat.unsavedReply.retrying}
                   onClick={() => void chat.retrySave(session.id)}>Retry save</Button>
               </div>}
@@ -367,7 +368,7 @@ export function Chat({ api, baseOrigin, projection, runnerQueryError, actions, f
         <div className="glass-card flex flex-col items-center gap-2 p-(--card-pad) text-center text-secondary-text">
           <p role="status">{chat.loading ? 'Loading chat sessions…' : chat.loadError ? 'Chat unavailable' : 'Create a chat to start a conversation.'}</p>
           {newChat}
-          {chat.error && <p role="alert" className="text-sm text-destructive">{chat.error}</p>}
+          <InlineError message={chat.error} />
         </div>
       )}
       {dialog?.action === 'rename' && <RenameChat key={dialog.session.id} session={dialog.session}

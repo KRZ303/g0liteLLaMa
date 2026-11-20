@@ -11,7 +11,7 @@ import type { ApiClient } from '@/lib/api/client';
 import type { Runner, WorkspaceSnapshot } from '@/lib/workspace';
 import { ConfirmDialog, InlineError, feedbackError } from './feedback';
 import { openNewRunner } from './new-runner-draft';
-import { RunnerBadge, RunnerProgress } from './RunnerDisplay';
+import { RunnerBadge, RunnerProgress, RunnerSourceBadge } from './RunnerDisplay';
 import { RunnerDetail } from './RunnerDetail';
 import { runnerActionText, type RunnerActions } from './runner-actions';
 import {
@@ -19,8 +19,6 @@ import {
   sortRunners, visibleRunners, type RunnerSortKey, type SortDirection,
 } from '@/features/runners/runners';
 import { SectionHeading } from './SectionHeading';
-
-type Projection = Pick<WorkspaceSnapshot, 'runners' | 'routes'>;
 
 export function RunnerConfirmation({ actions }: { actions: RunnerActions }) {
   const { confirmation, confirm, setConfirmation } = actions;
@@ -101,7 +99,7 @@ function LedgerRow({ selected, ...props }: ComponentProps<typeof TableRow> & { s
 function RunnersTable({ api, rows, routes, selectedId, actions, onEdit }: {
   api: ApiClient;
   rows: readonly Runner[];
-  routes: Projection['routes'];
+  routes: WorkspaceSnapshot['routes'];
   selectedId: string | null;
   actions: RunnerActions;
   onEdit: (runner: Runner) => void;
@@ -151,6 +149,7 @@ function RunnersTable({ api, rows, routes, selectedId, actions, onEdit }: {
                 <TableHead scope="row" title={id}>
                   <Link className="block max-w-full truncate text-primary hover:underline" to={{ search: detailSearch.toString() }}
                     aria-current={selected ? 'true' : undefined}>{id}</Link>
+                  {runner.sourcePath && <RunnerSourceBadge />}
                 </TableHead>
                 <TableCell title={modelId}>{modelId || '—'}</TableCell>
                 <TableCell>{runnerRoleLabel(role)}</TableCell>
@@ -169,10 +168,10 @@ function RunnersTable({ api, rows, routes, selectedId, actions, onEdit }: {
                         <DropdownMenuGroup>
                           {runner.launch && <>
                             <DropdownMenuItem onClick={() => actions.request('restart', runner)}>Restart</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onEdit(runner)}>Edit</DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => onEdit(runner)}>{runner.sourcePath ? 'View file' : 'Edit'}</DropdownMenuItem>
                           </>}
                           <DropdownMenuItem onClick={() => actions.request('route', runner)}>Set as route</DropdownMenuItem>
-                          <DropdownMenuItem variant="destructive" onClick={() => actions.request('remove', runner)}>Remove</DropdownMenuItem>
+                          {!runner.sourcePath && <DropdownMenuItem variant="destructive" onClick={() => actions.request('remove', runner)}>Remove</DropdownMenuItem>}
                         </DropdownMenuGroup>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -196,7 +195,7 @@ function RunnersTable({ api, rows, routes, selectedId, actions, onEdit }: {
 
 export function Runners({ api, projection, selectedRoutes, queryError, actions }: {
   api: ApiClient;
-  projection?: Projection;
+  projection?: WorkspaceSnapshot;
   selectedRoutes?: Record<string, string>;
   queryError?: Error | null;
   actions: RunnerActions;
@@ -205,13 +204,14 @@ export function Runners({ api, projection, selectedRoutes, queryError, actions }
   const [editingId, setEditingId] = useState<string>();
   const rows = visibleRunners(projection?.runners ?? []);
   const selected = rows.find(({ id }) => id === parameters.get('runner'));
+  const selections = projection?.selectedRoutes ?? selectedRoutes;
   function edit(runner: Runner) {
     actions.dismiss(runner.id);
     const next = new URLSearchParams(parameters);
     next.set('runner', runner.id);
     next.set('tab', 'configuration');
     setParameters(next);
-    setEditingId(runner.id);
+    setEditingId(runner.sourcePath ? undefined : runner.id);
   }
 
   return (
@@ -223,8 +223,8 @@ export function Runners({ api, projection, selectedRoutes, queryError, actions }
         </header>
         {projection ? <div className="grid grid-cols-3 gap-2.5">
           {runnerRoles.map((role) => <RoleRoute key={role} api={api} role={role} runners={rows}
-            selection={selectedRoutes?.[role]} serving={projection.routes[role]} actions={actions} />)}
-        </div> : queryError ? <p className="text-destructive" role="alert">{feedbackError(queryError, 'The runners could not be loaded.')}</p>
+            selection={selections?.[role]} serving={projection.routes[role]} actions={actions} />)}
+        </div> : queryError ? <InlineError message={feedbackError(queryError, 'The runners could not be loaded.')} />
           : <p role="status">Loading runners…</p>}
       </section>
       <section className="grid gap-3" aria-labelledby="runners-heading">
@@ -239,6 +239,7 @@ export function Runners({ api, projection, selectedRoutes, queryError, actions }
             {selected && (
               <RunnerDetail key={selected.id} api={api} runner={selected} actions={actions}
                 routed={projection.routes[selected.role] === selected.id} editing={editingId === selected.id}
+                routeSelected={selections?.[selected.role] === selected.id}
                 onEdit={() => edit(selected)} onEndEdit={() => setEditingId((current) => current === selected.id ? undefined : current)} />
             )}
           </div>

@@ -366,7 +366,7 @@ func TestSelectedLiteRTExecutableUsesRootedSelectionMarker(t *testing.T) {
 		LiteRTCompatibility: compatibility,
 	})
 
-	got := selectedLiteRTExecutable(installer)
+	got := selectedLiteRTExecutable(t.Context(), installer)
 	if got != executable {
 		t.Fatalf("selected LiteRT executable = %q, want %q", got, executable)
 	}
@@ -394,7 +394,7 @@ func TestSelectedLiteRTExecutableBoundsHangingInspection(t *testing.T) {
 
 	const bound = 25 * time.Millisecond
 	started := time.Now()
-	if got := selectedLiteRTExecutableWithin(installer, bound); got != "" {
+	if got := selectedLiteRTExecutableWithin(t.Context(), installer, bound); got != "" {
 		t.Fatalf("selected LiteRT executable = %q, want none after timed-out inspection", got)
 	}
 	elapsed := time.Since(started)
@@ -435,7 +435,7 @@ func TestLiteRTDefaultsResolverTracksSelectionUnlessExecutableIsExplicit(t *test
 	})
 	modelPath := filepath.Join(root, "models", "litert", "main", "model.litertlm")
 	staleStartup := filepath.Join(root, "stale-startup", name)
-	resolve := liteRTDefaultsResolver(installer, true, staleStartup, modelPath)
+	resolve := liteRTDefaultsResolver(t.Context(), installer, true, staleStartup, modelPath)
 	first, gotModel := resolve()
 	if first != filepath.Join(root, "litert-runtimes", ".generations", "first", "generation-test", "bin", name) || gotModel != modelPath {
 		t.Fatalf("first defaults = %q/%q", first, gotModel)
@@ -451,7 +451,7 @@ func TestLiteRTDefaultsResolverTracksSelectionUnlessExecutableIsExplicit(t *test
 	}
 
 	explicit := filepath.Join(root, "custom", name)
-	resolveExplicit := liteRTDefaultsResolver(installer, false, explicit, modelPath)
+	resolveExplicit := liteRTDefaultsResolver(t.Context(), installer, false, explicit, modelPath)
 	if got, _ := resolveExplicit(); got != explicit {
 		t.Fatalf("explicit executable = %q, want %q", got, explicit)
 	}
@@ -504,7 +504,7 @@ func TestRootedDefaultsReachCreatedLiteRTRunnerFromUnrelatedCWD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new application artifacts: %v", err)
 	}
-	selectedExecutable := selectedLiteRTExecutable(artifacts.runtimeInstaller)
+	selectedExecutable := selectedLiteRTExecutable(t.Context(), artifacts.runtimeInstaller)
 	if selectedExecutable != runtimeExecutable {
 		t.Fatalf("selected executable = %q, want %q", selectedExecutable, runtimeExecutable)
 	}
@@ -766,6 +766,67 @@ func TestHeadlessRegistryRestoreKeepsDefaultRunnerAndDoesNotStartManagedRunner(t
 	managedRunner, ok := runtimeSupervisor.Runner("restored-managed")
 	if !ok || managedRunner.State != supervisor.StateCreated {
 		t.Fatalf("restored managed runner = %#v, present=%t", managedRunner, ok)
+	}
+}
+
+func TestFactoryResetClearsRegisteredRunnersAndFirstHealth(t *testing.T) {
+	t.Parallel()
+
+	bus, closer, err := newSharedCommandBus(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := closer.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(model, []byte("model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkedAt := time.Date(2026, time.November, 20, 10, 0, 0, 0, time.UTC)
+	registry := store.RunnerRegistry{
+		Version: store.RunnerRegistryVersion,
+		Runners: []store.RunnerDefinition{{
+			ID: "previously-healthy", Runtime: "llamacpp", Role: "main", Backend: "cpu",
+			Executable: executable, ModelPath: model, Host: "127.0.0.1", Port: 9732, Launch: true,
+			FirstHealthyAt: checkedAt,
+		}},
+	}
+	persist := persistRunnerRegistry(bus)
+	if err := persist(t.Context(), registry); err != nil {
+		t.Fatal(err)
+	}
+	instance := supervisor.New(supervisor.Config{
+		DefaultLiteRT: supervisor.LiteRTConfig{Upstream: "http://127.0.0.1:9731"},
+	})
+	t.Cleanup(instance.Close)
+	if issues := restoreRunnerRegistry(instance, bus.State().RunnerRegistry, true); len(issues) != 0 {
+		t.Fatalf("restore issues: %+v", issues)
+	}
+	controller := supervisoradapter.NewRunnerController(instance).WithRegistryPersistence(persist)
+	if restored, ok := instance.Runner("previously-healthy"); !ok || !restored.FirstHealthyAt.Equal(checkedAt) {
+		t.Fatalf("missing restored first health: %+v", restored)
+	}
+	maintenance := control.NewMaintenanceService(control.MaintenanceOptions{
+		CommandBus: bus, RunnerController: controller,
+		ResetRunnerRegistry: controller.ResetRunnerRegistry,
+	})
+	if err := maintenance.Reset(t.Context()); err != nil {
+		t.Fatalf("factory reset: %v", err)
+	}
+	snapshot := controller.Snapshot()
+	if len(snapshot.Runners) != 1 || snapshot.Runners[0].ID != supervisor.DefaultMainRunnerID ||
+		snapshot.Routes["main"] != supervisor.DefaultMainRunnerID {
+		t.Fatalf("live runners after reset: %+v", snapshot.Runners)
+	}
+	if state := bus.State(); len(state.RunnerRegistry.Runners) != 0 || state.Revision != 0 {
+		t.Fatalf("durable runner registry after reset: %+v at revision %d", state.RunnerRegistry, state.Revision)
 	}
 }
 

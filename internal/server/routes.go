@@ -35,6 +35,7 @@ func nativeRouteSpecs() []nativeRouteSpec {
 		{"/g0litellama/v1/runtime-installs/{key}/select", (*Server).handleRuntimeSelect},
 		{"/g0litellama/v1/runtime-installs/{key}", (*Server).handleRuntimeInstallResource},
 		{"/g0litellama/v1/runtime-installs", (*Server).handleRuntimeInstalls},
+		{"/g0litellama/v1/runners/{id}/file-definition", (*Server).handleFileRunner},
 		{"/g0litellama/v1/runners/{id}/chat/completions", (*Server).handleRunnerChat},
 		{"/g0litellama/v1/runners/{id}/embeddings", (*Server).handleRunnerEmbeddings},
 		{"/g0litellama/v1/runners/{id}/rerank", (*Server).handleRunnerRerank},

@@ -17,6 +17,7 @@ import { createQueries } from './queries';
 import { SectionHeading } from './SectionHeading';
 import { currentProcesses, inventoryRecords } from './settings-decisions';
 import { StorageSettings } from './StorageSettings';
+import { clearTools } from './tool-store';
 import {
   accentChoices, accentKey, readAccent, readTheme, setPreference, subscribeTheme, themeChoices, themeKey,
 } from './theme';
@@ -76,7 +77,11 @@ function MaintenanceSettings({ api, runners }: { api: ApiClient; runners?: Runne
     object: 'Stale runner', success: 'recovery requested.', failure: 'recovery failed.', change: 'recover',
   });
   const reset = useFeedbackMutation({
-    request: () => factoryReset(api),
+    request: async () => {
+      const result = await factoryReset(api);
+      clearTools();
+      return result;
+    },
     object: 'Factory Reset', success: 'completed.', failure: 'failed.', change: 'maintenanceReset',
   });
   const active = currentProcesses(runners ?? []);
@@ -126,6 +131,7 @@ function AboutSettings({ api }: { api: ApiClient }) {
   const host = useQuery(queries.hostConfiguration);
   const status = useQuery(queries.status);
   const cpu = hardware.data?.cpu as Record<string, unknown> | undefined;
+  const cores = cpu?.logicalCores;
   const gpus = inventoryRecords(hardware.data?.gpus);
   const accelerators = inventoryRecords(hardware.data?.accelerators);
   const persistenceError = String(status.data?.persistenceError ?? '');
@@ -138,7 +144,8 @@ function AboutSettings({ api }: { api: ApiClient }) {
       {hardware.data && <dl className="grid grid-cols-[9rem_minmax(0,1fr)] gap-2">
         <dt className="text-secondary-text">System</dt>
         <dd>{[hardware.data.os, hardware.data.osVersion, hardware.data.architecture].filter(Boolean).join(' · ') || 'Unknown'}</dd>
-        <dt className="text-secondary-text">CPU</dt><dd>{String(cpu?.model ?? 'Unknown')} · {String(cpu?.logicalCores ?? '?')} logical cores</dd>
+        <dt className="text-secondary-text">CPU</dt><dd>{String(cpu?.model ?? 'Unknown')}
+          {typeof cores === 'number' && cores > 0 && ` · ${cores} logical cores`}</dd>
         <dt className="text-secondary-text">GPUs</dt>
         <dd className="grid gap-1">{gpus.length === 0 ? 'No GPU evidence reported.' : gpus.map((gpu, index) => {
           const cuda = gpu.cuda as Record<string, unknown> | undefined;

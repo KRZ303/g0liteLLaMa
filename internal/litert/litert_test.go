@@ -167,6 +167,46 @@ func TestEnsureModelImportedRedactsHuggingFaceTokenFromImportOutput(t *testing.T
 	}
 }
 
+func TestEnsureModelImportedWithEnvironmentUsesChildValuesWithoutLoggingSecrets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell helper is unix-specific")
+	}
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "litert-lm")
+	model := filepath.Join(dir, "fixture.litertlm")
+	script := `#!/bin/sh
+printf '%s %s %s %s\n' "$1" "$LITERT_LM_DIR" "$BACKEND_PASSWORD" "$INHERITED_PASSWORD"
+exit 1
+`
+	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(model, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const password = "weak"
+	const inheritedPassword = "mock"
+	t.Setenv("INHERITED_PASSWORD", inheritedPassword)
+	cache := filepath.Join(dir, "runner registry")
+	err := CacheDir(dir).EnsureModelImportedWithEnvironment(
+		t.Context(), exe, model, "fixture", "", map[string]string{
+			"BACKEND_PASSWORD": password,
+			"LITERT_LM_DIR":    cache,
+		},
+	)
+	if err == nil {
+		t.Fatal("expected the fixture import to fail")
+	}
+	for _, command := range []string{"list", "import"} {
+		if !strings.Contains(err.Error(), command+" "+cache+" [redacted] [redacted]") {
+			t.Errorf("%s did not use the configured registry and redacted environment", command)
+		}
+	}
+	if strings.Contains(err.Error(), password) || strings.Contains(err.Error(), inheritedPassword) {
+		t.Fatal("import diagnostic included a child credential")
+	}
+}
+
 func TestEnsureModelImportedBoundsImportErrorOutput(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {

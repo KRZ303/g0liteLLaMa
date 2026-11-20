@@ -5,6 +5,7 @@ import {
   withConcreteLaunchDevice,
   type LaunchDiscovery,
   type LaunchModel,
+  type LaunchMutation,
   type LaunchPlan,
   type LaunchPreset,
   type LaunchRole,
@@ -45,7 +46,7 @@ export function editNewRunner(choices: Partial<LaunchSelection>, planDelay = 0) 
   useNewRunnerDraft.setState((draft) => ({ choices: { ...draft.choices, ...choices }, planDelay }));
 }
 
-type LaunchModelListItem = Pick<LaunchModel, 'id' | 'role' | 'runtime' | 'state'> & { filename?: string };
+type LaunchModelListItem = Pick<LaunchModel, 'id' | 'role' | 'runtime' | 'state'> & Pick<Model, 'filename' | 'verification'>;
 
 export function launchModels(discovery: LaunchDiscovery, models: readonly Model[] = []): LaunchModelListItem[] {
   const byID = new Map(discovery.models.map((model) => [model.id, model]));
@@ -120,17 +121,24 @@ export function applyLaunchPreset(discovery: LaunchDiscovery, models: LaunchMode
     route: patch.role === selection.role ? draft.route : undefined };
 }
 
-export function launchRouteChoice(role: LaunchRole, projection: Pick<WorkspaceSnapshot, 'runners' | 'routes'> | undefined,
+export function launchRouteChoice(role: LaunchRole, projection: WorkspaceSnapshot | undefined,
   selectedRoutes: Record<string, string> | undefined, choice: boolean | undefined) {
-  if (!projection || !selectedRoutes) return undefined;
+  const selections = projection?.selectedRoutes ?? selectedRoutes;
+  if (!projection || !selections) return undefined;
   const runners = visibleRunners(projection.runners);
   const serving = runners.find(({ id }) => id === projection.routes[role]);
-  if (!serving && !runners.some(({ id }) => id === selectedRoutes[role])) return { automatic: true, checked: false };
-  return { automatic: false, checked: choice ?? !(serving && runnerUsable(serving)) };
+  const pinned = runners.some((runner) => runner.id === selections[role] && runner.role === role);
+  if (!serving && !pinned) return { automatic: true, checked: false };
+  const preservePin = pinned && projection.serviceMode;
+  return { automatic: false, checked: choice ?? (!preservePin && !(serving && runnerUsable(serving))) };
 }
 
 export function shouldRouteLaunchedRunner(requested: boolean, runnerId: string, serving: string | undefined) {
   return requested && serving !== runnerId;
+}
+
+export function launchResponseMatchesRunner(response: Pick<LaunchMutation, 'runnerId' | 'taskId'>, runnerId: string): boolean {
+  return response.runnerId === runnerId && Boolean(response.taskId);
 }
 
 export function launchPortRecovery(plan: LaunchPlan | undefined, recoveryPort: number | undefined, skippedPort: number | undefined) {

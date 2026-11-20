@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
@@ -12,19 +12,23 @@ import {
 } from '@/features/resources/resources';
 import { hardwareSummary } from '@/features/setup/setup';
 import {
-  backendEvidence, canProbeBackend, effectiveBackendState, hasBackendOverride, setOverride, startBackendProbe, type BackendOverrideAction,
+  backendEvidence, backendProbeTask, canProbeBackend, effectiveBackendState, hasBackendOverride, operationLogSource,
+  runtimeCheckFailure, setOverride, startBackendProbe, type BackendOverrideAction,
 } from '@/features/system/system';
 import { ApiError, type ApiClient } from '@/lib/api/client';
 import type { BackendReadinessRecord, BackendReadinessState, Task } from '@/lib/workspace';
-import { ConfirmDialog, feedbackError, InlineError, useFeedbackMutation } from './feedback';
-import { LibraryQueryError, LibraryTaskProgress, useLibraryTask } from './LibraryFeedback';
+import { ConfirmDialog, feedbackError, InlineError, trackTaskNotice, useFeedbackMutation } from './feedback';
+import {
+  LibraryQueryError, LibraryTaskProgress, rememberProbeTask, useLibraryTask, useRememberedProbeBackend,
+} from './LibraryFeedback';
 import { SectionHeading } from './SectionHeading';
-import { createQueries } from './queries';
+import { createQueries, waitForTaskResult } from './queries';
 
 const runtimeKinds = [
   { id: 'litert', name: 'LiteRT-LM' },
   { id: 'llamacpp', name: 'llama.cpp' },
 ] as const;
+type ProbeTarget = Parameters<typeof startBackendProbe>[1];
 
 const readinessColors: Record<BackendReadinessState, string> = {
   available: 'text-success', likely: 'text-warning', degraded: 'text-warning',
@@ -48,23 +52,44 @@ function CandidateRow({ api, candidate, task, status, canSelect }: {
   status: RuntimeCandidateStatus;
   canSelect: boolean;
 }) {
-  const { key, label, platform, installed, unavailableReason, recommended, selected } = candidate;
+  const { key, label, platform, version, releaseVersion, installed, unavailableReason, recommended, selected } = candidate;
+  const displayVersion = releaseVersion ? `${releaseVersion} (${version})` : version;
+  const outputSource = operationLogSource('runtime', key);
+  const checkFailure = runtimeCheckFailure(candidate);
+  const client = useQueryClient();
   const [removeOpen, setRemoveOpen] = useState(false);
+  const closeRemove = () => setRemoveOpen(false);
   const operation = useFeedbackMutation({
-    request: (action: 'install' | 'remove') => action === 'install' ? installRuntime(api, key) : deleteRuntime(api, key),
+    request: async (action: 'install' | 'remove') => {
+      const receipt = await (action === 'install' ? installRuntime(api, key) : deleteRuntime(api, key));
+      trackTaskNotice(receipt.taskId, label, outputSource, action === 'remove' ? closeRemove : undefined);
+      return receipt;
+    },
     object: label, success: 'task accepted.', failure: 'task could not start.', change: 'taskStarted',
+    failureOutputSource: outputSource, onShowOutput: closeRemove,
   });
   const selection = useFeedbackMutation({
     request: () => selectRuntime(api, key), object: label, success: 'selected.', failure: 'could not be selected.', change: 'runtimeSelection',
+    failureOutputSource: outputSource,
   });
-  const progress = useLibraryTask(api, task, operation.data?.taskId, label);
+  const progress = useLibraryTask(api, task, operation.data?.taskId, label, outputSource);
   const installAction = runtimeInstallAction(candidate);
   const prerequisites = runtimePrerequisites(candidate);
+
+  async function remove() {
+    const { taskId } = await operation.mutateAsync('remove');
+    const result = await waitForTaskResult(client, api, taskId);
+    if (result.status === 'failed') {
+      throw new Error(result.error || 'The runtime removal failed.');
+    }
+    if (result.status === 'cancelled') throw new Error('The runtime removal was cancelled.');
+  }
+
   return <article className="glass-inset grid gap-2 p-3" aria-label={label}>
     <div className="flex min-w-0 items-center justify-between gap-3">
       <div className="min-w-0">
         <h3 className="font-semibold">{label}</h3>
-        <p className="text-xs text-secondary-text">{[platform, candidate.version].filter(Boolean).join(' · ')}</p>
+        <p className="text-xs text-secondary-text">{[platform, displayVersion].filter(Boolean).join(' · ')}</p>
       </div>
       <div className="flex items-center gap-2">
         <Badge variant={status === 'Unavailable' ? 'destructive' : 'outline'} className={installed ? 'text-success' : undefined}>{status}</Badge>
@@ -72,7 +97,7 @@ function CandidateRow({ api, candidate, task, status, canSelect }: {
         {selected && <Badge variant="secondary">Selected</Badge>}
       </div>
     </div>
-    {unavailableReason && <p className="text-secondary-text">{unavailableReason}</p>}
+    {unavailableReason && unavailableReason !== checkFailure && <p className="text-secondary-text">{unavailableReason}</p>}
     {prerequisites && prerequisites !== unavailableReason && <p className="text-warning">Install {prerequisites} before installing this runtime.</p>}
     {(progress.active || operation.isPending) && !removeOpen ? <LibraryTaskProgress progress={progress} /> : <div className="flex flex-wrap gap-2">
       {installAction && <Button variant="outline" size="sm" disabled={!!prerequisites || selection.isPending}
@@ -81,11 +106,17 @@ function CandidateRow({ api, candidate, task, status, canSelect }: {
         onClick={() => selection.mutate()}>Select</Button>}
       {installed && <ConfirmDialog open={removeOpen} onOpenChange={setRemoveOpen} title={`Remove ${label}?`}
         effect={`Exact managed root: ${candidate.targetFolder}. Active managed runners block deletion.`}
-        confirm="Remove runtime" onConfirm={() => operation.mutateAsync('remove')}
+        confirm="Remove runtime" onConfirm={remove} failureMessage="The runtime removal failed." outputSource={outputSource}
         trigger={<Button variant="outline" size="sm" className="text-destructive" disabled={selection.isPending}>Remove</Button>} />}
     </div>}
-    <InlineError message={operation.error ? feedbackError(operation.error, 'The runtime task could not start.') : undefined} onDismiss={operation.reset} />
-    <InlineError message={selection.error ? feedbackError(selection.error, 'The runtime could not be selected.') : undefined} onDismiss={selection.reset} />
+    <InlineError message={operation.error ? feedbackError(operation.error, 'The runtime task could not start.') : undefined}
+      onDismiss={operation.reset} outputSource={outputSource} />
+    <InlineError message={selection.error ? feedbackError(selection.error, 'The runtime could not be selected.') : undefined}
+      onDismiss={selection.reset} outputSource={outputSource} />
+    {checkFailure && <InlineError message="The runtime did not pass its check." detail={checkFailure} outputSource={outputSource} />}
+    {progress.failureVisible && <InlineError
+      message={progress.task?.kind === 'runtimeDelete' ? 'The runtime removal failed.' : 'The runtime installation failed.'}
+      detail={progress.message} onDismiss={progress.dismissFailure} outputSource={outputSource} />}
   </article>;
 }
 
@@ -96,7 +127,7 @@ function BackendRow({ backend, runtimeInstalled, probeBusy, probeProgress, probe
   probeBusy: boolean;
   probeProgress?: ReturnType<typeof useLibraryTask>;
   probeError?: string;
-  onProbe: (backend: Parameters<typeof startBackendProbe>[1]) => void;
+  onProbe: (backend: ProbeTarget) => void;
   onDismissProbe: () => void;
   overrideBusy: boolean;
   overrideError?: string;
@@ -130,7 +161,7 @@ function BackendRow({ backend, runtimeInstalled, probeBusy, probeProgress, probe
         </CollapsibleContent>
       </Collapsible>
       <div className="flex shrink-0 items-center gap-2">
-        {probeable && !probeProgress?.active && <Button variant="outline" size="sm" disabled={!runtimeInstalled || probeBusy}
+        {probeable && <Button variant="outline" size="sm" disabled={!runtimeInstalled || probeBusy}
           onClick={() => onProbe(backend)}>Probe</Button>}
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button variant="outline" size="sm" />} disabled={overrideBusy}>
@@ -146,10 +177,7 @@ function BackendRow({ backend, runtimeInstalled, probeBusy, probeProgress, probe
       </div>
     </div>
     {probeProgress?.active && <LibraryTaskProgress progress={probeProgress} />}
-    {probeProgress?.state === 'failed' && <p className="text-destructive" role="alert">
-      {feedbackError(new Error(probeProgress.message || 'The probe failed.'), 'The probe failed.')}
-    </p>}
-    <InlineError message={probeError} onDismiss={onDismissProbe} />
+    <InlineError message={probeError} onDismiss={onDismissProbe} outputSource={operationLogSource('probe', backend.backend)} />
     <InlineError message={overrideError} onDismiss={onDismissOverride} />
   </article>;
 }
@@ -164,11 +192,23 @@ export function LibraryRuntimes({ api, tasks, candidates, uvState }: {
   const hardware = useQuery(queries.hardware);
   const readiness = useQuery(queries.readiness);
   const probe = useFeedbackMutation({
-    request: (backend: Parameters<typeof startBackendProbe>[1]) => startBackendProbe(api, backend),
+    request: async (backend: ProbeTarget) => {
+      const receipt = await startBackendProbe(api, backend);
+      rememberProbeTask(receipt.taskId, backend.backend);
+      trackTaskNotice(receipt.taskId, `LiteRT-LM ${backend.backend.toUpperCase()} probe`, operationLogSource('probe', backend.backend));
+      return receipt;
+    },
     object: ({ backend }) => `LiteRT-LM ${backend.toUpperCase()} probe`, success: 'accepted.', failure: 'could not start.', change: 'taskStarted',
+    failureOutputSource: ({ backend }) => operationLogSource('probe', backend),
   });
-  const target = probe.variables?.backend;
-  const progress = useLibraryTask(api, undefined, probe.data?.taskId, target ? `LiteRT-LM ${target.toUpperCase()} probe` : undefined);
+  const accepted = probe.data?.taskId;
+  const observed = backendProbeTask(tasks);
+  const submittedBackend = probe.variables?.backend;
+  const progress = useLibraryTask(api, observed, accepted, submittedBackend ? `LiteRT-LM ${submittedBackend.toUpperCase()} probe` : undefined,
+    submittedBackend ? operationLogSource('probe', submittedBackend) : undefined);
+  const observedBackend = useRememberedProbeBackend(progress.id);
+  const target = probe.isPending || probe.isError || (accepted !== undefined && progress.id === accepted) ? submittedBackend : observedBackend;
+  const probeBusy = probe.isPending || progress.active;
   const override = useFeedbackMutation({
     request: async ({ backend, action }: { backend: BackendReadinessRecord; action: BackendOverrideAction }) => {
       if (!readiness.data) throw new Error('Backend readiness is unavailable.');
@@ -205,13 +245,20 @@ export function LibraryRuntimes({ api, tasks, candidates, uvState }: {
           <h3 className="font-semibold">Backends</h3>
           {!installed && <p className="text-secondary-text">Backends are checked after installation.</p>}
           {readiness.isPending && <p role="status" className="text-secondary-text">Loading backend readiness…</p>}
+          {id === 'litert' && target === undefined && progress.active && <LibraryTaskProgress progress={progress} />}
+          {id === 'litert' && target === undefined && progress.failureVisible && <InlineError message="The probe failed."
+            detail={progress.message} onDismiss={progress.dismissFailure} />}
           {backends.map((backend) => {
             const ownsProbe = id === 'litert' && backend.backend === target;
             const ownsOverride = override.variables?.backend.key === backend.key;
             return <BackendRow key={backend.key} backend={backend} runtimeInstalled={installed > 0}
-              probeBusy={probe.isPending || progress.active} probeProgress={ownsProbe ? { ...progress, active: probe.isPending || progress.active } : undefined}
-              probeError={ownsProbe && probe.error ? feedbackError(probe.error, 'The probe could not start.') : undefined}
-              onProbe={probe.mutate} onDismissProbe={probe.reset}
+              probeBusy={probeBusy} probeProgress={ownsProbe ? { ...progress, active: probeBusy } : undefined}
+              probeError={ownsProbe ? probe.error ? feedbackError(probe.error, 'The probe could not start.') :
+                progress.failureVisible ? feedbackError(new Error(progress.message), 'The probe failed.') : undefined : undefined}
+              onProbe={probe.mutate} onDismissProbe={() => {
+                if (progress.failureVisible) progress.dismissFailure();
+                probe.reset();
+              }}
               overrideBusy={override.isPending || readiness.isFetching}
               overrideError={ownsOverride && override.error ? feedbackError(override.error, 'The override could not be saved.') : undefined}
               onOverride={(action) => override.mutate({ backend, action })} onDismissOverride={override.reset} />;

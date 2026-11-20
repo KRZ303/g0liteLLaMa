@@ -21,6 +21,7 @@ export function Library({ api, tasks, runners, section }: {
   const queries = createQueries(api);
   const models = useQuery(queries.models);
   const installs = useQuery(queries.runtimeInstalls);
+  const runnerAssignments = useQuery({ ...queries.runners, enabled: section === 'Models' });
   const [nextcloudURL, setNextcloudURL] = useState('');
   const missing = models.data && missingDefaultModels(models.data.models, models.data.defaultSetupModelIDs);
   const installed = installs.data?.candidates.filter(({ installed }) => installed).length;
@@ -37,8 +38,10 @@ export function Library({ api, tasks, runners, section }: {
       </TabsList>
       <TabsContent value="Models" className="grid gap-3">
         <LibraryQueryError error={models.error} message="The model catalog could not be loaded." retry={models.refetch} />
+        {models.data?.models.some(({ state }) => state === 'present') &&
+          <LibraryQueryError error={runnerAssignments.error} message="Runner assignments could not be loaded." retry={runnerAssignments.refetch} />}
         {models.data && missing ? <LibraryModels api={api} models={models.data.models} missing={missing} tasks={tasks}
-          runners={runners} nextcloudURL={nextcloudURL} setNextcloudURL={setNextcloudURL} /> :
+          runners={runnerAssignments.isError ? undefined : runners} nextcloudURL={nextcloudURL} setNextcloudURL={setNextcloudURL} /> :
           models.isPending && <p role="status">Loading models…</p>}
       </TabsContent>
       <TabsContent value="Runtimes" keepMounted className="grid gap-3">

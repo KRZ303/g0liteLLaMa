@@ -52,8 +52,14 @@ func (s *Supervisor) routeRecordLocked(role Role, id string) (RunnerSnapshot, er
 	s.selectedRoutes[role] = id
 	if isRouteable(record.snapshot.State) {
 		s.routes[role] = id
+	} else if s.serviceMode {
+		delete(s.routes, role)
 	}
 	return cloneRunnerSnapshot(record.snapshot), nil
+}
+
+func fileRunnerLocked(id string) error {
+	return fmt.Errorf("%w: unlock runner %q to edit the service file", ErrFileRunnerLocked, id)
 }
 
 // removeRecordLocked removes a runner and only drops a route still owned by it.

@@ -1,24 +1,29 @@
-import { useMutationState, useQuery } from '@tanstack/react-query';
+import { useMutationState, useQueries, useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Button, buttonVariants } from '@/components/ui/button';
-import { createLaunchAPI, type LaunchSelection } from '@/features/launch/launch';
+import { createLaunchAPI, type LaunchDiscovery, type LaunchSelection } from '@/features/launch/launch';
 import {
-  formatBytes, resourceTask, uvLabels, type RuntimeCandidate, type TaskMutation,
+  formatBytes, uvLabels, type RuntimeCandidate, type TaskMutation,
 } from '@/features/resources/resources';
 import {
   hardwareSummary, recommendedItems, recommendedRow, startRecommended, type RecommendedItem,
 } from '@/features/setup/setup';
-import type { ApiClient } from '@/lib/api/client';
+import { operationLogSource, runtimeCheckFailure } from '@/features/system/system';
+import { ApiError, type ApiClient } from '@/lib/api/client';
 import type { Runner, Task } from '@/lib/workspace';
-import { feedbackError, InlineError, TaskProgress, useFeedbackMutation } from './feedback';
+import { feedbackError, InlineError, TaskProgress, trackTaskNotice, useFeedbackMutation } from './feedback';
 import { LibraryQueryError, useLibraryTask } from './LibraryFeedback';
-import { canPlanLaunch, openPreparedNewRunner } from './new-runner-draft';
+import { openPreparedNewRunner } from './new-runner-draft';
 import { createQueries } from './queries';
 import { SectionHeading } from './SectionHeading';
-import { setupLaunchProblem, setupLaunchTask, setupRunnerChoice, setupState } from './setup-decisions';
+import { activeMainStart, setupInstallDecision, setupLaunchDecision, setupLaunchProblem, setupLaunchTask, setupRunnerChoice, setupState } from './setup-decisions';
 
 const installKey = ['setup-install'] as const;
+
+function installOutputSource(item: RecommendedItem) {
+  return item.kind === 'runtime' ? operationLogSource('runtime', item.id) : undefined;
+}
 
 export function Setup({ api, tasks, runners, ready }: { api: ApiClient; tasks: readonly Task[]; runners?: Runner[]; ready: boolean }) {
   const queries = createQueries(api);
@@ -48,9 +53,15 @@ export function Setup({ api, tasks, runners, ready }: { api: ApiClient; tasks: r
         <dt className="text-secondary-text">Detected hardware</dt><dd>{hardware.data ? hardwareSummary(hardware.data) : 'Checking…'}</dd>
         <dt className="text-secondary-text">Runtime candidates for this host</dt>
         <dd>{candidates === undefined ? 'Checking…' : candidates.length === 0 ? 'No candidate for this host.' :
-          <ul>{candidates.map(({ key, label, unavailableReason }) => <li key={key}>
-            {label}{unavailableReason && <span className="text-warning"> · {unavailableReason}</span>}
-          </li>)}</ul>}
+          <ul>{candidates.map((candidate) => {
+            const { key, label, unavailableReason } = candidate;
+            const checkFailure = runtimeCheckFailure(candidate);
+            return <li key={key}>
+              {label}{unavailableReason && unavailableReason !== checkFailure && <span className="text-warning"> · {unavailableReason}</span>}
+              {checkFailure && <InlineError message="The runtime did not pass its check." detail={checkFailure}
+                outputSource={operationLogSource('runtime', key)} />}
+            </li>;
+          })}</ul>}
         </dd>
       </dl>
       <LibraryQueryError error={hardware.error} message="Hardware could not be loaded." retry={hardware.refetch} />
@@ -64,9 +75,8 @@ export function Setup({ api, tasks, runners, ready }: { api: ApiClient; tasks: r
     </SetupStep>
     <SetupStep title="2. Launch the first runner" done={runnerStep.done}>
       <LibraryQueryError error={discovery.error} message="Launch choices could not be loaded." retry={discovery.refetch} />
-      <SetupLaunch api={api} choice={choice} tasks={tasks} runners={runners ?? []} runnerDone={runnerStep.done} canLaunch={
-        choice.selection !== undefined && discovery.data !== undefined && canPlanLaunch(discovery.data, choice.selection)
-      } onChange={(selection) => {
+      <SetupLaunch api={api} choice={choice} tasks={tasks} runners={runners ?? []} runnerDone={runnerStep.done}
+        discovery={discovery.data} onChange={(selection) => {
         if (discovery.data) openPreparedNewRunner(selection, discovery.data, models.data?.models ?? [], candidates ?? []);
       }} />
     </SetupStep>
@@ -95,8 +105,14 @@ function RecommendedSetup({ api, tasks, candidates, items }: { api: ApiClient; t
   candidates: readonly RuntimeCandidate[]; items: RecommendedItem[] }) {
   const install = useFeedbackMutation({
     mutationKey: installKey,
-    request: (item: RecommendedItem) => startRecommended(api, item),
+    request: async (item: RecommendedItem) => {
+      const receipt = await startRecommended(api, item);
+      const source = installOutputSource(item);
+      if (source !== undefined) trackTaskNotice(receipt.taskId, item.label, source);
+      return receipt;
+    },
     object: (item) => item.label, success: 'task accepted.', failure: 'task could not start.', change: 'taskStarted',
+    failureOutputSource: installOutputSource,
   });
   const submissions = useMutationState({
     filters: { mutationKey: installKey, exact: true },
@@ -105,17 +121,18 @@ function RecommendedSetup({ api, tasks, candidates, items }: { api: ApiClient; t
       data: state.data as TaskMutation | undefined, error: state.error,
     }),
   });
-  const rows = items.map((item) => {
-    const submission = submissions.filter((entry) => entry.item?.statePath === item.statePath).at(-1);
-    const listed = resourceTask(tasks, item.statePath);
-    const acceptedId = submission?.data?.taskId;
-    const accepted = acceptedId === undefined ? undefined : tasks.find(({ id }) => id === acceptedId);
-    const task = accepted ?? listed;
+  const latest = items.map((item) => submissions.filter((entry) => entry.item?.statePath === item.statePath).at(-1));
+  const queries = createQueries(api);
+  const receipts = useQueries({ queries: latest.map((submission) => {
+    const id = submission?.data?.taskId;
+    return { ...queries.task(id ?? ''), enabled: id !== undefined && !tasks.some((task) => task.id === id), retryOnMount: false };
+  }) });
+  const rows = items.map((item, index) => {
+    const receipt = receipts[index];
+    const receiptMissing = receipt?.error instanceof ApiError && receipt.error.status === 404;
+    const { row, task } = setupInstallDecision(item, tasks, latest[index], receipt?.data, receiptMissing);
     const unavailableReason = item.kind === 'runtime' ? (item.unavailableReason ?? '') : '';
-    const starting = submission?.status === 'pending' || (acceptedId !== undefined && accepted === undefined && !item.installed);
-    const error = submission?.status === 'error' ? feedbackError(submission.error, 'The task could not be started.') : undefined;
-    const row = recommendedRow(item, task, starting, error, true);
-    return { item, row, taskId: acceptedId ?? task?.id, unavailableReason };
+    return { item, row, task, unavailableReason };
   });
   const missing = rows.filter(({ row }) => row.state === 'Missing');
   const running = rows.some(({ row }) => row.state === 'Running');
@@ -126,8 +143,8 @@ function RecommendedSetup({ api, tasks, candidates, items }: { api: ApiClient; t
     {rows.some(({ row }) => row.state !== 'Installed') && <Button className="w-fit" disabled={running || missing.length === 0}
       onClick={() => missing.forEach(({ item }) => start(item))}>Install recommended</Button>}
     <ul className="divide-y divide-[color:var(--hairline)]">
-      {rows.map(({ item, row, taskId, unavailableReason }) => <InstallRow
-        key={item.statePath} api={api} item={item} row={row} id={taskId} start={start} unavailableReason={unavailableReason}
+      {rows.map(({ item, row, task, unavailableReason }) => <InstallRow
+        key={item.statePath} item={item} row={row} task={task} start={start} unavailableReason={unavailableReason}
         size={item.kind === 'model' && item.sizeBytes ? formatBytes(item.sizeBytes) : undefined}
         version={item.kind === 'runtime' ? candidates.find(({ key }) => key === item.id)?.version : undefined}
       />)}
@@ -135,20 +152,22 @@ function RecommendedSetup({ api, tasks, candidates, items }: { api: ApiClient; t
   </>;
 }
 
-function InstallRow({ api, item, row, id, start, unavailableReason, size, version }: {
-  api: ApiClient; item: RecommendedItem; row: ReturnType<typeof recommendedRow>; id?: string;
+function InstallRow({ item, row, task, start, unavailableReason, size, version }: {
+  item: RecommendedItem; row: ReturnType<typeof recommendedRow>; task?: Task;
   start: (item: RecommendedItem) => void; unavailableReason: string; size?: string; version?: string;
 }) {
-  const task = useLibraryTask(api, undefined, id);
   const [dismissed, setDismissed] = useState<string>();
-  const failure = row.failure && row.state === 'Failed' ? feedbackError(new Error(row.failure), '') : undefined;
+  const failure = row.state === 'Failed' ? row.failure : undefined;
   return <li className="grid grid-cols-[minmax(0,1fr)_minmax(8rem,1fr)_auto] items-center gap-3 py-1.5" aria-label={item.label}>
     <div className="min-w-0 wrap-anywhere">
       <strong>{item.label}</strong> <span className="text-secondary-text">· {[version, size ?? 'Size not reported'].filter(Boolean).join(' · ')}</span>
       {unavailableReason && <p className="text-warning">{unavailableReason}</p>}
-      <InlineError message={failure === dismissed ? undefined : failure} onDismiss={() => setDismissed(failure)} />
+      {failure !== undefined && failure !== dismissed && <InlineError
+        message={item.kind === 'runtime' ? 'The runtime could not be installed.' : 'The model could not be downloaded.'}
+        detail={failure} onDismiss={() => setDismissed(failure)}
+        outputSource={row.state === 'Failed' && task?.status !== 'cancelled' ? installOutputSource(item) : undefined} />}
     </div>
-    {row.state === 'Running' ? <TaskProgress percent={task.percent} message={task.message ?? 'Starting…'} />
+    {row.state === 'Running' ? <TaskProgress percent={task?.progress?.percent} message={task?.progress?.message ?? 'Starting…'} />
       : <span className={row.state === 'Installed' ? 'text-success' : 'text-secondary-text'}>{row.state}</span>}
     {row.state === 'Failed' && !unavailableReason && <Button size="sm" variant="outline" aria-label={`Retry ${item.label}`}
       onClick={() => { setDismissed(undefined); start(item); }}>Retry</Button>}
@@ -165,8 +184,8 @@ function launchReceipt(modelId: string, taskId?: string) {
   }
 }
 
-function SetupLaunch({ api, choice: { model, installed, selection }, tasks, runners, runnerDone, canLaunch, onChange }: {
-  api: ApiClient; choice: ReturnType<typeof setupRunnerChoice>; tasks: readonly Task[]; runners: readonly Runner[]; runnerDone: boolean; canLaunch: boolean;
+function SetupLaunch({ api, choice: { model, installed, selection }, tasks, runners, runnerDone, discovery, onChange }: {
+  api: ApiClient; choice: ReturnType<typeof setupRunnerChoice>; tasks: readonly Task[]; runners: readonly Runner[]; runnerDone: boolean; discovery?: LaunchDiscovery;
   onChange: (selection: LaunchSelection) => void;
 }) {
   const launch = useFeedbackMutation({
@@ -186,10 +205,9 @@ function SetupLaunch({ api, choice: { model, installed, selection }, tasks, runn
   const observed = model && setupLaunchTask(tasks, runners, model, launchReceipt(model.id));
   const task = useLibraryTask(api, launch.data ? undefined : observed, launch.data?.taskId, 'First runner');
   const [dismissed, setDismissed] = useState<string>();
-  const taskFailed = task.state === 'failed' || task.state === 'cancelled';
-  const failure = runnerDone ? undefined : launch.error ? feedbackError(launch.error, 'Launch failed. Try again.') :
-    taskFailed ? feedbackError(new Error(task.message ?? `Launch ${task.state}.`), 'Launch failed. Try again.') : undefined;
-  const busy = launch.isPending || task.active;
+  const { busy, canLaunch, failure } = setupLaunchDecision({
+    discovery, selection, runnerDone, mainStarting: activeMainStart(tasks, runners), pending: launch.isPending, task, requestError: launch.error,
+  });
   return <>
     <p className="text-secondary-text">
       {selection ? [selection.modelId, selection.runtime === 'litert' ? 'LiteRT-LM' : 'llama.cpp',
@@ -198,7 +216,7 @@ function SetupLaunch({ api, choice: { model, installed, selection }, tasks, runn
           : 'A default Main model is required.'}
     </p>
     <div className="flex items-center gap-2">
-      <Button disabled={!canLaunch || !selection || busy || runnerDone}
+      <Button disabled={!canLaunch}
         onClick={() => { if (selection) { setDismissed(undefined); launch.mutate(selection); } }}>Launch</Button>
       <Button variant="outline" disabled={!selection || busy}
         onClick={() => { if (selection) onChange(selection); }}>Change</Button>

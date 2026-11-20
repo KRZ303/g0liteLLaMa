@@ -3,6 +3,7 @@ package supervisor
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -1099,6 +1100,28 @@ func TestStopStartedProcessReturnsWhenDoneNeverReportsAfterKill(t *testing.T) {
 	}
 }
 
+func TestWindowsStopWaitsForThreeSecondExit(t *testing.T) {
+	oldInterrupt, oldKill := interruptStartedProcess, killStartedProcess
+	oldGrace, oldPostKill := stopGracePeriod, stopPostKillWait
+	t.Cleanup(func() {
+		interruptStartedProcess, killStartedProcess = oldInterrupt, oldKill
+		stopGracePeriod, stopPostKillWait = oldGrace, oldPostKill
+	})
+	interruptStartedProcess, killStartedProcess = func(*exec.Cmd) {}, func(*exec.Cmd) {}
+	stopGracePeriod = 0
+	stopPostKillWait = postKillWaitForOS("windows")
+	if stopPostKillWait != 10*time.Second {
+		t.Fatalf("Windows post-kill wait = %v, want 10 seconds", stopPostKillWait)
+	}
+	cmd := &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
+	done := make(chan error, 1)
+	timer := time.AfterFunc(3*time.Second, func() { done <- nil })
+	defer timer.Stop()
+	if err := stopStartedProcess(t.Context(), cmd, done); err != nil {
+		t.Fatalf("stop before the Windows wait limit: %v", err)
+	}
+}
+
 func TestSupervisorWaitRecoversPanic(t *testing.T) {
 	supervisor := New(Config{DisableDefaultLiteRT: true})
 	done := make(chan error, 1)
@@ -1492,12 +1515,17 @@ func TestSupervisorStartsLlamaCPPMainRunner(t *testing.T) {
 		t.Fatalf("write model: %v", err)
 	}
 	var childOutput bytes.Buffer
+	var persisted RunnerRegistry
 	logs := server.NewLogBroadcaster(16)
 	supervisor := New(Config{
 		DisableDefaultLiteRT: true,
 		Logs:                 logs,
 		StdoutTee:            &childOutput,
 		StderrTee:            &childOutput,
+		PersistFirstHealthy: func(registry RunnerRegistry) error {
+			persisted = registry
+			return nil
+		},
 	})
 	runnerID, err := supervisor.CreateRunner(RunnerSpec{
 		ID:         "main-llamacpp",
@@ -1518,6 +1546,11 @@ func TestSupervisorStartsLlamaCPPMainRunner(t *testing.T) {
 	if err := supervisor.StartRunner(context.Background(), runnerID); err != nil {
 		t.Fatalf("start llama runner: %v", err)
 	}
+	running, _ := supervisor.Runner(runnerID)
+	if running.FirstHealthyAt.IsZero() || len(persisted.Runners) != 1 ||
+		!running.FirstHealthyAt.Equal(persisted.Runners[0].FirstHealthyAt) {
+		t.Fatalf("running first healthy check %v, persisted registry %+v", running.FirstHealthyAt, persisted)
+	}
 	logs.Publish("runner:"+runnerID, "stdout", "old selected log")
 	logs.Publish("runner:sibling", "stdout", "sibling log")
 	args := readHelperArgs(t, argsFile, &childOutput, 1)
@@ -1528,6 +1561,17 @@ func TestSupervisorStartsLlamaCPPMainRunner(t *testing.T) {
 	defer cancel()
 	if err := supervisor.StopRunner(stopCtx, runnerID); err != nil {
 		t.Fatalf("stop llama runner: %v", err)
+	}
+	stopped, _ := supervisor.Runner(runnerID)
+	if !stopped.FirstHealthyAt.Equal(running.FirstHealthyAt) {
+		t.Fatalf("stopped first healthy check = %v, want %v", stopped.FirstHealthyAt, running.FirstHealthyAt)
+	}
+	if issues := supervisor.RestoreRegistry(persisted); len(issues) != 0 {
+		t.Fatalf("restore healthy runner: %v", issues)
+	}
+	restored, _ := supervisor.Runner(runnerID)
+	if restored.State != StateCreated || !restored.FirstHealthyAt.Equal(running.FirstHealthyAt) {
+		t.Fatalf("restored runner state and first healthy check = %s, %v", restored.State, restored.FirstHealthyAt)
 	}
 	remaining := logs.Snapshot()
 	if len(remaining) != 1 || remaining[0].Source != "runner:sibling" {
@@ -3218,9 +3262,29 @@ func TestSupervisorLlamaHelperProcess(t *testing.T) {
 	}
 
 	args := helperArgs()
+	password := os.Getenv("BACKEND_PASSWORD")
 	if len(args) > 0 && args[0] == "--version" {
-		fmt.Fprintln(os.Stdout, "llama-helper-version")
+		if password == "" {
+			fmt.Fprintln(os.Stdout, "llama-helper-version")
+		} else {
+			fmt.Fprintf(os.Stdout, "llama-helper-version %s\n", password)
+			os.Exit(0)
+		}
 		return
+	}
+	if path := os.Getenv("SUPERVISOR_LLAMA_CAPTURE"); path != "" {
+		value, hasValue := os.LookupEnv("GGML_VK_MAX_NODES_PER_SUBMIT")
+		capture, err := json.Marshal(fileRunnerCapture{Args: args, NodeLimit: value, HasNodeLimit: hasValue})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, capture, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if password != "" {
+			fmt.Fprintf(os.Stdout, "fixture stdout %s\n", password)
+			fmt.Fprintf(os.Stderr, "fixture stderr %s\n", password)
+		}
 	}
 
 	argsFile := os.Getenv("ARGS_FILE")

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"g0litellama/internal/accesspolicy"
 	"g0litellama/internal/account"
 	"g0litellama/internal/backendreadiness"
 	"g0litellama/internal/benchmark"
@@ -45,14 +46,20 @@ type BackendStatus struct {
 	Detail  string `json:"detail,omitempty"`
 }
 
+type serviceRouteStatus struct {
+	Selected string `json:"selected,omitempty"`
+	Active   string `json:"active,omitempty"`
+}
+
 type StatusResponse struct {
-	State            string                 `json:"state"`
-	Backends         []BackendStatus        `json:"backends"`
-	Detail           string                 `json:"detail,omitempty"`
-	Persistence      string                 `json:"persistence"`
-	PersistenceError string                 `json:"persistenceError,omitempty"`
-	Runtime          *runtimeStatusResponse `json:"runtime,omitempty"`
-	Capabilities     Capabilities           `json:"capabilities"`
+	ServiceRoutes    map[string]serviceRouteStatus `json:"serviceRoutes,omitempty"`
+	State            string                        `json:"state"`
+	Backends         []BackendStatus               `json:"backends"`
+	Detail           string                        `json:"detail,omitempty"`
+	Persistence      string                        `json:"persistence"`
+	PersistenceError string                        `json:"persistenceError,omitempty"`
+	Runtime          *runtimeStatusResponse        `json:"runtime,omitempty"`
+	Capabilities     Capabilities                  `json:"capabilities"`
 }
 
 type BackendReporter func(context.Context) ([]BackendStatus, error)
@@ -67,8 +74,10 @@ type WebSocketKeepaliveConfig struct {
 }
 
 type Options struct {
+	FileRunners        *FileRunnerSource
 	Proxy              *proxy.Proxy
 	AllowedOrigins     []string
+	AccessPolicy       *accesspolicy.Policy
 	RuntimeReporter    func() control.RuntimeStatus
 	RuntimeController  control.RuntimeController
 	RunnerController   control.RunnerController
@@ -99,8 +108,10 @@ type Options struct {
 }
 
 type Server struct {
+	fileRunners        *FileRunnerSource
 	proxy              *proxy.Proxy
 	allowedOrigins     map[string]struct{}
+	accessPolicy       *accesspolicy.Policy
 	runtimeReporter    func() control.RuntimeStatus
 	runtimeController  control.RuntimeController
 	runnerController   control.RunnerController
@@ -145,7 +156,7 @@ type Server struct {
 
 func New(options Options) *Server {
 	allowedOrigins := options.AllowedOrigins
-	if len(allowedOrigins) == 0 && options.DesktopSession == nil && options.UIAssets == nil {
+	if len(allowedOrigins) == 0 && options.AccessPolicy == nil && options.DesktopSession == nil && options.UIAssets == nil {
 		allowedOrigins = []string{
 			"http://127.0.0.1:5173",
 			"http://localhost:5173",
@@ -167,9 +178,13 @@ func New(options Options) *Server {
 		statusEvents = NewStatusBroadcaster()
 	}
 	hardwareCollector := options.HardwareCollector
-	if hardwareCollector == nil {
-		collector := hardware.NewCollector()
-		hardwareCollector = collector
+	switch {
+	case hardwareCollector != nil:
+		hardwareCollector = hardware.NewCache(hardwareCollector.Inventory)
+	case options.LaunchService != nil:
+		hardwareCollector = options.LaunchService
+	default:
+		hardwareCollector = hardware.NewCache(hardware.NewCollector().Inventory)
 	}
 	wsKeepalive := defaultWebSocketKeepaliveConfig()
 	if options.WebSocketKeepalive != nil {
@@ -188,8 +203,10 @@ func New(options Options) *Server {
 	}
 
 	s := &Server{
+		fileRunners:       options.FileRunners,
 		proxy:             options.Proxy,
 		allowedOrigins:    originSet,
+		accessPolicy:      options.AccessPolicy,
 		runtimeReporter:   options.RuntimeReporter,
 		runtimeController: options.RuntimeController,
 		runnerController:  options.RunnerController,
@@ -273,6 +290,7 @@ func (s *Server) Handler() http.Handler {
 	if s.account != nil {
 		mux.HandleFunc(accountPath, s.handleAccount)
 		mux.HandleFunc(accountLoginPath, s.handleAccountLogin)
+		mux.HandleFunc(accountTrustedLoginPath, s.handleAccountTrustedLogin)
 		mux.HandleFunc(accountLogoutPath, s.handleAccountLogout)
 		mux.HandleFunc(accountPasswordPath, s.handleAccountPassword)
 		mux.HandleFunc(accountAPIKeyPath, s.handleAccountAPIKey)
@@ -283,7 +301,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("/", spaHandler{assets: s.uiAssets, allowDevScripts: s.allowDevScripts})
 	}
 
-	return s.withCORS(s.authenticate(mux))
+	return s.admitPeer(s.withCORS(s.authenticate(mux)))
 }
 
 func (s *Server) handleHardware(w http.ResponseWriter, r *http.Request) {
@@ -770,8 +788,21 @@ func (s *Server) statusResponse(ctx context.Context) StatusResponse {
 	detail := "g0liteLLaMa ready. Backend probing is pending."
 	var runtimeStatus *runtimeStatusResponse
 	runtimeState := ""
+	var serviceRoutes map[string]serviceRouteStatus
 
-	if nextStatus, ok := s.runtimeStatus(); ok {
+	if s.fileRunners != nil && s.runnerController != nil {
+		snapshot := s.runnerController.Snapshot()
+		serviceRoutes = make(map[string]serviceRouteStatus, 3)
+		for _, role := range []string{"main", "embedding", "reranking"} {
+			serviceRoutes[role] = serviceRouteStatus{Selected: snapshot.SelectedRoutes[role], Active: snapshot.Routes[role]}
+		}
+		if len(snapshot.Routes) == 0 {
+			state = "unavailable"
+			detail = "Headless service is listening. No inference role is ready."
+		} else {
+			detail = "Headless service is listening. Active inference routes are ready."
+		}
+	} else if nextStatus, ok := s.runtimeStatus(); ok {
 		responseStatus := runtimeStatusResponseFromControl(nextStatus)
 		runtimeStatus = &responseStatus
 		runtimeState = nextStatus.State
@@ -808,6 +839,7 @@ func (s *Server) statusResponse(ctx context.Context) StatusResponse {
 		PersistenceError: persistenceError,
 		Runtime:          runtimeStatus,
 		Capabilities:     s.capabilities(runtimeState, backends),
+		ServiceRoutes:    serviceRoutes,
 	}
 }
 
@@ -960,7 +992,7 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 			} else {
 				w.Header().Set("Access-Control-Allow-Headers", "content-type")
 			}
-			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 		}
 
 		if r.Method == http.MethodOptions {

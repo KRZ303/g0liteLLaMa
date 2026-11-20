@@ -1,9 +1,16 @@
 import type { ApiClient } from '../../lib/api';
-import type { Runner, Task } from '../../lib/workspace';
+import type { Task } from '../../lib/workspace';
 
 export type BenchmarkRole = 'main' | 'embedding' | 'reranking';
 export type BenchmarkSort = 'query' | 'rank';
 export type BenchmarkDirection = 'ascending' | 'descending';
+export type EmbeddingBenchmarkFormat = 'plain' | 'retrieval';
+export type EmbeddingBenchmarkFamily = 'qwen' | 'gemma';
+
+export interface EmbeddingBenchmarkOptions {
+  format: EmbeddingBenchmarkFormat;
+  modelFamily?: EmbeddingBenchmarkFamily;
+}
 
 export interface BenchmarkCase {
   query: string;
@@ -14,6 +21,8 @@ export interface BenchmarkCase {
 export interface BenchmarkReport {
   runnerId: string;
   role: BenchmarkRole;
+  format?: EmbeddingBenchmarkFormat;
+  modelFamily?: EmbeddingBenchmarkFamily | 'unknown';
   durationMs: number;
   throughput: number;
   throughputUnit: string;
@@ -42,11 +51,11 @@ export interface BenchmarkStart {
   revision: number;
 }
 
-export async function startBenchmark(api: ApiClient, runnerId: string, role: BenchmarkRole): Promise<BenchmarkStart> {
+export async function startBenchmark(api: ApiClient, runnerId: string, role: BenchmarkRole, embedding?: EmbeddingBenchmarkOptions): Promise<BenchmarkStart> {
   return api.request<BenchmarkStart>('/g0litellama/v1/benchmarks', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ runnerId, role }),
+    body: JSON.stringify({ runnerId, role, ...embedding }),
   });
 }
 
@@ -55,13 +64,6 @@ export async function readBenchmark(api: ApiClient, taskId = '', { signal, caseL
     ? '/g0litellama/v1/benchmarks'
     : `/g0litellama/v1/benchmarks/${encodeURIComponent(taskId)}`, { signal });
   return normalizeBenchmarkRead(value, caseLimit);
-}
-
-export function eligibleBenchmarkRunners(runners: readonly Runner[], role: BenchmarkRole): Runner[] {
-  return runners.filter((runner) =>
-    runner.launch && runner.state === 'running' && runner.health === 'healthy'
-    && (runner.role === role || (role === 'reranking' && runner.role === 'main')),
-  );
 }
 
 export function filterAndSortCases(
@@ -97,12 +99,16 @@ function normalizeBenchmarkRead(value: unknown, caseLimit?: number): BenchmarkRe
   const reportSource = record(resultSource?.report);
   const taskId = text(resultSource?.taskId);
   const role = text(reportSource?.role);
+  const format = reportSource?.format;
+  const modelFamily = reportSource?.modelFamily;
   const cases = Array.isArray(reportSource?.cases) ? reportSource.cases.slice(0, caseLimit).map(normalizeCase) : [];
   const completeMetrics = ['durationMs', 'throughput', 'p50Ms', 'p95Ms', 'hitAt1', 'recallAt3', 'mrr', 'ndcgAt10']
     .every((key) => typeof reportSource?.[key] === 'number' && Number.isFinite(reportSource[key]));
   const report = taskId !== '' && isRole(role) && cases.length > 0 && completeMetrics ? {
     runnerId: text(reportSource?.runnerId),
     role,
+    ...(format === 'plain' || format === 'retrieval' ? { format } : {}),
+    ...(modelFamily === 'qwen' || modelFamily === 'gemma' || modelFamily === 'unknown' ? { modelFamily } : {}),
     durationMs: finite(reportSource?.durationMs),
     throughput: finite(reportSource?.throughput),
     throughputUnit: text(reportSource?.throughputUnit),

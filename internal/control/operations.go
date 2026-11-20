@@ -141,7 +141,7 @@ func (s *operationsService) RunnerAction(ctx context.Context, request OperationR
 	})
 }
 
-func (s *operationsService) StartBenchmark(ctx context.Context, request OperationRequest, runnerID, role string) (Operation, error) {
+func (s *operationsService) StartBenchmark(ctx context.Context, request OperationRequest, runnerID, role string, embedding benchmark.EmbeddingOptions) (Operation, error) {
 	if s.runners == nil || s.benchmark == nil {
 		return Operation{}, errors.New("benchmark service is not configured")
 	}
@@ -162,6 +162,9 @@ func (s *operationsService) StartBenchmark(ctx context.Context, request Operatio
 	if role != "reranking" && runner.Role != role {
 		return Operation{}, fmt.Errorf("%w: runner %q has role %q", ErrRunnerIncompatible, runnerID, runner.Role)
 	}
+	if _, err := embedding.Resolve(role, runner.ModelID); err != nil {
+		return Operation{}, err
+	}
 	taskID := store.TaskID(request.ID)
 	s.mu.Lock()
 	if s.benchmarkTaskID != "" {
@@ -172,8 +175,9 @@ func (s *operationsService) StartBenchmark(ctx context.Context, request Operatio
 	s.mu.Unlock()
 	op, err := s.start(ctx, taskID, request.ID, taskCreateEnvelope(request, store.TaskKindBenchmark, "benchmarks.current", "benchmark "+runnerID, "benchmark accepted"), func(taskCtx context.Context) OperationResult {
 		report, runErr := s.benchmark.Run(taskCtx, string(taskID), benchmark.Request{
-			Runner: benchmark.Runner{ID: runner.ID, Runtime: runner.Runtime, Role: runner.Role, ModelID: runner.ModelID, Upstream: runner.Upstream},
-			Role:   role,
+			Runner:    benchmark.Runner{ID: runner.ID, Runtime: runner.Runtime, Role: runner.Role, ModelID: runner.ModelID, Upstream: runner.Upstream},
+			Role:      role,
+			Embedding: embedding,
 		}, func(progress benchmark.Progress) {
 			percent := 0.0
 			if progress.Total > 0 {

@@ -21,6 +21,7 @@ import (
 var version = "dev"
 
 func main() {
+	serviceFile := flag.String("config", "", "headless service JSON file; sets the listener, runners, and startup settings")
 	addr := flag.String("addr", platform.DefaultListenAddr, "g0liteLLaMa listen address")
 	appRoot := flag.String("app-root", "", "application home; overrides G0LITELLAMA_HOME and defaults to ~/.g0liteLLaMa")
 	allowUnsafeBind := flag.Bool("allow-unsafe-bind", false, "allow a non-loopback listen address (traffic is unencrypted without a TLS proxy or a tunnel)")
@@ -45,6 +46,25 @@ func main() {
 		fmt.Printf("g0litellama %s\n", version)
 		return
 	}
+	configSet := false
+	flag.Visit(func(option *flag.Flag) {
+		configSet = configSet || option.Name == "config"
+	})
+	if configSet {
+		if *serviceFile == "" {
+			log.Fatal("-config requires a service file path")
+		}
+		if flag.NArg() != 0 || *desktop {
+			log.Fatal("-config applies only when starting the headless service")
+		}
+		flag.Visit(func(option *flag.Flag) {
+			switch option.Name {
+			case "app-root", "config", "headless":
+			default:
+				log.Fatalf("-%s cannot be combined with -config; use the service file", option.Name)
+			}
+		})
+	}
 	if flag.NArg() != 0 {
 		if err := runCommand(*appRoot, *addr, *allowUnsafeBind, flag.Args()); err != nil {
 			log.Fatal(err)
@@ -68,6 +88,7 @@ func main() {
 	emitReadiness := os.Getenv("G0LITELLAMA_EMIT_READINESS") != ""
 	err = appboot.Boot(ctx, appboot.Config{
 		Mode:               mode,
+		ServiceFile:        *serviceFile,
 		Addr:               *addr,
 		AppRoot:            *appRoot,
 		AllowUnsafeBind:    *allowUnsafeBind,

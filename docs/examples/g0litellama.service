@@ -1,0 +1,15 @@
+[Unit]
+Description=g0liteLLaMa headless core
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=g0litellama
+Group=g0litellama
+Environment=G0LITELLAMA_HOME=/var/lib/g0litellama
+WorkingDirectory=/var/lib/g0litellama
+ExecStart=/usr/local/bin/g0litellama -config /etc/g0litellama/config.json
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

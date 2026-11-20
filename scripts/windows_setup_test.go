@@ -183,6 +183,69 @@ func TestSourceLauncherRebuildsMissingOrStaleWebAssets(t *testing.T) {
 	}
 }
 
+func TestPowerShellSourceLauncherRebuildsMissingOrStaleWebAssets(t *testing.T) {
+	t.Parallel()
+
+	powershell, err := exec.LookPath("pwsh")
+	if err != nil {
+		powershell, err = exec.LookPath("powershell")
+		if err != nil {
+			t.Skip("PowerShell is unavailable")
+		}
+	}
+	launcher := readScript(t, "../launch-g0litellama.ps1")
+	const fixture = `
+function bun {
+  [Console]::WriteLine("bun $args")
+  $global:LASTEXITCODE = 0
+}
+function go {
+  [Console]::WriteLine("go $args")
+  $global:LASTEXITCODE = 0
+}
+& (Join-Path $PSScriptRoot "launch.ps1") -Headless
+exit $LASTEXITCODE
+`
+	for _, tc := range []struct {
+		name, index string
+		rebuild     bool
+	}{
+		{name: "missing", rebuild: true},
+		{name: "stale", index: `<meta name="g0litellama-ui" content="svelte" />`, rebuild: true},
+		{name: "current", index: `<meta name="g0litellama-ui" content="react" />`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, content := range map[string]string{"launch.ps1": launcher, "fixture.ps1": fixture} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.index != "" {
+				dir := filepath.Join(root, "web", "dist")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(tc.index), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command(powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(root, "fixture.ps1"))
+			cmd.Env = append(os.Environ(), "G0LITELLAMA_BIN="+filepath.Join(root, "missing-core"), "G0LITELLAMA_ADDR=", "G0LITELLAMA_UPSTREAM=",
+				"LITERT_LM_BIN=", "G0LITELLAMA_RUNTIME_HOST=", "G0LITELLAMA_RUNTIME_PORT=", "MODEL_FILE=", "MODEL_ID=",
+				"G0LITELLAMA_LAUNCH_RUNTIME=", "G0LITELLAMA_IMPORT_MODEL=", "G0LITELLAMA_RUNTIME_VERBOSE=")
+			want := "go run -tags webassets ./cmd/g0litellama --headless\n"
+			if tc.rebuild {
+				want = "bun install --frozen-lockfile\nbun run web:build\n" + want
+			}
+			got, err := cmd.CombinedOutput()
+			if err != nil || strings.ReplaceAll(string(got), "\r\n", "\n") != want {
+				t.Fatalf("launcher result = %v, output = %q, want %q", err, got, want)
+			}
+		})
+	}
+}
+
 func TestFreshCheckoutDocumentsLiteRTLibcBoundary(t *testing.T) {
 	t.Parallel()
 

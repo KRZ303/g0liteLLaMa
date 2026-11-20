@@ -127,7 +127,7 @@ func (s *Server) mainRerankRunner(request *http.Request, model string) (control.
 	model = strings.TrimSpace(model)
 	runnerID := ""
 	if model == "" {
-		if snapshot.Routes["reranking"] != "" {
+		if snapshot.Routes["reranking"] != "" || (s.fileRunners != nil && snapshot.SelectedRoutes["reranking"] != "") {
 			return control.RunnerSnapshot{}, false, nil
 		}
 		runnerID = snapshot.Routes["main"]

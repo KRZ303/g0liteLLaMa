@@ -347,66 +347,101 @@ test('opens Setup when a step is incomplete and the runtime inventory fails', as
   await expect(page).toHaveURL(`${core.origin}/setup`);
 });
 
-test('opens every address after reload, including legacy redirects and the completed Setup landing', async ({ page, core }) => {
-  test.setTimeout(60_000);
+for (const viewport of [{ width: 1920, height: 1080 }, { width: 1512, height: 982 }]) {
+  test(`opens every address without horizontal overflow at ${viewport.width}×${viewport.height}`, async ({ page, core }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize(viewport);
+    await seedBrowserSession(page, core.origin, core.credentials);
+    // Only setup inventory is simulated. Navigation and all other requests use the release.
+    await page.route(`${core.origin}${prefix}/models`, (route) =>
+      route.fulfill({ json: { models: [{ id: 'fixture-model', filename: 'Fixture main.gguf', runtime: 'llamacpp', role: 'main', state: 'present' }] } }));
+    await page.route(`${core.origin}${prefix}/state/runners`, (route) =>
+      route.fulfill({ json: { runners: [{ id: 'fixture-runner', launch: true, runtime: 'llamacpp', role: 'main', state: 'running', health: 'healthy' }] } }));
+    await page.route(`${core.origin}${prefix}/runtime-installs`, (route) =>
+      route.fulfill({ json: { candidates: [{ key: 'fixture-cpu', kind: 'llamacpp', label: 'Fixture CPU', installed: true }] } }));
+
+    async function expectNoHorizontalOverflow(path: string) {
+      const excessWidths = await page.evaluate(() => [
+        document.documentElement, document.body, document.getElementById('main-content'),
+      ].map((element) => element ? element.scrollWidth - element.clientWidth : -1));
+      expect(excessWidths, `${path} document, body and workspace overflow`).toEqual([0, 0, 0]);
+    }
+
+    const destinations = [
+      ['/', 'Runners'],
+      ['/chat', 'Chat'],
+      ['/tools/embeddings', 'Tools', 'Embeddings', 'Create one embedding'],
+      ['/tools/rerank', 'Tools', 'Rerank', 'Rank documents'],
+      ['/tools/benchmark', 'Tools', 'Benchmark', 'Retrieval benchmark'],
+      ['/library/models', 'Library', 'Models'],
+      ['/library/runtimes', 'Library', 'Runtimes'],
+      ['/settings/account', 'Settings', 'Account and API key'],
+      ['/settings/storage', 'Settings', 'Storage'],
+      ['/settings/appearance', 'Settings', 'Appearance'],
+      ['/settings/maintenance', 'Settings', 'Maintenance'],
+      ['/settings/about', 'Settings', 'About this machine'],
+      ['/setup', 'Setup'],
+    ];
+    for (const [path, pageTitle, sectionTitle, toolHeading] of destinations) {
+      await page.goto(`${core.origin}${path}`);
+      const heading = page.getByRole('heading', { name: pageTitle, level: 1, exact: true });
+      await expect(heading).toBeVisible();
+      await page.reload();
+      await expect(page).toHaveURL(`${core.origin}${path}`);
+      await expect(heading).toBeVisible();
+      if (pageTitle === 'Tools') {
+        await expect(page.getByRole('tab', { name: sectionTitle, exact: true, selected: true })).toBeVisible();
+        await expect(page.getByRole('heading', { name: toolHeading, exact: true })).toBeVisible();
+      } else if (pageTitle === 'Library') {
+        await expect(page.getByRole('tab', { name: new RegExp(`^${sectionTitle}\\b`), selected: true })).toBeVisible();
+        await expect(page.getByText(sectionTitle === 'Models' ? 'Fixture main.gguf' : 'Fixture CPU', { exact: true })).toBeVisible();
+      } else if (sectionTitle) {
+        await expect(page.getByRole('heading', { name: sectionTitle, exact: true })).toBeVisible();
+      }
+      if (pageTitle === 'Setup') {
+        await expect(page.getByRole('main').getByText('Done', { exact: true })).toHaveCount(3);
+      } else if (pageTitle === 'Runners') {
+        await expect(page.getByRole('main').getByRole('heading', { name: 'API routes' })).toBeVisible();
+      } else if (pageTitle === 'Chat') {
+        await expect(page.getByRole('main').getByRole('button', { name: 'New chat', exact: true })).toBeVisible();
+      }
+      await expect(workspace(page).getByRole('link', { name: /Setup/ })).toHaveCount(0);
+      await expectNoHorizontalOverflow(path);
+    }
+
+    for (const [path, destination] of [
+      ['/tools', '/tools/embeddings'],
+      ['/library', '/library/models'],
+      ['/settings', '/settings/account'],
+      ['/runners', '/'],
+      ['/launch', '/'],
+      ['/benchmarks', '/tools/benchmark'],
+      ['/resources', '/library/models'],
+      ['/system', '/settings/account'],
+    ]) {
+      await page.goto(`${core.origin}${path}`);
+      await expect(page).toHaveURL(`${core.origin}${destination}`);
+      if (path === '/launch') {
+        const dialog = page.getByRole('dialog', { name: 'New runner', exact: true });
+        await expect(dialog.getByRole('heading', { name: 'Model', exact: true })).toBeVisible();
+        const left = await dialog.evaluate((element) => element.getBoundingClientRect().left);
+        expect(left).toBeGreaterThanOrEqual(0);
+        const scrollArea = dialog.locator('.overflow-y-auto').first();
+        expect(await scrollArea.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+      }
+      await expectNoHorizontalOverflow(path);
+    }
+  });
+}
+
+test('ignores a stale desktop cookie and strips a stale handoff fragment', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
-  // Only setup inventory is simulated. Navigation and all other requests use the release.
-  await page.route(`${core.origin}${prefix}/models`, (route) =>
-    route.fulfill({ json: { models: [{ id: 'fixture-model', state: 'present' }] } }));
-  await page.route(`${core.origin}${prefix}/state/runners`, (route) =>
-    route.fulfill({ json: { runners: [{ id: 'fixture-runner', launch: true, role: 'main', state: 'running', health: 'healthy' }] } }));
-  await page.route(`${core.origin}${prefix}/runtime-installs`, (route) =>
-    route.fulfill({ json: { candidates: [{ installed: true }] } }));
-
-  const destinations = [
-    ['/', 'Runners'],
-    ['/chat', 'Chat'],
-    ['/tools/embeddings', 'Tools', 'Embeddings'],
-    ['/tools/rerank', 'Tools', 'Rerank'],
-    ['/tools/benchmark', 'Tools', 'Benchmark'],
-    ['/settings/account', 'Settings', 'Account and API key'],
-    ['/settings/storage', 'Settings', 'Storage'],
-    ['/settings/appearance', 'Settings', 'Appearance'],
-    ['/settings/maintenance', 'Settings', 'Maintenance'],
-    ['/settings/about', 'Settings', 'About this machine'],
-    ['/setup', 'Setup'],
-  ];
-  for (const [path, pageTitle, sectionTitle] of destinations) {
-    await page.goto(`${core.origin}${path}`);
-    const heading = page.getByRole('heading', { name: pageTitle, level: 1, exact: true });
-    await expect(heading).toBeVisible();
-    await page.reload();
-    await expect(page).toHaveURL(`${core.origin}${path}`);
-    await expect(heading).toBeVisible();
-    if (pageTitle === 'Tools') {
-      await expect(page.getByRole('tab', { name: sectionTitle, exact: true, selected: true })).toBeVisible();
-    } else if (sectionTitle) {
-      await expect(page.getByRole('heading', { name: sectionTitle, exact: true })).toBeVisible();
-    }
-    if (pageTitle === 'Setup') {
-      await expect(page.getByRole('main').getByText('Done', { exact: true })).toHaveCount(3);
-    } else if (pageTitle === 'Runners') {
-      await expect(page.getByRole('main').getByRole('heading', { name: 'API routes' })).toBeVisible();
-    } else if (pageTitle === 'Chat') {
-      await expect(page.getByRole('main').getByRole('button', { name: 'New chat', exact: true })).toBeVisible();
-    }
-    await expect(workspace(page).getByRole('link', { name: /Setup/ })).toHaveCount(0);
-  }
-
-  for (const [path, destination] of [
-    ['/tools', '/tools/embeddings'],
-    ['/library', '/library/models'],
-    ['/settings', '/settings/account'],
-    ['/runners', '/'],
-    ['/launch', '/'],
-    ['/benchmarks', '/tools/benchmark'],
-    ['/resources', '/library/models'],
-    ['/system', '/settings/account'],
-  ]) {
-    await page.goto(`${core.origin}${path}`);
-    await expect(page).toHaveURL(`${core.origin}${destination}`);
-    if (path === '/launch') await expect(page.getByRole('dialog', { name: 'New runner' })).toBeVisible();
-  }
+  await page.context().addCookies([{ name: 'g0litellama_desktop', value: '1', url: core.origin }]);
+  await page.route(`${core.origin}${prefix}/health`, (route) => route.fulfill({ json: { ok: false } }));
+  await page.goto(`${core.origin}/#g0token=${'A'.repeat(43)}`);
+  await expect(page).toHaveURL(`${core.origin}/`);
+  await expect(page.getByRole('button', { name: 'Reload shell', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Quit', exact: true })).toHaveCount(0);
 });
 
 test('replays recent events and refetches status only for a live event', async ({ page, core }) => {

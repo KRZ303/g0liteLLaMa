@@ -413,6 +413,7 @@ On Linux, that option reports how to start the headless core and open the UI.
 Useful core flags:
 
 ```text
+-config /etc/g0litellama/config.json
 -addr 127.0.0.1:9379
 -app-root /path/to/g0litellama-home
 -runtime-exe /path/to/litert-lm
@@ -457,7 +458,8 @@ Set `G0LITELLAMA_HOME` or pass `-app-root` before the command to select a differ
 Use at least eight characters for a new password. Existing shorter passwords still work for sign-in and as the current password.
 The terminal prompts hide the password. With redirected input, supply the username on line one and the password on line two.
 The commands work while the core is stopped. A running core applies changes without a restart.
-The System page shows the username and OpenAI API address. Use its Account section to change the password or manage the key.
+Open Settings, Account and API key. The section shows the username and OpenAI
+API address. Use it to change the password or manage the key.
 
 A password change ends all browser login sessions. Key replacement invalidates the previous key immediately.
 Use `Authorization: Bearer <api-key>` on the OpenAI-compatible `/v1` routes.
@@ -471,34 +473,17 @@ Each core locks the resolved database before opening SQLite. A second core on th
 
 ### Run the headless core as a Linux service
 
-Create a dedicated `g0litellama` service user. Install the binary at `/usr/local/bin/g0litellama`.
-Create `/var/lib/g0litellama` with that user as the owner, then create its account.
-
-```bash
-sudo -u g0litellama -H env G0LITELLAMA_HOME=/var/lib/g0litellama /usr/local/bin/g0litellama set-password
-```
-
-Save this example as `/etc/systemd/system/g0litellama.service`.
+Provision the account and install the [sample service file and systemd unit](docs/headless-service.md).
+The service file defines the listener policy, installed artifacts, autostart,
+and initial role routes. The binary starts it with one command.
 
 ```ini
-[Unit]
-Description=g0liteLLaMa headless core
-After=network.target
-
-[Service]
-User=g0litellama
-Environment=G0LITELLAMA_HOME=/var/lib/g0litellama
-WorkingDirectory=/var/lib/g0litellama
-ExecStart=/usr/local/bin/g0litellama -addr=127.0.0.1:9379 -launch-runtime=false
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
+ExecStart=/usr/local/bin/g0litellama -config /etc/g0litellama/config.json
 ```
 
-Run `sudo systemctl daemon-reload`. Run `sudo systemctl enable --now g0litellama` to start the service.
-For remote browser access, terminate TLS in your reverse proxy and preserve the incoming Host header.
-Proxy WebSocket upgrades and stream SSE responses without buffering.
+Without a service file, the core uses the existing headless flags and defaults.
+For access through a reverse proxy, terminate TLS there and preserve the
+incoming Host header. Proxy WebSocket upgrades and stream SSE without buffering.
 
 ### Web command-shell foundation
 
@@ -659,8 +644,9 @@ and off. Explicit off values survive profile saves and enter the frozen plan.
 The Benchmark workspace runs any configured main, embedding, or reranking
 runner against the built-in 24-document/12-query synthetic retrieval dataset.
 It reports Hit@1, Recall@3, MRR, nDCG@10, throughput, p50/p95 latency, and every
-query's relevant-document rank. Embedding runs use the documented asymmetric
-retrieval prefixes; main runners use the `/v1/rerank` chat adapter.
+query's relevant-document rank. Embedding runs offer plain text and family-specific
+retrieval formatting. Results record the format and model family. Main runners
+use the `/v1/rerank` chat adapter.
 The default embedding model remains Qwen3 Embedding IQ4 on llama.cpp.
 LiteRT-LM 0.19.2 serves three optional EmbeddingGemma 2 models.
 Use 270M for text, 440M for text and images, or 740M for text, images, and WAV audio.
@@ -832,7 +818,7 @@ field to request the persisted default.
 The control API is a single-operator surface. A session can run caller-supplied commands with the core user's privileges.
 The OpenAI API key grants access to inference routes only.
 
-The core binds to `127.0.0.1:9379` by default. Pass `-allow-unsafe-bind` to bind to a non-loopback address.
+The core binds to `127.0.0.1:9379` by default. For direct LAN access, set an explicit peer policy in the [service configuration](docs/headless-service.md#direct-lan-access). The legacy `-allow-unsafe-bind` flag permits a non-loopback address without a service file.
 Traffic is unencrypted without a TLS proxy or a tunnel.
 Keep passwords, API keys, and session tokens out of logs, URLs, and test artifacts.
 

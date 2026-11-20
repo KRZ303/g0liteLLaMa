@@ -17,6 +17,71 @@ were captured through the removed Tauri debug bridge. Treat those files as histo
 Use screenshots from Playwright and the release-built core for the browser target.
 Use live Wails captures for the macOS and Windows app.
 
+## November 20 service configuration and embedding benchmark
+
+A hidden macOS arm64 Wails development shell used Vite on 5173 and its
+disposable core on 9379. The logical display was 1512×982. Usable bounds were
+(59, 0, 1453, 949). WebKit used a 1920×1080 CSS viewport at 2×. The window
+stayed hidden and the application stayed inactive.
+
+`WKWebView.takeSnapshot` exported six 3840×2160 PNGs to a temporary directory.
+
+- `wails-wu36-benchmark-retrieval.png`
+- `wails-wu36-benchmark-result.png`
+- `wails-wu36-file-runner-locked.png`
+- `wails-wu36-file-runner-unlock.png`
+- `wails-wu36-file-runner-edit.png`
+- `wails-wu36-file-runner-conflict.png`
+
+The native benchmark used the desktop core and a managed fixture that returned
+synthetic vectors. The native file editor used WebKit request fixtures for
+headless-only routes. Chromium captured the trusted workspace at 1920×1080
+through an embedded release core with a loopback service policy. The captured
+Chromium file editor states used mocked responses. A separate release browser
+test saved to a disposable service file.
+
+Reproduce the native exports with [Verify WU-36](../../desktop-debugging.md#verify-wu-36).
+Reproduce Chromium file editor captures with
+`G0LITELLAMA_E2E_CAPTURE_FILE_RUNNER=1 bun run web:e2e file-runner.spec.ts`.
+
+
+## November 20 Activity bar and process output
+
+- [Dark Activity bar](wails-wu35-activity-bar-dark.png). Close Activity on Runners in the dark theme.
+- [Dark Logs panel](wails-wu35-activity-panel-dark.png). Open Activity and select Logs in the dark theme.
+- [Light Activity bar](wails-wu35-activity-bar-light.png). Close Activity on Runners in the light theme.
+- [Light Logs panel](wails-wu35-activity-panel-light.png). Open Activity and select Logs in the light theme.
+
+The macOS arm64 Wails development shell used Vite on 5173 and a disposable
+in-process core on 9379. The actual `WKWebView` rendered at 1920×1080 CSS
+pixels and 2× scale. `WKWebView.takeSnapshot` exported four 3840×2160 PNGs
+without window chrome. The built-in display measured 1512×982 logical and
+3024×1964 physical pixels. Its usable bounds measured (59, 0, 1453, 949).
+The window stayed hidden and the shell stayed inactive with prohibited activation.
+
+The closed bar shows one running task and one failed task seeded in the
+disposable core. The preview and Logs use real hardware scan output from the
+same core. The capture overlay settled transitions paused by hidden WebKit.
+[Native reproduction steps](../../desktop-debugging.md#verify-wu-35)
+
+## November 20 Windows and review corrections
+
+- [`wails-wu34-new-runner-dark.png`](wails-wu34-new-runner-dark.png). Open New runner in dark theme. Select the Unverified Main model. Keep automatic port selection enabled and Advanced options closed.
+- [`wails-wu34-new-runner-light.png`](wails-wu34-new-runner-light.png). Switch to light theme. Capture the same model, fields, and closed disclosure.
+
+The Wails development shell served React from Vite on 5173 and its disposable
+core on 9379. It rendered the captures in a hidden macOS arm64 `WKWebView`
+at 1920×1080 CSS pixels and 2× scale. `WKWebView.takeSnapshot` exported
+3840×2160 PNGs without window chrome. The display was 1512×982 logical pixels
+and 3024×1964 physical pixels. The usable bounds measured (59, 0, 1453, 949).
+The shell stayed inactive. A temporary capture fixture settled the hidden
+webview's paused transitions. The model bytes and CPU runtime were fixtures.
+
+The React pages are Runners, Chat, Tools, Library, Settings, and Setup. The
+account gates precede the workspace. The [WU-34 native procedure](../../desktop-debugging.md#verify-wu-34)
+identifies the changed states and fixture inputs. Earlier page captures are
+listed below with their original provenance.
+
 ## November 20 React cutover
 
 - `wails-cutover-create-account`. Start with an empty disposable home. Capture Create account before entering credentials.
@@ -302,7 +367,7 @@ It measures 1973x996 pixels from a 149-column by 40-row terminal.
 It is TUI evidence, not a native Tauri capture or inference receipt.
 The separate rendered TUI suite passed all 47 tests.
 
-## Page coverage
+## Historical Svelte page coverage
 
 - `dashboard.png` — Compact two-tile Dashboard workspace with inline runtime and role sections.
 - `chat.png` — Chat workspace.
@@ -310,7 +375,7 @@ The separate rendered TUI suite passed all 47 tests.
 - `resources.png` — Resources workspace.
 - `system.png` — System workspace.
 
-## Significant component coverage
+## Historical Svelte and terminal component coverage
 
 - `chat-thinking.png` — Expanded thinking row in chat messages.
 - `chat-legacy-recovery.png` — Legacy embedding session with its original history, draft, and explicit main-runner recovery.
@@ -336,7 +401,7 @@ Do not add transient filenames. Replace the stable file for an existing state.
 
 ## November 7 maintenance captures
 
-The following files are current maintenance evidence:
+The following files record the historical maintenance run:
 
 - `wails-chat-maintenance.png`: native Wails Chat, retained draft, and generation settings.
 - `wails-palette-maintenance.png`: native Wails palette showing the current theme action.

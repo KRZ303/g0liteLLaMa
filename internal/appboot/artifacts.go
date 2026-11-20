@@ -126,17 +126,17 @@ func applicationRelativePath(root string, path string) string {
 	return filepath.Join(root, path)
 }
 
-func selectedLiteRTExecutable(installer *runtimeinstaller.Installer) string {
-	return selectedLiteRTExecutableWithin(installer, startupRuntimeInspectionTimeout)
+func selectedLiteRTExecutable(ctx context.Context, installer *runtimeinstaller.Installer) string {
+	return selectedLiteRTExecutableWithin(ctx, installer, startupRuntimeInspectionTimeout)
 }
 
-func selectedLiteRTExecutableWithin(installer *runtimeinstaller.Installer, timeout time.Duration) string {
-	executable, _ := selectedLiteRTExecutableResult(installer, timeout)
+func selectedLiteRTExecutableWithin(ctx context.Context, installer *runtimeinstaller.Installer, timeout time.Duration) string {
+	executable, _ := selectedLiteRTExecutableResult(ctx, installer, timeout)
 	return executable
 }
 
-func selectedLiteRTExecutableResult(installer *runtimeinstaller.Installer, timeout time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func selectedLiteRTExecutableResult(ctx context.Context, installer *runtimeinstaller.Installer, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	runtime, err := installer.SelectedLiteRT(ctx)
 	if err != nil {
@@ -145,10 +145,10 @@ func selectedLiteRTExecutableResult(installer *runtimeinstaller.Installer, timeo
 	return runtime.Executable, nil
 }
 
-func liteRTDefaultsResolver(installer *runtimeinstaller.Installer, followSelection bool, fallbackExecutable string, modelPath string) func() (string, string) {
+func liteRTDefaultsResolver(ctx context.Context, installer *runtimeinstaller.Installer, followSelection bool, fallbackExecutable string, modelPath string) func() (string, string) {
 	return func() (string, string) {
 		if followSelection {
-			return selectedLiteRTExecutable(installer), modelPath
+			return selectedLiteRTExecutable(ctx, installer), modelPath
 		}
 		return fallbackExecutable, modelPath
 	}

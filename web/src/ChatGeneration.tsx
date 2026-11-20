@@ -36,7 +36,7 @@ let generationScrollTop = 0;
 
 export function ChatTextarea(props: ComponentProps<typeof Textarea>) {
   return <Textarea {...props}
-    className="block field-sizing-fixed min-h-(--control-height) max-h-48 resize-y rounded-[var(--radius-control)] border-border bg-(--well-bg) px-2.5 py-1.5 [font:inherit] focus-visible:[--focus-outline:1px_none_var(--accent)] focus-visible:border-[color:var(--accent)] disabled:bg-(--well-bg) disabled:opacity-100 md:[font:inherit] dark:bg-(--well-bg) dark:disabled:bg-(--well-bg)"
+    className="block field-sizing-fixed min-h-(--control-height) max-h-48 resize-y bg-(--well-bg) px-2.5 py-1.5 [font:inherit] focus-visible:[--focus-outline:1px_solid_var(--accent)] focus-visible:border-[color:var(--accent)] disabled:bg-(--well-bg) md:[font:inherit] dark:bg-(--well-bg) dark:disabled:bg-(--well-bg)"
   />;
 }
 

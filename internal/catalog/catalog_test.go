@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,9 @@ func TestDefaultCatalogContainsRequiredArtifacts(t *testing.T) {
 		}
 		if entry.SHA256 == "" {
 			t.Fatalf("entry %q SHA-256 is empty", entry.ID)
+		}
+		if revision, err := hex.DecodeString(entry.Revision); err != nil || len(revision) != 20 {
+			t.Fatalf("entry %q revision = %q, want a 40-character hexadecimal commit", entry.ID, entry.Revision)
 		}
 	}
 }
@@ -132,7 +136,7 @@ func TestDownloadUsesHuggingFaceTokenAndAtomicRename(t *testing.T) {
 	var sawAuth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawAuth = r.Header.Get("Authorization")
-		if r.URL.Path != "/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf" {
+		if r.URL.Path != "/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/2ea637031baa8dc847d64b5dbb7011fd6a445849/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf" {
 			t.Fatalf("path = %q", r.URL.Path)
 		}
 		w.Header().Set("content-length", "10")
@@ -162,8 +166,8 @@ func TestDownloadUsesHuggingFaceTokenAndAtomicRename(t *testing.T) {
 	if _, err := os.Stat(entry.TargetPath + ".part"); !os.IsNotExist(err) {
 		t.Fatalf("partial file still exists: %v", err)
 	}
-	if entry.State != StatePresent {
-		t.Fatalf("state = %q, want present", entry.State)
+	if entry.State != StatePresent || entry.Verification != VerificationVerified || entry.ActualSHA256 != "" {
+		t.Fatalf("download = %#v, want a verified present model", entry)
 	}
 	if entry.BytesDownloaded != 10 || entry.SizeBytes != 10 {
 		t.Fatalf("bytes = %d/%d, want 10/10", entry.BytesDownloaded, entry.SizeBytes)
@@ -320,28 +324,43 @@ func TestDownloadErrorsRedactNextcloudSource(t *testing.T) {
 	}
 }
 
-func TestDownloadCleansPartialFileOnWriteFailure(t *testing.T) {
-	root := t.TempDir()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("content-length", "10")
-		_, _ = w.Write([]byte("short"))
-	}))
-	defer server.Close()
+func TestDownloadRejectsIncompleteResponse(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		status        int
+		contentLength string
+		body          string
+	}{
+		{name: "short body", status: http.StatusOK, contentLength: "10", body: "short"},
+		{name: "partial response", status: http.StatusPartialContent, contentLength: "5", body: "short"},
+		{name: "empty body", status: http.StatusOK, contentLength: "0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", tt.contentLength)
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
 
-	catalog := NewDefault(root, WithBaseURL(server.URL), WithEntrySHA256("gemma4-gguf", testSHA256("model-data")))
-	entry, err := catalog.Download(context.Background(), "gemma4-gguf")
-	if err == nil {
-		t.Fatal("expected download error")
-	}
-	if _, statErr := os.Stat(entry.TargetPath + ".part"); !os.IsNotExist(statErr) {
-		t.Fatalf("partial file exists after failure: %v", statErr)
-	}
-	if _, statErr := os.Stat(entry.TargetPath); !os.IsNotExist(statErr) {
-		t.Fatalf("final file exists after failure: %v", statErr)
+			catalog := NewDefault(t.TempDir(), WithBaseURL(server.URL), WithEntrySHA256("gemma4-gguf", testSHA256("model-data")))
+			entry, err := catalog.Download(context.Background(), "gemma4-gguf")
+			if err == nil || entry.State != StateError || entry.Verification != "" || entry.ActualSHA256 != "" {
+				t.Fatalf("download = %#v, %v, want an error without verification", entry, err)
+			}
+			for _, path := range []string{entry.TargetPath, entry.TargetPath + ".part"} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("file survived failure: %s: %v", path, err)
+				}
+			}
+			if got := catalogEntry(t, catalog, entry.ID); got.State != StateError {
+				t.Fatalf("download state after refresh = %q, want error", got.State)
+			}
+		})
 	}
 }
 
-func TestDownloadRejectsChecksumMismatchAndPreservesExistingModel(t *testing.T) {
+func TestDownloadKeepsModelWithChecksumMismatch(t *testing.T) {
 	root := t.TempDir()
 	const valid = "expected-model"
 	const invalid = "unexpected-model"
@@ -354,33 +373,23 @@ func TestDownloadRejectsChecksumMismatchAndPreservesExistingModel(t *testing.T) 
 		WithBaseURL(server.URL),
 		WithEntrySHA256("gemma4-gguf", testSHA256(valid)),
 	)
-	entry := catalogEntry(t, catalog, "gemma4-gguf")
-	if err := os.MkdirAll(filepath.Dir(entry.TargetPath), 0o755); err != nil {
-		t.Fatalf("create model directory: %v", err)
+	entry, err := catalog.Download(context.Background(), "gemma4-gguf")
+	if err != nil {
+		t.Fatalf("download: %v", err)
 	}
-	if err := os.WriteFile(entry.TargetPath, []byte(valid), 0o600); err != nil {
-		t.Fatalf("write existing model: %v", err)
+	if entry.State != StatePresent || entry.Verification != VerificationMismatch ||
+		entry.SHA256 != testSHA256(valid) || entry.ActualSHA256 != testSHA256(invalid) || entry.LastError != "" {
+		t.Fatalf("download = %#v, want a present model with both digests", entry)
 	}
-
-	updated, err := catalog.Download(context.Background(), entry.ID)
-	if !errors.Is(err, ErrSHA256Mismatch) {
-		t.Fatalf("download error = %v, want checksum mismatch", err)
-	}
-	if !strings.Contains(err.Error(), testSHA256(valid)) || !strings.Contains(err.Error(), testSHA256(invalid)) {
-		t.Fatalf("checksum error = %q, want expected and actual digest", err)
-	}
-	if content, readErr := os.ReadFile(entry.TargetPath); readErr != nil || string(content) != valid {
-		t.Fatalf("existing model = %q, read error = %v", content, readErr)
+	if content, readErr := os.ReadFile(entry.TargetPath); readErr != nil || string(content) != invalid {
+		t.Fatalf("downloaded model = %q, read error = %v", content, readErr)
 	}
 	if _, statErr := os.Stat(entry.TargetPath + ".part"); !os.IsNotExist(statErr) {
 		t.Fatalf("partial file exists after mismatch: %v", statErr)
 	}
-	if updated.State != StateError {
-		t.Fatalf("state = %q, want error", updated.State)
-	}
 }
 
-func TestEntriesDoNotAdvertiseCorruptExistingModel(t *testing.T) {
+func TestEntriesKeepExistingModelWithChecksumMismatch(t *testing.T) {
 	root := t.TempDir()
 	const valid = "verified-model"
 	catalog := NewDefault(root, WithEntrySHA256("gemma4-gguf", testSHA256(valid)))
@@ -393,18 +402,20 @@ func TestEntriesDoNotAdvertiseCorruptExistingModel(t *testing.T) {
 	}
 
 	refreshed := catalogEntry(t, catalog, entry.ID)
-	if refreshed.State != StateError {
-		t.Fatalf("corrupt model state = %q, want error", refreshed.State)
-	}
-	if !strings.Contains(refreshed.LastError, ErrSHA256Mismatch.Error()) {
-		t.Fatalf("corrupt model error = %q", refreshed.LastError)
+	if refreshed.State != StatePresent || refreshed.Verification != VerificationMismatch ||
+		refreshed.ActualSHA256 != testSHA256("corrupt-model") || refreshed.LastError != "" {
+		t.Fatalf("existing model = %#v, want a checksum warning", refreshed)
 	}
 
 	if err := os.WriteFile(entry.TargetPath, []byte(valid), 0o600); err != nil {
 		t.Fatalf("replace model with valid bytes: %v", err)
 	}
-	if refreshed = catalogEntry(t, catalog, entry.ID); refreshed.State != StatePresent {
-		t.Fatalf("verified model state = %q, want present", refreshed.State)
+	if err := os.Chtimes(entry.TargetPath, time.Now(), time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if refreshed = catalogEntry(t, catalog, entry.ID); refreshed.State != StatePresent ||
+		refreshed.Verification != VerificationVerified || refreshed.ActualSHA256 != "" {
+		t.Fatalf("replaced model = %#v, want verified with no actual digest", refreshed)
 	}
 }
 
@@ -472,36 +483,66 @@ func TestDownloadCancellationCleansPartialFile(t *testing.T) {
 
 func TestExistingVerificationUsesMetadataCacheAndInvalidatesChangedFile(t *testing.T) {
 	root := t.TempDir()
-	const content = "verified-model"
-	catalog := NewDefault(root, WithEntrySHA256("gemma4-gguf", testSHA256(content)))
+	const good = "verified-model"
+	const bad = "altered-model!"
+	catalog := NewDefault(root, WithEntrySHA256("gemma4-gguf", testSHA256(good)))
 	entry := catalogEntry(t, catalog, "gemma4-gguf")
 	if err := os.MkdirAll(filepath.Dir(entry.TargetPath), 0o755); err != nil {
 		t.Fatalf("create model directory: %v", err)
 	}
-	if err := os.WriteFile(entry.TargetPath, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(entry.TargetPath, []byte(bad), 0o600); err != nil {
 		t.Fatalf("write model: %v", err)
 	}
-	if err := catalog.verifyExisting(entry); err != nil {
-		t.Fatalf("first verification: %v", err)
+	stat, err := os.Stat(entry.TargetPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	catalog.mu.Lock()
-	first, ok := catalog.verified[entry.TargetPath]
-	catalog.mu.Unlock()
-	if !ok || first.sum != testSHA256(content) {
-		t.Fatalf("verification cache = %#v, found = %v", first, ok)
+	first := catalogEntry(t, catalog, entry.ID)
+	if first.Verification != VerificationMismatch || first.ActualSHA256 != testSHA256(bad) {
+		t.Fatalf("first refresh = %#v, want mismatch", first)
 	}
-	if err := catalog.verifyExisting(entry); err != nil {
-		t.Fatalf("cached verification: %v", err)
+	if err := os.WriteFile(entry.TargetPath, []byte(good), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.Chtimes(entry.TargetPath, stat.ModTime(), stat.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	second := catalogEntry(t, catalog, entry.ID)
+	if second.ActualSHA256 != first.ActualSHA256 {
+		t.Fatalf("second refresh read unchanged fingerprint: %#v", second)
+	}
+	if err := os.Chtimes(entry.TargetPath, stat.ModTime(), stat.ModTime().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if refreshed := catalogEntry(t, catalog, entry.ID); refreshed.Verification != VerificationVerified || refreshed.ActualSHA256 != "" {
+		t.Fatalf("refresh after timestamp change = %#v, want verified", refreshed)
+	}
+}
 
-	if err := os.WriteFile(entry.TargetPath, []byte("corrupt-model!"), 0o600); err != nil {
-		t.Fatalf("corrupt model: %v", err)
+func TestCachedMismatchRequiresReadableFile(t *testing.T) {
+	catalog := NewDefault(t.TempDir())
+	entry := catalogEntry(t, catalog, "gemma4-gguf")
+	if err := os.MkdirAll(filepath.Dir(entry.TargetPath), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if err := os.Chtimes(entry.TargetPath, time.Now(), time.Now().Add(time.Second)); err != nil {
-		t.Fatalf("update model timestamp: %v", err)
+	if err := os.WriteFile(entry.TargetPath, []byte("alternate model"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if err := catalog.verifyExisting(entry); !errors.Is(err, ErrSHA256Mismatch) {
-		t.Fatalf("changed model verification = %v, want checksum mismatch", err)
+	if got := catalogEntry(t, catalog, entry.ID); got.State != StatePresent || got.Verification != VerificationMismatch {
+		t.Fatalf("before permission change = %#v, want a present mismatch", got)
+	}
+	if err := os.Chmod(entry.TargetPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(entry.TargetPath, 0o600) })
+	if file, err := os.Open(entry.TargetPath); err == nil {
+		_ = file.Close()
+		t.Skip("filesystem and user allow reading the file without read permissions")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	if got := catalogEntry(t, catalog, entry.ID); got.State != StateError || got.Verification != "" || got.ActualSHA256 != "" {
+		t.Fatalf("after permission change = %#v, want an error without verification", got)
 	}
 }
 
@@ -656,7 +697,11 @@ func TestDownloadFetchesVerifiesAndDeletesCompanionFiles(t *testing.T) {
 		paths = append(paths, r.URL.Path)
 		switch r.URL.Path {
 		case "/test/companion-model/resolve/main/companion.bin":
-			_, _ = w.Write([]byte("tokenizer"))
+			if len(paths) == 1 {
+				_, _ = w.Write([]byte("new-tokenizer"))
+			} else {
+				_, _ = w.Write([]byte("tokenizer"))
+			}
 		case "/test/companion-model/resolve/main/model.bin":
 			_, _ = w.Write([]byte("model-data"))
 		default:
@@ -674,26 +719,29 @@ func TestDownloadFetchesVerifiesAndDeletesCompanionFiles(t *testing.T) {
 	tokenizer := entry.Companions[0].TargetPath
 
 	downloaded, err := catalog.Download(context.Background(), "companion-model")
-	if err != nil || downloaded.State != StatePresent {
+	if err != nil || downloaded.State != StatePresent || downloaded.Verification != VerificationMismatch ||
+		downloaded.ActualSHA256 != testSHA256("new-tokenizer") {
 		t.Fatalf("download = %#v, %v", downloaded, err)
 	}
-	if content, err := os.ReadFile(tokenizer); err != nil || string(content) != "tokenizer" {
+	if content, err := os.ReadFile(tokenizer); err != nil || string(content) != "new-tokenizer" {
 		t.Fatalf("tokenizer = %q, %v", content, err)
 	}
 	if err := os.Remove(tokenizer); err != nil {
 		t.Fatal(err)
 	}
-	if got := findEntry(t, catalog.Entries(), "companion-model"); got.State != StateMissing {
-		t.Fatalf("state without tokenizer = %q, want missing", got.State)
+	if got := findEntry(t, catalog.Entries(), "companion-model"); got.State != StateMissing || got.Verification != "" || got.ActualSHA256 != "" {
+		t.Fatalf("entry without tokenizer = %#v, want missing without verification", got)
 	}
-	if _, err := catalog.Download(context.Background(), "companion-model"); err != nil {
-		t.Fatalf("redownload: %v", err)
+	if redownloaded, err := catalog.Download(context.Background(), "companion-model"); err != nil ||
+		redownloaded.Verification != VerificationVerified || redownloaded.ActualSHA256 != "" {
+		t.Fatalf("redownload = %#v, %v", redownloaded, err)
 	}
 	if err := os.WriteFile(tokenizer, []byte("tampered"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := findEntry(t, catalog.Entries(), "companion-model"); got.State != StateError {
-		t.Fatalf("state with tampered tokenizer = %q, want error", got.State)
+	if got := findEntry(t, catalog.Entries(), "companion-model"); got.State != StatePresent ||
+		got.Verification != VerificationMismatch || got.ActualSHA256 != testSHA256("tampered") {
+		t.Fatalf("entry with tampered tokenizer = %#v, want a companion mismatch", got)
 	}
 	if _, err := catalog.Delete(context.Background(), "companion-model"); err != nil {
 		t.Fatalf("delete: %v", err)
@@ -831,8 +879,9 @@ func TestEmbeddingGemma2GGUFProjectorLifecycle(t *testing.T) {
 	if err := os.WriteFile(projector, []byte("tampered"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := findEntry(t, c.Entries(), entry.ID); got.State != StateError {
-		t.Fatalf("tampered projector state = %s", got.State)
+	if got := findEntry(t, c.Entries(), entry.ID); got.State != StatePresent ||
+		got.Verification != VerificationMismatch || got.ActualSHA256 != testSHA256("tampered") {
+		t.Fatalf("entry with tampered projector = %#v, want a companion mismatch", got)
 	}
 	if _, err := c.Delete(context.Background(), entry.ID); err != nil {
 		t.Fatal(err)

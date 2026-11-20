@@ -3,7 +3,7 @@
   "info": {
     "title": "g0liteLLaMa API",
     "version": "0.3.0",
-    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic is transparent except for the documented main-model rerank and canonical media embedding adapters. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, embeddings, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. A browser Origin must match the request Host or an explicitly configured origin. A headless core without embedded UI assets uses the two loopback Vite origins on port 5173 when no origins are configured. The desktop shell allows its configured Vite origin only in development mode. Other origins return 403 before route handling. Static UI, account login, and health are public. All other native control routes require a session and return 401 if it is missing or invalid. The /v1 proxy accepts an API key bearer or a session and strips credentials before forwarding. The HTTP and WebSocket proxy handlers return 400 before contacting a runner if the cleaned, decoded path falls outside /v1. Both modes refuse to serve if the resolved database cannot be locked, opened, or replayed. The desktop shell mints its in-process handoff token and exchanges it for an HttpOnly session cookie. A WebSocket handshake accepts the session cookie or a desktop session subprotocol."
+    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic is transparent except for the documented main-model rerank and canonical media embedding adapters. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, embeddings, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. A browser Origin must match the request Host or an explicitly configured origin. A headless core without embedded UI assets or a service file uses the two loopback Vite origins on port 5173 when no origins are configured. The desktop shell allows its configured Vite origin only in development mode. Other origins return 403 before route handling. When a service file is loaded, direct TCP peer admission covers the entire listener before origin or credential checks. Service-file policies deny IPv6 link-local peers. Static UI, account login, and health are public. All other native control routes require a session and return 401 if it is missing or invalid. The /v1 proxy accepts an API key bearer or a session and strips credentials before forwarding. The HTTP and WebSocket proxy handlers return 400 before contacting a runner if the cleaned, decoded path falls outside /v1. Both modes refuse to serve if the resolved database cannot be locked, opened, or replayed. The desktop shell mints its in-process handoff token and exchanges it for an HttpOnly session cookie. A WebSocket handshake accepts the session cookie or a desktop session subprotocol."
   },
   "servers": [
     {
@@ -16,7 +16,7 @@
     { "DesktopSessionBearer": [] }
   ],
   "x-g0litellama-access": {
-    "public": "Static UI, GET /g0litellama/v1/health, and POST /g0litellama/v1/account/login.",
+    "public": "Static UI, GET /g0litellama/v1/health, and POST /g0litellama/v1/account/login require no session. The service file peer policy still applies. POST /g0litellama/v1/account/trusted-login is restricted to admitted trusted operator addresses.",
     "native": "All other native control endpoints require a session. A missing or invalid session returns structured 401. Desktop handoff and native commands require a desktop session.",
     "proxy": "Every /v1 request requires a session or OpenAIAPIKeyBearer. A missing or invalid credential returns 401 with OpenAIError. The proxy handler rejects a cleaned, decoded path outside /v1 with 400.",
     "websocket": "The upgrade accepts a session cookie or a desktop handoff token as the g0session.<token> subprotocol. Account routes are available over HTTP only."
@@ -247,7 +247,7 @@
             "$ref": "#/components/responses/StructuredError"
           }
         },
-        "description": "HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
+        "description": "An eligible unauthenticated peer receives 401 trusted_login_required. HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
       },
       "post": {
         "summary": "Create the account from the desktop session",
@@ -330,6 +330,20 @@
           }
         },
         "description": "HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
+      }
+    },
+    "/g0litellama/v1/account/trusted-login": {
+      "post": {
+        "summary": "Create a peer-bound trusted operator session",
+        "description": "Available only when the service policy trusts the admitted direct TCP peer. Use the numeric listener IP and port, or localhost on a loopback listener. Forwarded addresses have no effect. HTTP only. Responses carry Cache-Control: no-store.",
+        "security": [],
+        "responses": {
+          "204": { "description": "Trusted login accepted.", "headers": { "Set-Cookie": { "schema": { "type": "string" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/PlainTextError" },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "500": { "$ref": "#/components/responses/StructuredError" }
+        }
       }
     },
     "/g0litellama/v1/account/logout": {
@@ -626,7 +640,7 @@
       },
       "post": {
         "summary": "Start the built-in retrieval benchmark",
-        "description": "Validates one exact managed, running runner whose health is healthy or transiently degraded, then creates one cancellable benchmark task. The supervisor remains authoritative: reaching its failure threshold makes the runner unavailable and ineligible. A LiteRT main reranking benchmark uses /v1/chat/completions with LiteRT-LM fields and accepts JSON integer indexes or digit-only decimal strings. A dedicated reranking benchmark uses /v1/rerank. Only one benchmark runs at a time. Partial rankings are never published as final metrics.",
+        "description": "Validates one exact managed, running runner whose health is healthy or transiently degraded, then creates one cancellable benchmark task. The supervisor remains authoritative: reaching its failure threshold makes the runner unavailable and ineligible. A LiteRT main reranking benchmark uses /v1/chat/completions with LiteRT-LM fields and accepts JSON integer indexes or digit-only decimal strings. A dedicated reranking benchmark uses /v1/rerank. Only one benchmark runs at a time. Embedding requests may choose plain or retrieval formatting. Retrieval requires a recognized or explicit model family. Partial rankings are never published as final metrics.",
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BenchmarkStartRequest" } } } },
         "responses": {
           "202": { "description": "Benchmark task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
@@ -859,7 +873,7 @@
     "/g0litellama/v1/maintenance/reset": {
       "post": {
         "summary": "Factory reset app state and backend probe config",
-        "description": "Requires confirm=RESET APP STATE. Clears command bus state, persisted actions/events/snapshots/tasks/settings, and runtime-config/backends.json. Does not delete models or runtime folders. Rejects active managed runners.",
+        "description": "Requires confirm=RESET APP STATE. Clears command bus state, persisted actions/events/snapshots/tasks/settings, the runner registry, and runtime-config/backends.json. Preserves a boot-configured external upstream, models, and runtime folders. Rejects active managed runners.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1058,6 +1072,68 @@
           "503": {
             "$ref": "#/components/responses/StructuredError"
           }
+        }
+      }
+    },
+    "/g0litellama/v1/runners/{id}/file-definition": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": {
+        "summary": "Read the locked service runner definition",
+        "description": "Returns the current on-disk entry with Cache-Control: no-store. Requires an operator session and a file-sourced runner.",
+        "responses": {
+          "200": {
+            "description": "Locked definition. The revision is omitted.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceRunnerEdit" } } }
+          },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "404": { "$ref": "#/components/responses/StructuredError" },
+          "500": { "$ref": "#/components/responses/StructuredError" }
+        }
+      },
+      "post": {
+        "summary": "Unlock a service runner definition",
+        "description": "Issues a fresh opaque revision scoped to the operator session, runner, and file snapshot. Supersedes the previous unlock for this session and runner.",
+        "responses": {
+          "200": {
+            "description": "Unlocked definition and revision.",
+            "content": { "application/json": { "schema": { "allOf": [{ "$ref": "#/components/schemas/ServiceRunnerEdit" }, { "required": ["revision"] }] } } }
+          },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "404": { "$ref": "#/components/responses/StructuredError" },
+          "500": { "$ref": "#/components/responses/StructuredError" }
+        }
+      },
+      "put": {
+        "summary": "Save an unlocked service runner definition",
+        "description": "Keep the runner ID unchanged and stop the runner before saving. Every successful save revokes the unlock, including a byte-identical save. A missing or superseded unlock returns service_file_locked. A changed file returns service_file_conflict. If the atomic exchange detects a conflict, the message identifies the displaced file kept for recovery. An active runner returns runner_locked. Write failures preserve the prior live definition.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["revision", "definition"],
+            "properties": {
+              "revision": { "type": "string", "minLength": 64, "maxLength": 64 },
+              "definition": { "$ref": "#/components/schemas/ServiceRunnerDefinition" }
+            }
+          } } }
+        },
+        "responses": {
+          "200": { "description": "Saved.", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "404": { "$ref": "#/components/responses/StructuredError" },
+          "409": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "500": { "$ref": "#/components/responses/StructuredError" }
+        }
+      },
+      "delete": {
+        "summary": "Relock a service runner definition",
+        "description": "Revokes the current operator session's unlock for this runner.",
+        "responses": {
+          "204": { "description": "The session has no active unlock for this runner." },
+          "401": { "$ref": "#/components/responses/StructuredError" },
+          "404": { "$ref": "#/components/responses/StructuredError" }
         }
       }
     },
@@ -1990,7 +2066,7 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "g0litellama_session",
-        "description": "Host-only HttpOnly SameSite=Strict session cookie. Established by POST /g0litellama/v1/account/login or POST /g0litellama/v1/desktop/session. Used for HTTP, SSE, and WebSocket authentication."
+        "description": "Host-only HttpOnly SameSite=Strict session cookie. Established by account login, trusted login, or desktop session exchange. Trusted login is bound to the issuing direct peer IP. Used for HTTP, SSE, and WebSocket authentication."
       },
       "OpenAIAPIKeyBearer": {
         "type": "http",
@@ -2793,6 +2869,17 @@
       "StatusResponse": {
         "type": "object",
         "properties": {
+          "serviceRoutes": {
+            "type": "object",
+            "description": "Service file mode only. Selected and active runner IDs by role.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "selected": { "type": "string" },
+                "active": { "type": "string" }
+              }
+            }
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -2800,7 +2887,7 @@
               "starting",
               "unavailable"
             ],
-            "description": "Derived from the runtime state with an explicit ready allowlist: running and external report available, starting reports starting, and every other or unrecognized state reports unavailable. starting means the core is up but the runtime cannot serve inference yet, so clients should wait rather than treat it as ready or failed. Stays available when no runtime status source is configured."
+            "description": "Derived from the runtime state with an explicit ready allowlist: running and external report available, starting reports starting, and every other or unrecognized state reports unavailable. starting means the core is up but the runtime cannot serve inference yet, so clients should wait rather than treat it as ready or failed. Stays available when no runtime status source is configured. In service file mode available means at least one role route is active."
           },
           "persistence": {
             "type": "string",
@@ -2998,11 +3085,20 @@
           },
           "sha256": {
             "type": "string",
-            "description": "Pinned SHA-256 verified before the downloaded file replaces its final path."
+            "description": "Pinned SHA-256 checked before the downloaded file replaces its final path."
+          },
+          "verification": {
+            "type": "string",
+            "enum": [ "verified", "mismatch" ],
+            "description": "Reported only for present entries. A checksum mismatch leaves the model usable. The app does not prove the origin of an Unverified file."
+          },
+          "actualSha256": {
+            "type": "string",
+            "description": "Reported only on mismatch. The first mismatching digest in model then companion order."
           },
           "companions": {
             "type": "array",
-            "description": "Extra files, such as a tokenizer, downloaded, verified, and deleted with the entry. The entry is present only when every companion is present and verified.",
+            "description": "Extra files, such as a tokenizer, downloaded, checked, and deleted with the entry. The entry is present when the model and all companions are available and readable.",
             "items": {
               "type": "object",
               "properties": {
@@ -3109,6 +3205,7 @@
           "backend": { "type": "string" },
           "platform": { "type": "string" },
           "version": { "type": "string" },
+          "releaseVersion": { "type": "string", "description": "Stable version associated with the pinned llama.cpp build tag." },
           "updateState": { "type": "string", "enum": [ "current", "not-installed", "update-needed" ] },
           "label": { "type": "string" },
           "targetFolder": { "type": "string" },
@@ -3166,9 +3263,15 @@
               "$ref": "#/components/schemas/RunnerSnapshot"
             }
           },
+          "serviceMode": { "type": "boolean", "description": "Present when a service file governs role route selection." },
+          "selectedRoutes": {
+            "type": "object",
+            "description": "Explicitly selected runner IDs by role, including unavailable or stopped targets.",
+            "additionalProperties": { "type": "string" }
+          },
           "routes": {
             "type": "object",
-            "description": "Currently active proxy route by role. Only routeable running or external runners appear here; durable explicit selections are in StateSnapshot.runnerRegistry.routes.",
+            "description": "Currently active proxy route by role. Only routeable running or external runners appear here; durable explicit selections are in selectedRoutes.",
             "additionalProperties": {
               "type": "string"
             }
@@ -3178,6 +3281,8 @@
       "RunnerSnapshot": {
         "type": "object",
         "properties": {
+          "sourcePath": { "type": "string", "description": "Service file owning this runner, when present." },
+          "autostart": { "type": "boolean", "description": "Whether this file runner starts at service boot." },
           "id": {
             "type": "string"
           },
@@ -3271,6 +3376,11 @@
             "type": "string",
             "format": "date-time"
           },
+          "firstHealthyAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "First successful health check of a managed runner. Retained in the registry until the runner is removed or reset."
+          },
           "healthFailures": {
             "type": "integer",
             "minimum": 0
@@ -3286,10 +3396,46 @@
           "litert": { "$ref": "#/components/schemas/LiteRTSettings" }
         }
       },
+      "ServiceRunnerEdit": {
+        "type": "object",
+        "required": ["path", "definition"],
+        "properties": {
+          "path": { "type": "string" },
+          "revision": { "type": "string", "minLength": 64, "maxLength": 64 },
+          "definition": { "$ref": "#/components/schemas/ServiceRunnerDefinition" }
+        }
+      },
+      "ServiceRunnerDefinition": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "role", "runtime", "backend", "port"],
+        "anyOf": [{ "required": ["modelId"] }, { "required": ["modelPath"] }],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$" },
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] },
+          "runtime": { "type": "string", "enum": ["litert", "llamacpp"] },
+          "backend": { "type": "string" },
+          "device": { "type": "string" },
+          "executable": { "type": "string" },
+          "modelId": { "type": "string" },
+          "modelPath": { "type": "string" },
+          "variant": { "type": "string" },
+          "projector": { "type": "string" },
+          "tokenizer": { "type": "string" },
+          "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "autostart": { "type": "boolean", "default": false },
+          "restartPolicy": { "type": "string", "enum": ["never", "on-failure"], "default": "never" },
+          "args": { "type": "array", "items": { "type": "string" } },
+          "env": { "type": "object", "additionalProperties": { "type": "string" } },
+          "litert": { "type": "object", "description": "Managed LiteRT settings. Set model options or delegate them through upstreamDefaults. The core owns configPath." }
+        }
+      },
       "RunnerDefinition": {
         "type": "object",
         "description": "Durable runner intent. Deliberately excludes live process and observation fields such as PID, lifecycle state, version, capabilities, errors, and log sequence.",
         "properties": {
+          "sourcePath": { "type": "string", "readOnly": true },
+          "autostart": { "type": "boolean", "readOnly": true },
           "id": { "type": "string" },
           "runtime": { "type": "string" },
           "role": { "type": "string" },
@@ -3313,6 +3459,11 @@
             "items": { "type": "string" }
           },
           "verbose": { "type": "boolean" },
+          "firstHealthyAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "First successful health check of a managed runner, retained across core restarts."
+          },
           "restartPolicy": {
             "type": "string",
             "enum": [ "never", "on-failure" ],
@@ -3326,6 +3477,7 @@
         "type": "object",
         "description": "Versioned durable runner intent and explicit selected routes. Persisted registries currently use version 1; version 0 has no restored registry. A selected route may not be active while its runner is created, stopped, or unavailable.",
         "properties": {
+          "serviceRoutesInitialized": { "type": "boolean", "readOnly": true },
           "version": { "type": "integer", "minimum": 0, "description": "Current persisted registry version is 1; 0 means no restored registry." },
           "runners": {
             "type": "array",
@@ -3965,7 +4117,7 @@
       },
       "Event": {
         "type": "object",
-        "description": "Public copy of a persisted action event. System-generated runners:registry-set events may appear with a RunnerRegistrySetPayload payload; current /actions validation accepts that type too. Upstream, command-line, and secret fields are removed and command arrays are sanitized without changing stored rows.",
+        "description": "Public copy of a persisted action event. System-generated runners:registry-set events may appear with a RunnerRegistrySetPayload payload; the public actions endpoint accepts that type only outside service file ownership. Upstream, command-line, and secret fields are removed and command arrays are sanitized without changing stored rows.",
         "properties": {
           "revision": {
             "type": "integer"
@@ -4319,6 +4471,8 @@
         "type": "object",
         "required": ["runnerId", "role"],
         "properties": {
+          "format": { "type": "string", "enum": ["plain", "retrieval"], "default": "plain", "description": "Embedding only." },
+          "modelFamily": { "type": "string", "enum": ["qwen", "gemma"], "description": "Embedding only. Omit to detect the family from the runner model ID." },
           "runnerId": { "type": "string" },
           "role": { "type": "string", "enum": ["main", "embedding", "reranking"] }
         },
@@ -4337,6 +4491,8 @@
         "type": "object",
         "required": ["runnerId", "role", "durationMs", "throughput", "throughputUnit", "p50Ms", "p95Ms", "hitAt1", "recallAt3", "mrr", "ndcgAt10", "cases"],
         "properties": {
+          "format": { "type": "string", "enum": ["plain", "retrieval"], "description": "Effective embedding format." },
+          "modelFamily": { "type": "string", "enum": ["qwen", "gemma", "unknown"], "description": "Effective embedding model family." },
           "runnerId": { "type": "string" },
           "role": { "type": "string", "enum": ["main", "embedding", "reranking"] },
           "durationMs": { "type": "number", "minimum": 0 },
@@ -4836,7 +4992,22 @@
               },
               "entry": {
                 "type": "object",
-                "additionalProperties": true
+                "required": ["seq", "source", "stream", "line"],
+                "properties": {
+                  "seq": { "type": "integer", "minimum": 1 },
+                  "source": {
+                    "type": "string",
+                    "description": "Process source, such as runner:<id>, runtime:<candidate key>, probe:<backend>, or system."
+                  },
+                  "stream": {
+                    "type": "string",
+                    "description": "command before a helper starts, stdout or stderr for output, or exit for its result and duration. System output is published on failure only."
+                  },
+                  "line": {
+                    "type": "string",
+                    "description": "One log line with known environment secrets redacted."
+                  }
+                }
               }
             }
           },
