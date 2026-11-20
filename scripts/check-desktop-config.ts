@@ -11,9 +11,15 @@ const shell = await readText('../desktop/wails/shell.go');
 const shellModule = await readText('../desktop/wails/go.mod');
 const builder = await readText('../scripts/build-desktop.sh');
 const windowsBuilder = await readText('../scripts/build-desktop.ps1');
+const entry = await readText('../web/index.html');
 
 const scripts = object(packageJson.scripts, 'package scripts');
 const dependencies = object(packageJson.devDependencies, 'package devDependencies');
+deny(!/^7\./.test(String(dependencies.typescript)), 'TypeScript 7 must check the web UI');
+deny(!entry.includes('<meta name="g0litellama-ui" content="react" />'), 'the desktop entry must use React');
+for (const build of [builder, windowsBuilder]) {
+  deny(!build.includes('bun run web:build'), 'the desktop builder must build the web UI');
+}
 
 for (const name of ['desktop:dev', 'desktop:build', 'desktop:check']) {
   deny(typeof scripts[name] !== 'string' || scripts[name] === '', `missing ${name} script`);

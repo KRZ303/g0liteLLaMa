@@ -1,6 +1,0 @@
-{
-  "name": "g0litellama-ui",
-  "private": true,
-  "type": "module",
-  "packageManager": "bun@1.4.4"
-}

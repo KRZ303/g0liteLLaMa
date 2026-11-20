@@ -1,8 +1,7 @@
 # UI Rebuild Plan
 
-I am rebuilding the web UI in React with the layout in [target-layout.md](target-layout.md).
-The Svelte UI stays the shipped UI until the last unit.
-This plan orders the work and holds what every unit shares.
+WU-31 completed the React UI rebuild on November 20, 2026.
+[Target layout](target-layout.md) defines the shipped UI. This plan records the decisions and work order.
 
 ## Documents
 
@@ -17,8 +16,8 @@ This plan orders the work and holds what every unit shares.
 ## Why
 
 - The target layout moves all 40 sections of the current UI. Most Svelte components change in any case.
-- `svelte-check` is the only tool that needs TypeScript 6. The rest of the repository uses TypeScript 7.
-- The current UI imports two of its 114 shadcn-svelte primitive files. Its look comes from 4,142 lines of hand-written CSS.
+- The removed Svelte checker required TypeScript 6. The shipped UI uses TypeScript 7.
+- The Svelte UI imported two of 114 primitive files. Its look came from 4,142 lines of CSS.
 - The target layout needs sheets, toasts, menus, tabs, dialogs, and a command palette.
 
 ## Decisions
@@ -46,16 +45,14 @@ WU-24 settles three points and records them in its spec:
 
 If a result differs from what a later spec names, update that spec before you activate it.
 
-## Structure During The Rebuild
+## Shipped Structure
 
-- The React UI lives in `ui/`.
-- The Svelte UI stays in `web/`.
-- Both builds write to `web/dist`. The Go embed and the Wails shell do not change.
-- `G0LITELLAMA_UI=next` selects the React build. Without it, the build uses the Svelte UI.
-- The React UI imports the framework-free modules from `web/src`. Do not copy them.
-- WU-31 moves those modules and the React UI into `web/` and deletes the Svelte UI.
+- The React UI and its tests live in `web/`.
+- Vite writes to `web/dist`. The release Go core and the Wails shell embed the same output.
+- The React UI uses TypeScript 7 across the app, scripts, and tests.
+- WU-31 removed the Svelte UI and brought the framework-free modules below into the single React source tree.
 
-Framework-free modules to reuse:
+Framework-free modules shared across the UI:
 
 - `web/src/lib/api/client.ts`, `sse.ts`, `stream.ts`, `websocket.ts`
 - `web/src/lib/session.ts`, `native.ts`, `workspace.ts`
@@ -67,7 +64,7 @@ Framework-free modules to reuse:
 - `web/src/features/system/system.ts`
 - `web/src/features/setup/setup.ts`
 
-`web/src/lib/connection.ts` is not reused. TanStack Query replaces its refresh coordinator.
+TanStack Query owns resource refresh and cache invalidation.
 
 ## Queries And Events
 
@@ -96,7 +93,7 @@ After an own request, the module can refetch the key that the request changed, b
 It does that for `runners` and `status` after a runner action, for `discovery` after a launch profile save, and for `tasks` after a task cancel.
 Keep every cached key for the life of the page. Set `gcTime: Infinity`.
 
-- An event `settings:update`, `ui:*`, or `proxy:*` refetches nothing.
+- Settings events, legacy tab events, and proxy events refetch nothing.
 - An event of an unknown type refetches every key.
 - A task is finished when its state is `completed`, `failed`, or `cancelled`. Take the task kinds from `internal/store/task.go`.
 - Start the event stream up to 200 revisions before the startup snapshot. Show those events in Activity without refetching queries.
@@ -129,26 +126,23 @@ The specs have the filenames 126 to 135. WU-28 and WU-29 depend on WU-33.
 Run WU-28 before WU-29. Run one unit at a time.
 Claude reviewed WU-32 and WU-33 on November 20 and found no blocker. WU-28 carries the small corrections from that review.
 
-## Rules For Every Unit
+## UI Rules
 
 - State each acceptance case against a layout identifier.
 - Apply `W-*` and `ST-*` to every control that the unit builds.
 - Use the shared parts of WU-25 for every toast, task progress, inline error, and confirmation.
 - Send every new request that changes data through the mutation helper of WU-25.
-- Call the cache functions of the query client in `ui/src/queries.ts` only.
+- Call the cache functions of the query client in `web/src/queries.ts` only.
 - Use the shadcn primitive when shadcn/ui provides the control. Add it with the `shadcn` command.
 - Colour a primitive through the tokens of `theme.css`. Use no system colour.
 - Use `native-select` only inside a form that the user submits, or for a filter that sends no request.
 - Style with Tailwind utilities. Add a CSS rule to `theme.css` only when no utility expresses it, with the reason in a comment. Add no CSS file.
 - Put each decision of a page into a plain function with a unit test. A Playwright case does not replace that test.
 - Keep the look. Compare each rebuilt screen with the Svelte screen that it replaces.
-- Move logic that still sits in a `.svelte` file into its plain TypeScript module, with a test, before you rebuild that view.
-- Keep the Svelte unit and Playwright suites green until the cutover.
-- Add Playwright cases for the React UI against the release core built with `G0LITELLAMA_UI=next`.
+- Run Playwright against the embedded release UI.
 - Verify each changed screen in Wails development mode on macOS.
 - Update `g0litellama_ui_analysis_report.md` with actual capture provenance.
 - Add no route and change no API in a rebuild unit. Record a missing backend capability in "Follow-Ups" below.
-- Change the Svelte UI only to fix a defect, or to move its logic into a plain module.
 - Use disposable application data for every check.
 - Follow "Limits For Checks" below.
 
@@ -179,8 +173,7 @@ Add the missing capability to "Follow-Ups".
 | Risk | Control |
 | --- | --- |
 | Behaviour that took several units to get right is lost | Reuse the plain modules and their tests. Move component logic into them first. WU-31 checks every control of `current-ui.md`. |
-| Two UIs drift while both exist | Change the Svelte UI only for defects. Build features in React only. |
-| The switch breaks the shipped build | The default build stays Svelte. Each unit runs both builds. |
+| A build embeds stale frontend assets | Run the default release build and check the React marker in Chromium. |
 | The React Compiler skips components without a signal | WU-24 makes the build report each skipped component. |
 | The look changes by accident | WU-24 ports the tokens once. Later units add no colour, font, or radius. |
 
@@ -209,4 +202,3 @@ They also lack the November 19 changes to `R-8`, `N-5`, `N-6`, `C-1`, `C-2`, and
 ## Not In This Plan
 
 - A new visual style.
-- A change to the Svelte UI beyond defects.

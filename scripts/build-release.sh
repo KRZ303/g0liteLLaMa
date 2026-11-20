@@ -30,11 +30,7 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 cd "$root"
 bun install --frozen-lockfile
-if [[ "${G0LITELLAMA_UI:-}" == next ]]; then
-  bun run ui:build
-else
-  bun run web:build
-fi
+bun run web:build
 
 for target in "${targets[@]}"; do
   goos="${target%/*}"

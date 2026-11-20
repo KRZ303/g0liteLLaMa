@@ -136,6 +136,53 @@ func TestShellLauncherSelectsPlatformMode(t *testing.T) {
 	}
 }
 
+func TestSourceLauncherRebuildsMissingOrStaleWebAssets(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("the fake executables require macOS or Linux")
+	}
+	launcher := readScript(t, "../launch-g0litellama.sh")
+	for _, tc := range []struct {
+		name, index, want string
+	}{
+		{"missing", "", "bun install --frozen-lockfile\nbun run web:build\ngo run -tags webassets ./cmd/g0litellama --headless\n"},
+		{"stale", `<meta name="g0litellama-ui" content="svelte" />`, "bun install --frozen-lockfile\nbun run web:build\ngo run -tags webassets ./cmd/g0litellama --headless\n"},
+		{"current", `<meta name="g0litellama-ui" content="react" />`, "go run -tags webassets ./cmd/g0litellama --headless\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, content := range map[string]string{
+				"launch.sh": launcher,
+				"bun":       "#!/bin/sh\nprintf 'bun %s\\n' \"$*\"\n",
+				"go":        "#!/bin/sh\nprintf 'go %s\\n' \"$*\"\n",
+			} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.index != "" {
+				dir := filepath.Join(root, "web", "dist")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(tc.index), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("bash", filepath.Join(root, "launch.sh"), "--headless")
+			cmd.Env = append(os.Environ(), "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"G0LITELLAMA_BIN="+filepath.Join(root, "missing-core"), "G0LITELLAMA_ADDR=", "G0LITELLAMA_UPSTREAM=",
+				"LITERT_LM_BIN=", "G0LITELLAMA_RUNTIME_HOST=", "G0LITELLAMA_RUNTIME_PORT=", "MODEL_FILE=", "MODEL_ID=",
+				"G0LITELLAMA_LAUNCH_RUNTIME=", "G0LITELLAMA_IMPORT_MODEL=", "G0LITELLAMA_RUNTIME_VERBOSE=")
+			got, err := cmd.CombinedOutput()
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("launcher result = %v, output = %q, want %q", err, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFreshCheckoutDocumentsLiteRTLibcBoundary(t *testing.T) {
 	t.Parallel()
 
@@ -166,11 +213,11 @@ func TestRootBuildAndDebugScriptsUseExistingImplementations(t *testing.T) {
 		"debug-g0litellama.ps1": {"g0liteLLaMaBin", "launch-g0litellama.ps1"},
 		"g0litellama.sh":        {"build-debug.sh", "debug-g0litellama.sh"},
 		"g0litellama.ps1":       {"build-debug.ps1", "debug-g0litellama.ps1"},
-		"desktop.sh":            {`ui_dev=web:dev`, `[[ "${G0LITELLAMA_UI:-}" != next ]] || ui_dev=ui:dev`, `bun run "$ui_dev"`, "G0LITELLAMA_DESKTOP_DEV=1", "go build -trimpath"},
+		"desktop.sh":            {`bun run web:dev`, "G0LITELLAMA_DESKTOP_DEV=1", "go build -trimpath"},
 		"desktop-build.sh":      {"scripts/build-desktop.sh"},
 		"desktop-install.sh":    {"desktop-build.sh", "/Applications/g0liteLLaMa.app", "ditto"},
 		"desktop-release.sh":    {"desktop-install.sh", "open"},
-		"desktop.ps1":           {`if ($env:G0LITELLAMA_UI -ceq "next") { "ui:dev" } else { "web:dev" }`, `-ArgumentList "run", $UiDev`, "G0LITELLAMA_DESKTOP_DEV", "go build -trimpath"},
+		"desktop.ps1":           {`-ArgumentList "run", "web:dev"`, "G0LITELLAMA_DESKTOP_DEV", "go build -trimpath"},
 		"desktop-build.ps1":     {"scripts\\build-desktop.ps1"},
 		"desktop-install.ps1":   {"desktop-build.ps1", "LOCALAPPDATA", "Copy-Item"},
 		"desktop-release.ps1":   {"desktop-install.ps1", "LOCALAPPDATA", "Start-Process"},

@@ -44,9 +44,7 @@ command -v go >/dev/null 2>&1 || {
 printf 'Building the desktop shell from source.\n'
 (cd "$root/desktop/wails" && GOWORK=off go build -trimpath -o "$binary" .)
 
-ui_dev=web:dev
-[[ "${G0LITELLAMA_UI:-}" != next ]] || ui_dev=ui:dev
-VITE_G0LITELLAMA_ORIGIN="http://127.0.0.1:9379" bun run "$ui_dev" &
+VITE_G0LITELLAMA_ORIGIN="http://127.0.0.1:9379" bun run web:dev &
 vite_pid=$!
 
 if command -v curl >/dev/null 2>&1; then

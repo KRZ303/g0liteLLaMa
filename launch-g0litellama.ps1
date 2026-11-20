@@ -118,7 +118,9 @@ try {
 
   Push-Location $RepoRoot
   try {
-    if (-not (Test-Path "web/dist/index.html" -PathType Leaf)) {
+    $WebIndex = "web/dist/index.html"
+    if (-not (Test-Path $WebIndex -PathType Leaf) -or
+        -not (Select-String -LiteralPath $WebIndex -Pattern '<meta name="g0litellama-ui" content="react"' -SimpleMatch -CaseSensitive -Quiet)) {
       bun install --frozen-lockfile
       if ($LASTEXITCODE -ne 0) { throw "bun install failed" }
       bun run web:build

@@ -1,11 +1,11 @@
 # Current UI Inventory
 
-This document records the Svelte UI that the rebuild replaces.
+This historical inventory records the Svelte UI removed on November 20, 2026.
 Six reader agents produced it from the working tree on November 19, while WU-22 was in progress.
 It does not cover the recommended-set section that WU-23 added to Setup.
-File and line references apply to that state. Read the Svelte source for the exact behaviour.
+File and line references apply to that state. Read the source at commit `425feddde854` for the exact behaviour.
 
-- Use it as the list of behaviour to carry over. [target-layout.md](target-layout.md) states what changes.
+- The WU-31 control ledger records which behaviour carried over. [target-layout.md](target-layout.md) states what changes.
 - Cite a control by its identifier, for example `dashboard.5`.
 - The published view with captures is the UI Map: https://claude.ai/artifact/HgJFKRxwbvsHxycJwoVozd
 

@@ -25,9 +25,8 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "bun install failed" }
   bun run desktop:check
   if ($LASTEXITCODE -ne 0) { throw "desktop checks failed" }
-  $UiBuild = if ($env:G0LITELLAMA_UI -ceq "next") { "ui:build" } else { "web:build" }
-  bun run $UiBuild
-  if ($LASTEXITCODE -ne 0) { throw "$UiBuild failed" }
+  bun run web:build
+  if ($LASTEXITCODE -ne 0) { throw "web:build failed" }
 
   $PreviousWork = $env:GOWORK
   $env:GOWORK = "off"

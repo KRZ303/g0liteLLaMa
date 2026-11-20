@@ -1,7 +1,7 @@
 # g0liteLLaMa
 
 g0liteLLaMa is a single-account workbench for managing LiteRT-LM and llama.cpp
-runners. One Svelte web UI runs in the Wails app on macOS and Windows or in a
+runners. One React web UI runs in the Wails app on macOS and Windows or in a
 browser against the headless core on Linux and macOS.
 
 The repo root is the Go module. Root scripts install, configure, launch, build,
@@ -43,8 +43,7 @@ OpenAI-compatible clients use a separate API key.
 - `cmd/` - Go entry points.
 - `desktop/wails/` - Wails v3 shell module: window, tray, in-process core, and native commands.
 - `internal/` - runtime, proxy, server, supervisor, and store code.
-- `web/` - Svelte 5, strict TypeScript, Vite, and Tailwind web UI.
-- `ui/` - React rebuild with TypeScript 7, Vite, and Tailwind.
+- `web/` - React, TypeScript 7, Vite, Tailwind, and the Go embed.
 - `e2e/` - Go runtime/backend end-to-end tests.
 - `scripts/` - release and real-runtime smoke helpers.
 - `API.md` - canonical HTTP, WebSocket, action bus, and proxy API map.
@@ -166,11 +165,8 @@ Run these commands from the repository root. Build the web UI with Bun 1.4.4
 and compile the core with Go 1.27.4 or newer. The Wails app needs Xcode command
 line tools on macOS and the WebView2 runtime on Windows.
 
-During the rebuild, use `G0LITELLAMA_UI=next` with the release or desktop build
-scripts to embed React. Use `bun run ui:dev` to serve it directly. Without the
-build switch, the release and desktop scripts select the shipped Svelte UI.
-Run `bun run ui:typecheck`, `bun run ui:test`, and `bun run ui:e2e` to verify
-React. The root `typecheck` command also checks React.
+The release and desktop builders embed the React UI. Use `bun run web:dev` to serve it directly.
+Run `bun run typecheck`, `bun run web:test`, and `bun run web:e2e` to verify the UI.
 
 ### Linux (Debian or Ubuntu)
 
@@ -465,7 +461,7 @@ The System page shows the username and OpenAI API address. Use its Account secti
 
 A password change ends all browser login sessions. Key replacement invalidates the previous key immediately.
 Use `Authorization: Bearer <api-key>` on the OpenAI-compatible `/v1` routes.
-Only a session can use control routes. Sign out from the System page in a browser.
+Only a session can use control routes. In a browser, sign out from the account menu or Settings.
 
 The application home contains an owner-only `account.json`. Factory Reset keeps it.
 To recover a lost account, stop the core and delete `account.json` from its application home.
@@ -533,8 +529,7 @@ VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379 bun run web:dev
 Production builds omit the development session form and reject the development
 origin sentinel. The desktop shell owns the token handoff.
 
-The release builders run `web:build` for Svelte by default. Set
-`G0LITELLAMA_UI=next` to run `ui:build` for React. The builders compile the core
+The release builders run `web:build` to build React. The builders compile the core
 with `webassets` and the Wails shell with `production,webassets`. Development
 uses Vite and omits `webassets`, so a fresh checkout needs no pre-existing
 `web/dist`.
@@ -625,12 +620,11 @@ this shell.
 ## Install And Setup
 
 Setup opens after sign-in or account creation while any setup step is open.
-It shows the storage folders, setup checks, and links to Resources and Launch.
-With an installed runtime, a catalog model on disk, and a runner, the app opens the Dashboard.
-Setup stays available in the navigation.
-
-Choose **Install recommended** on Setup to start each missing runtime and model task.
-Retry any failed item on its own. Open Launch to start a runner.
+Check the current application home and use **Change folders** to open Storage.
+Select **Install recommended** on Setup to start each missing runtime and model task.
+Retry any failed item on its own. Select **Launch** to start the first Main runner.
+When the runner is ready, select **Open Chat** to send the first message.
+After Setup completes, the app opens Runners. Open Setup again from Settings, Maintenance.
 
 | Command | Result |
 | --- | --- |
@@ -639,20 +633,18 @@ Retry any failed item on its own. Open Launch to start a runner.
 | `g0litellama paths --home DIR --models DIR --runtimes DIR --litert-cache DIR --llama-cache DIR` | Save the named folders. Each option is optional. |
 | `g0litellama check` | Print the `uv` state, hardware, runtime candidates, and recommended set. |
 
-Use Resources to install and select runtimes and download models.
+Use Library to install and select runtimes or download models.
 Downloads continue after navigation, reload, or window hide. Quitting the app cancels them.
 Nextcloud public-share URLs remain renderer-memory/per-download values, and
 Hugging Face credentials remain environment-only.
 
-The System readiness matrix shows detected hardware, probe evidence, operator
-overrides, and effective Launch state separately. System displays a warning
-when you manually enable a backend. Factory Reset clears database state and
-backend probe configuration, then rebases browser event streams.
+Open Library, Runtimes to inspect detected hardware, probe evidence, overrides, and effective backend states.
+Open Settings, Maintenance for Factory Reset. Reset clears database state and probe configuration, then rebases event streams.
 
-Runtime selection changes in Resources apply to new managed LiteRT runners
+Runtime selection changes in Library apply to new managed LiteRT runners
 unless you pass `-runtime-exe`.
 
-For installed llama.cpp GPU runtimes, Launch runs that executable's
+For installed llama.cpp GPU runtimes, New runner runs that executable's
 `--list-devices` command and offers the reported CUDA, SYCL, Vulkan, Metal, or
 OpenVINO devices. OpenVINO targets are verified separately so an unavailable
 GPU/NPU target that silently falls back to CPU is not shown as usable.
@@ -660,7 +652,7 @@ GPU/NPU target that silently falls back to CPU is not shown as usable.
 Starting the core clears transient live projections and tasks. Persisted
 chat, settings, and runner configuration survive restart. Start restored
 managed runners from the UI. Launch settings persist per runtime, backend, and
-device. Reset Profile changes the selected profile.
+device. Reset default clears the selected launch profile.
 LiteRT boolean launch controls preserve three states: upstream default, on,
 and off. Explicit off values survive profile saves and enter the frozen plan.
 
@@ -688,12 +680,13 @@ Runtime context limits can reject files below the transport limit.
 
 To embed local media in the desktop application:
 
-1. Open Resources and install an EmbeddingGemma 2 model and its runtime.
-2. Launch that model with the embedding role.
-3. Open Benchmarks and select Embeddings.
-4. Select the running embedding runner.
-5. Enter text or choose a supported media file for the selected runner.
-6. Run the request and copy the returned vector JSON.
+1. In Library, download an EmbeddingGemma 2 model and install its runtime.
+2. Open New runner and launch the model with the Embedding role.
+3. Open Tools, Embeddings.
+4. Select the running Embedding runner.
+5. Enter text or add a supported media file.
+6. Select Create embedding.
+7. Select Copy JSON.
 
 The panel combines ordered files and optional text into one embedding.
 It holds files in memory and supports request cancellation.
@@ -718,22 +711,23 @@ the core. Restarting the core clears the results.
 ## Storage
 
 The core checks the flag first, then the environment variable, saved choice, and default.
-Save absolute, writable paths in Setup, Resources, or `g0litellama paths`.
-The runtime folder must also allow file execution. The Wails app offers Browse.
-Restart to apply saved folders. Saving moves no files.
+Save absolute, writable paths in Settings, Storage or with `g0litellama paths`.
+The runtime folder must also allow file execution.
+In Wails, **Choose** fills the field. **Save** stores the path for the next start.
+Restart to apply saved folders. Paths change without moving files.
 
 | Item | Default | Override |
 | --- | --- | --- |
-| Application home | `~/.g0liteLLaMa` | `-app-root`, `G0LITELLAMA_HOME`, Setup, or `paths --home` |
+| Application home | `~/.g0liteLLaMa` | `-app-root`, `G0LITELLAMA_HOME`, Settings, or `paths --home` |
 | Saved path choices | `~/.g0liteLLaMa/config.json` | None |
 | Account | `<home>/account.json` | Follows the home |
 | Database | `<home>/g0litellama.db` | `G0LITELLAMA_DB_PATH` |
 | Probe results | `<home>/runtime-config/backends.json` | `RUNTIME_BACKEND_CONFIG` |
-| Models | `<home>/models` | Setup or `paths --models` |
-| Runtimes | `<runtime folder>/litert-runtimes`, `<runtime folder>/llama-runtimes`. The runtime folder defaults to `<home>`. | Setup or `paths --runtimes`. `LLAMA_RUNTIME_ROOT` overrides llama.cpp discovery and launch. |
+| Models | `<home>/models` | Settings or `paths --models` |
+| Runtimes | `<runtime folder>/litert-runtimes`, `<runtime folder>/llama-runtimes`. The runtime folder defaults to `<home>`. | Settings or `paths --runtimes`. `LLAMA_RUNTIME_ROOT` overrides llama.cpp discovery and launch. |
 | Managed `uv` | `<runtime folder>/uv/<version>/` | Follows the runtime folder |
-| LiteRT-LM registry and model caches | `~/.litert-lm` | `LITERT_LM_DIR`, Setup, or `paths --litert-cache` |
-| llama.cpp draft model download cache | `~/.cache/huggingface/hub` | `LLAMA_CACHE`, Setup, or `paths --llama-cache` |
+| LiteRT-LM registry and model caches | `~/.litert-lm` | `LITERT_LM_DIR`, Settings, or `paths --litert-cache` |
+| llama.cpp draft model download cache | `~/.cache/huggingface/hub` | `LLAMA_CACHE`, Settings, or `paths --llama-cache` |
 | Runtime install cache and Python | [uv defaults](https://docs.astral.sh/uv/reference/storage/), such as `~/.cache/uv` and `~/.local/share/uv/python` | uv settings, including `UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR` |
 | Runner work files | `<home>/runtime/runners` | Follows the home |
 | UI preferences | Browser or webview local storage | None |
@@ -786,14 +780,10 @@ supervisor, store, API, or architecture changes. It runs full Go tests,
 targeted race tests, OpenAPI drift checks, the server architecture guard, and
 whitespace checks.
 
-`bun run typecheck` combines Svelte diagnostics with explicit native TypeScript 7 checks.
-`bun run tooling:check` checks Vite/Playwright configurations, browser E2E, maintenance scripts, and TypeScript tests.
-It also checks every JavaScript unit test through `tsconfig.tests.json`.
+`bun run typecheck` uses TypeScript 7.0.2 and runs the React lint rules.
+`bun run tooling:check` checks Vite and Playwright configuration, browser tests, scripts, and the existing JavaScript unit tests.
 The JavaScript test configuration permits implicit types and nulls in existing partial test doubles.
-The application and TypeScript tooling configurations remain strict.
-The application preserves browser types and the `$lib` alias.
-TypeScript 6.0.3 supplies Svelte compiler APIs; the explicit native alias selects TypeScript 7.0.2 diagnostics.
-Runtime tests remain separate from semantic checks.
+Use `@/` for imports from `web/src`. Run `bun run web:test` to execute the unit tests.
 
 Windows release build:
 

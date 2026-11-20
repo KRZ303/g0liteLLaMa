@@ -1,6 +1,7 @@
 # Current Desktop UI Screenshots
 
-This directory contains historical terminal and Tauri captures and explicitly named Wails captures.
+This directory records capture provenance. Any Svelte, terminal, or Tauri capture documents a historical UI.
+The React UI became the shipped interface on November 20, 2026.
 The unprefixed desktop captures used live Tauri MCP on an FHD-equivalent landscape display.
 The Tauri shell has been removed. Codex Computer Use now captures the native Wails window inline.
 The current Retina MacBook qualifies at 1512x982 logical pixels, 3024x1964 physical pixels, and 2x scale.
@@ -12,10 +13,28 @@ component state. A significant state includes a persistent tab, workflow,
 dialog, drawer, inspector, or global control.
 
 Follow [the desktop debugging guide](../../desktop-debugging.md). The unprefixed desktop images
-were captured through the removed Tauri debug bridge. Treat those files as historical
-evidence until each is replaced by an identified Wails capture.
+were captured through the removed Tauri debug bridge. Treat those files as historical evidence.
 Use screenshots from Playwright and the release-built core for the browser target.
 Use live Wails captures for the macOS and Windows app.
+
+## November 20 React cutover
+
+- `wails-cutover-create-account`. Start with an empty disposable home. Capture Create account before entering credentials.
+- `wails-cutover-embedding-result`. Launch the real EmbeddingGemma 2 GGUF runner. Open Tools, Embeddings. Add text and a disposable PNG. Capture the 768-dimensional result.
+- `wails-cutover-healthy-runner`. Install the missing llama.cpp runtime in New runner. Launch the selected model. Capture the running runner and Overview.
+- `wails-cutover-replace-key`. Open Account and API key. Hide the key. Open Replace API key and capture the warning. Press Escape.
+
+These are inline Wails window captures on macOS arm64. Vite served React on
+port 5173 and the disposable core used port 9379. The display measured
+2560×1440 logical pixels, with a 2479×1410 work area. The detached WebKit
+inspector reported a 1279×820 content viewport at 2× scale. No native PNG was exported.
+
+For visual comparison, build the Svelte reference from a disposable snapshot
+of `425feddde854`. Build the current release separately. Capture both in Chromium
+at 1920×1080 and 1× scale, with the same theme and disposable data. Compare
+Sign in, Runners/Dashboard, New runner/Launch, Chat, Tools/Benchmarks,
+Library/Resources, Settings/System, and Setup. Capture Rerank in the current
+release. Keep these captures separate from native Wails captures.
 
 ## November 20 React Library prerequisites
 

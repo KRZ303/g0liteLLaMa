@@ -2,6 +2,8 @@
   "extends": "./tsconfig.tooling.json",
   "compilerOptions": {
     // shortcut: Existing JavaScript test doubles allow implicit types and nulls; enable these checks after fully annotating their fixtures.
+    "allowJs": true,
+    "checkJs": true,
     "noImplicitAny": false,
     "strictNullChecks": false
   },

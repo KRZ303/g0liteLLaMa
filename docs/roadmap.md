@@ -33,7 +33,7 @@ These are dated observations, not assertions about every later checkout.
 - August desktop work added compact workspaces, top Chat tabs, thinking rows, and live Tauri screenshot coverage.
 - Commit `757df33` corrected fresh-checkout launchers and documented Windows/Linux setup.
 
-The Svelte web UI runs in the macOS and Windows app and against the headless core on Linux and macOS.
+The React web UI runs in the macOS and Windows app and against the headless core on Linux and macOS.
 Production embedding and reranking defaults remain on llama.cpp.
 Historical fixture or cross-compile success does not establish production inference or native target acceptance.
 
@@ -51,16 +51,16 @@ Historical fixture or cross-compile success does not establish production infere
 | 8 | WU-21 / [`account-and-api-key`](../factory/specs/archive/2026-11-18-123-account-and-api-key.md) | archived; accepted November 19 | One account protects the UI and control routes. A separate API key protects `/v1`. One lock admits one core per database. |
 | 9 | WU-22 / [`setup-flow`](../factory/specs/archive/2026-11-19-124-setup-flow.md) | archived; accepted November 19 | A first-run Setup page and a `setup` command. The runtime folder and both cache folders are selectable. The installer, the storage table, and the configure scripts match current behavior. |
 | 10 | WU-23 / [`guided-install`](../factory/specs/archive/2026-11-19-125-guided-install.md) | archived; accepted November 19 | The app installs `uv` itself, marks one recommended runtime per host, and installs the recommended set with one action. |
-| 11 | WU-24 / [`react-ui-foundation`](../factory/specs/archive/2026-11-19-126-react-ui-foundation.md) | archived; accepted November 19 | A React UI beside the Svelte UI: toolchain, theme, build switch, gates, frame, and addresses |
-| 12 | WU-25 / [`react-ui-shell`](../factory/specs/archive/2026-11-19-127-react-ui-shell.md) | archived; accepted November 19 | Toasts, the Activity panel, the command palette, and the feedback and confirmation rules |
-| 13 | WU-26 / [`react-ui-runners`](../factory/specs/archive/2026-11-19-128-react-ui-runners.md) | archived; accepted November 19 | The Runners page and the New runner panel |
-| 14 | WU-27 / [`react-ui-chat`](../factory/specs/archive/2026-11-19-129-react-ui-chat.md) | archived; accepted November 19 | Chat |
-| 14a | WU-32 / [`react-ui-corrections`](../factory/specs/archive/2026-11-19-134-react-ui-corrections.md) | archived; accepted November 19 | The corrections from Claude's review of WU-24 to WU-27, and one proxy correction |
-| 14b | WU-33 / [`react-ui-styling`](../factory/specs/archive/2026-11-19-135-react-ui-styling.md) | archived; accepted November 20 | shadcn primitives and Tailwind utilities in place of feature CSS |
-| 15 | WU-28 / [`react-ui-library`](../factory/specs/archive/2026-11-19-130-react-ui-library.md) | archived; accepted November 20 | Library with Models and Runtimes, and the corrections from Claude's review of WU-32 and WU-33 |
-| 16 | WU-29 / [`react-ui-tools`](../factory/specs/archive/2026-11-19-131-react-ui-tools.md) | archived; accepted November 20 | Tools with Embeddings, Rerank, and Benchmark |
-| 17 | WU-30 / [`react-ui-settings-setup`](../factory/specs/archive/2026-11-19-132-react-ui-settings-setup.md) | archived; accepted November 20 | Settings and Setup |
-| 18 | WU-31 / [`react-ui-cutover`](../factory/specs/inbox/2026-11-19-133-react-ui-cutover.md) | inbox; depends on WU-27, WU-29, WU-30 | React is the only UI. Svelte and TypeScript 6 are removed. |
+| 11 | WU-24 / [`react-ui-foundation`](../factory/specs/archive/2026-11-19-126-react-ui-foundation.md) | archived; accepted November 19 | React toolchain, theme, gates, frame, and addresses |
+| 12 | WU-25 / [`react-ui-shell`](../factory/specs/archive/2026-11-19-127-react-ui-shell.md) | archived; accepted November 19 | Toasts, the Activity panel, the command palette, and the feedback and confirmation rules in the shipped React UI |
+| 13 | WU-26 / [`react-ui-runners`](../factory/specs/archive/2026-11-19-128-react-ui-runners.md) | archived; accepted November 19 | Runners and the New runner panel |
+| 14 | WU-27 / [`react-ui-chat`](../factory/specs/archive/2026-11-19-129-react-ui-chat.md) | archived; accepted November 19 | Chat with its runner picker and session controls |
+| 14a | WU-32 / [`react-ui-corrections`](../factory/specs/archive/2026-11-19-134-react-ui-corrections.md) | archived; accepted November 19 | React launch, Chat, and feedback repairs, plus one proxy correction |
+| 14b | WU-33 / [`react-ui-styling`](../factory/specs/archive/2026-11-19-135-react-ui-styling.md) | archived; accepted November 20 | shadcn primitives and Tailwind utilities in the shipped UI |
+| 15 | WU-28 / [`react-ui-library`](../factory/specs/archive/2026-11-19-130-react-ui-library.md) | archived; accepted November 20 | Library, Models and Runtimes, with backend readiness and row actions |
+| 16 | WU-29 / [`react-ui-tools`](../factory/specs/archive/2026-11-19-131-react-ui-tools.md) | archived; accepted November 20 | Tools, Embeddings, Rerank, and Benchmark |
+| 17 | WU-30 / [`react-ui-settings-setup`](../factory/specs/archive/2026-11-19-132-react-ui-settings-setup.md) | archived; accepted November 20 | Settings and in-place Setup |
+| 18 | WU-31 / [`react-ui-cutover`](../factory/specs/archive/2026-11-19-133-react-ui-cutover.md) | archived; accepted November 20 | The default release and Wails use the single React UI in `web/` with TypeScript 7. |
 | external | WU-13 / `litert-external-capability-acceptance` | inbox; dispatch blocked | Every recorded hardware and upstream prerequisite, then physical capability proof |
 
 Find a spec by its stable ID across `factory/specs/active`, `inbox`, and `archive`.
@@ -116,7 +116,7 @@ Do not add a scheduler, agent framework, or alternative plan directory.
 - Publication, VM control, installations, license acceptance, and credential use need their own applicable authority.
 - Source commit/push authority does not authorize uploading release artifacts.
 - The target layout in `docs/ui/target-layout.md` is the reference for UI structure, wording, and behaviour. Keep the current look.
-- The Svelte UI is the shipped UI until WU-31. Build new UI features in the React UI only.
+- The single React UI in `web/` ships in every release.
 
 ## Tracked Follow-Ups
 
@@ -202,7 +202,7 @@ This change has no Loop Factory spec and is not an accepted work unit.
 - The user chose seq512 over seq2048 after local latency measurements; inputs truncate at 512 tokens.
 - llama.cpp no longer resolves the latest release; every target pins `b11393` with asset digests.
 - Linux gained managed llama.cpp targets from the official Ubuntu builds.
-- Go, Bun, and Rust dependencies moved to their latest releases; `typescript` stays 6.0.3 for svelte-check.
+- Go, Bun, and Rust dependencies moved to their latest releases; `typescript` stays 6.0.3 for the Svelte checker used in that release.
 
 Local macOS arm64 evidence: a real managed install of both runtimes, LiteRT CPU and GPU chat, the explicit cache directory, and llama.cpp embeddings.
 Windows, Linux, and the upgraded desktop screenshots have no native evidence yet.
@@ -387,10 +387,10 @@ The user accepted the target layout drawn from that map and asked to keep the cu
 The user then asked for a fresh UI in React with the React Compiler, shadcn/ui, and Tailwind.
 `docs/ui/target-layout.md` records the layout with stable identifiers. `docs/ui/target-layout.html` shows the same content with wireframes.
 `docs/ui/rebuild-plan.md` records the stack decisions, the structure during the rebuild, and eight units from WU-24 to WU-31.
-`docs/ui/current-ui.md` records the Svelte UI that the rebuild replaces, with an identifier for each control.
+`docs/ui/current-ui.md` records the Svelte UI that the rebuild replaced, with an identifier for each control.
 The user accepted TanStack Query for server data and named Claude the owner of the UI plan and its specs.
 The user asked for self-contained specs for every unit and authorized their commit and push.
-All eight specs are in the inbox. Claude chose the proposed defaults that the user left open; each spec names them in its Grill Gate.
+The eight specs entered the inbox. Claude chose the proposed defaults that the user left open; each spec names them in its Grill Gate.
 The layout first offered a restart from Storage. The app has no route for that, so the control is Quit. About shows no version for the same reason.
 The user authorized implementation of WU-24 to WU-31 on November 19, with commits whenever a unit needs them and a push when each unit is complete.
 The user then set the execution loop: one Codex thread implements a unit, and a new Codex thread reviews and accepts it or returns findings.
@@ -402,7 +402,7 @@ The user then asked Claude to review the finished units and to put the fixes int
 Claude's review passed the unit suites, the React end-to-end suite, and the React build. It found no blocker and several defects.
 WU-32 `react-ui-corrections` holds the defects: a lost chat write after a failed final save, a cache lifetime that ends a long reply, a wiped New runner draft, a route box that the core does not obey, a runner row on a fresh installation, and a duplicate CORS header from the proxy.
 WU-33 `react-ui-styling` replaces 1,016 lines of feature CSS and the raw controls with Tailwind utilities and shadcn primitives.
-Both run before WU-28 and WU-29. The plan then required a separate acceptance thread, separate commits for a review round, and one evidence row for each acceptance case.
+Both ran before WU-28 and WU-29. The plan then required a separate acceptance thread, separate commits for a review round, and one evidence row for each acceptance case.
 Codex implemented and accepted WU-32 and WU-33 by November 20, with three review rounds each and separate commits.
 Claude's review of both passed the unit suites, the React end-to-end suite, and a live walk. It found no blocker.
 WU-28 carries the small corrections from that review: a preset that blocks the default model, the route line beside a hidden runner, a compiler event that passes the gate, missing unit tests for the unsaved reply, and styling leftovers.
@@ -410,3 +410,4 @@ On November 20 the user removed the execution loop from the plan. The specs stay
 WU-28 passed independent review on November 20. The archived spec records the repair, the browser and macOS Wails checks, and the platform limits.
 WU-29 passed independent review on November 20. The archived spec records the benchmark runner retention repair and the browser and macOS Wails checks.
 WU-30 passed independent review on November 20. The archived spec records the real first reply and cold restart in macOS Wails.
+WU-31 made React the only web UI on November 20. The archived spec records the control ledger, verification, and platform limits.

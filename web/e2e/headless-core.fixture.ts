@@ -25,19 +25,17 @@ export function randomPassword(): string {
   return randomBytes(32).toString('base64url');
 }
 
-type ReleaseUI = 'svelte' | 'react';
 interface Core {
   origin: string;
   home: string;
   credentials: Credentials;
   accountCommand: AccountCommand;
   stop(): Promise<void>;
-  restart(ui?: ReleaseUI): Promise<void>;
+  restart(): Promise<void>;
 }
 
-export const test = base.extend<object, { core: Core; releaseUI: ReleaseUI }>({
-  releaseUI: ['svelte', { scope: 'worker', option: true }],
-  core: [async ({ releaseUI }, use) => {
+export const test = base.extend<object, { core: Core }>({
+  core: [async ({}, use) => {
     const home = await mkdtemp(join(tmpdir(), 'g0litellama-headless-e2e-'));
     let stopCurrentCore: (() => Promise<void>) | undefined;
     const stop = async () => {
@@ -46,28 +44,16 @@ export const test = base.extend<object, { core: Core; releaseUI: ReleaseUI }>({
       await stopCore?.();
     };
     try {
-      const executables = new Map<ReleaseUI, string>();
-      async function releaseExecutable(ui: ReleaseUI): Promise<string> {
-        const built = executables.get(ui);
-        if (built) return built;
-        const existingRelease = ui === releaseUI
-          ? process.env.G0LITELLAMA_E2E_RELEASE_DIR
-          : process.env.G0LITELLAMA_E2E_SVELTE_RELEASE_DIR;
-        const release = existingRelease ? resolve(repo, existingRelease) : join(home, `release-${ui}`);
-        if (!existingRelease) {
-          const command = windows ? 'powershell.exe' : 'bash';
-          const args = windows
-            ? ['-NoProfile', '-File', 'scripts/build-release.ps1', '-OutDir', release]
-            : ['scripts/build-release.sh', release];
-          const env = { ...process.env };
-          if (ui === 'react') env.G0LITELLAMA_UI = 'next';
-          else delete env.G0LITELLAMA_UI;
-          await promisify(execFile)(command, args, { cwd: repo, env, timeout: releaseBuildTimeout });
-        }
-        const executable = join(release, `g0litellama-${targetOS}-${targetArch}`, windows ? 'g0litellama.exe' : 'g0litellama');
-        executables.set(ui, executable);
-        return executable;
+      const existingRelease = process.env.G0LITELLAMA_E2E_RELEASE_DIR;
+      const release = existingRelease ? resolve(repo, existingRelease) : join(home, 'release');
+      if (!existingRelease) {
+        const command = windows ? 'powershell.exe' : 'bash';
+        const args = windows
+          ? ['-NoProfile', '-File', 'scripts/build-release.ps1', '-OutDir', release]
+          : ['scripts/build-release.sh', release];
+        await promisify(execFile)(command, args, { cwd: repo, timeout: releaseBuildTimeout });
       }
+      const executable = join(release, `g0litellama-${targetOS}-${targetArch}`, windows ? 'g0litellama.exe' : 'g0litellama');
 
       const env = {
         ...process.env,
@@ -84,7 +70,6 @@ export const test = base.extend<object, { core: Core; releaseUI: ReleaseUI }>({
         HUGGING_FACE_HUB_TOKEN: '',
         G0LITELLAMA_EMIT_READINESS: '1',
       };
-      const executable = await releaseExecutable(releaseUI);
       const accountCommand: AccountCommand = async (args, input) => {
         const command = spawn(executable, args, { cwd: home, env, stdio: ['pipe', 'pipe', 'ignore'] });
         const commandClosed = once(command, 'close');
@@ -122,9 +107,9 @@ export const test = base.extend<object, { core: Core; releaseUI: ReleaseUI }>({
       }
 
       const origin = await start(executable, '127.0.0.1:0');
-      const restart = async (ui = releaseUI) => {
+      const restart = async () => {
         await stop();
-        expect(await start(await releaseExecutable(ui), new URL(origin).host)).toBe(origin);
+        expect(await start(executable, new URL(origin).host)).toBe(origin);
       };
       await use({ origin, home, credentials, accountCommand, stop, restart });
     } finally {

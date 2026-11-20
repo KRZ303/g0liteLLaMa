@@ -877,3 +877,33 @@ The embedded Chromium test supplied an empty task projection for both created an
 Both states kept the Runners landing. Setup kept Launch and Open Chat disabled.
 After Quit, ports 5173, 9379, and 9482 had no listeners. The disposable registry image was detached.
 The complete 37-entry canonical manifest matched after cleanup.
+
+## November 20 WU-31 React cutover
+
+The Wails run used development Vite on port 5173 and a disposable in-process
+core on port 9379. The display measured 2560×1440 logical pixels with a
+2479×1410 work area. The detached WebKit inspector reported a 1279×820 viewport
+at 2×. The second run opened the inspector with no application error entries.
+
+The real first-start run installed LiteRT-LM 0.19.2 and llama.cpp b12359,
+launched Gemma 4 E2B on LiteRT-LM CPU, and returned a first reply. Wails also
+probed the CPU backend, restarted a stopped Main runner from Chat, ran a
+text-and-PNG embedding on llama.cpp Metal, filtered and paused runner logs,
+and confirmed the cache folder change before restart. A separate home installed
+llama.cpp inside New runner and launched a healthy Qwen 3.5 0.8B Metal runner.
+
+The native account menu showed and copied the disposable key. An inline capture
+records the immediate-revocation warning with the key hidden.
+The operator confirmed Replace in an independent Wails run. The previous key
+returned HTTP 401 after confirmation. The replacement returned HTTP 200 from
+`GET /v1/models`. The reviewer hid the new key. The receipt retains status codes.
+
+The imported Gemma file matched the read-only source on a separate APFS device.
+The before and after manifests matched all 37 source entries, including
+directories. Quit stopped both shells and their runners. Vite stopped and the
+image detached. [Capture manifest](screenshots/current/README.md#november-20-react-cutover)
+
+Chromium 157 on kAI ran five cases against the embedded Linux amd64 release.
+The first reply and second launch used disposable fixtures. Both kAI services
+stayed active. The Windows amd64 and arm64 core and Wails executables built.
+Windows runtime and WebView2 inspection were unavailable.

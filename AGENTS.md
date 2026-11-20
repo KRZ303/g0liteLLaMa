@@ -7,15 +7,14 @@ Follow a nearer nested `AGENTS.md` if one is added later.
 
 `g0liteLLaMa` is a Go runner workbench. The root Go module serves the web UI,
 OpenAI-compatible `/v1/*` routes, and native `/g0litellama/v1/*` control routes.
-During the rebuild, the shipped Svelte UI lives in `web/`. The React UI lives
-in `ui/`. Set `G0LITELLAMA_UI=next` to build or run the React UI.
+The React web UI lives in `web/` and embeds in the default release.
 
 Model binaries are external artifacts. Keep them under `models/`; do not track
 them in Git.
 
 ## Web UI Boundary
 
-- Use the same web UI in the Wails v3 shell on macOS and Windows and in a browser on Linux.
+- Use the same React UI in Wails on macOS and Windows and in a browser on Linux.
 - Verify the Linux target with Playwright against the headless core and its embedded web UI.
 - The headless core also serves the web UI on macOS.
 - Design and verify landscape layouts only.
@@ -26,7 +25,7 @@ them in Git.
 - Record the logical display size, usable area, content viewport, and device scale during native verification.
 - Do not design, implement, or test mobile, portrait, tablet, or narrower layouts.
 - Live desktop verification runs the shell with `G0LITELLAMA_DESKTOP_DEV=1` against Vite on `http://127.0.0.1:5173`, with `VITE_G0LITELLAMA_ORIGIN` pointing at a fixed-port core, and inspects the platform webview inspector. Follow `docs/desktop-debugging.md`.
-- The Tauri MCP bridge and its port `9223` driver were removed. Use Codex Computer Use for native Wails accessibility inspection and inline window captures. Follow `docs/desktop-debugging.md` for the platform inspector.
+- Use Codex Computer Use for native Wails accessibility inspection and inline window captures. Follow `docs/desktop-debugging.md` for the platform inspector.
 - Agents that change visible UI MUST verify the changed state in Wails development mode on macOS or Windows.
 - Report screenshots only when captured.
 - Check `docs/screenshots/current/README.md` for each image's capture provenance. Treat Tauri and terminal captures as historical evidence.
@@ -46,7 +45,7 @@ them in Git.
 - `docs/roadmap.md` - approved work order, current status, and deferred decisions.
 - `docs/ui/target-layout.md` - target structure, wording, and behaviour of the web UI.
 - `docs/ui/rebuild-plan.md` - React rebuild decisions, query keys, units, and rules.
-- `docs/ui/current-ui.md` - inventory of the Svelte UI that the rebuild replaces.
+- `docs/ui/current-ui.md` - historical inventory of the removed Svelte UI.
 
 API changes MUST update `API.md` in the same change. This includes HTTP routes,
 WebSocket messages, action types, proxy routing, request/response schemas, and
@@ -59,6 +58,7 @@ API error behavior. API surface changes MUST also update
 - `bin/loop-factory` - repo-local spec queue CLI.
 - `factory/specs/` - Loop Factory inbox, active, and archive specs.
 - `cmd/` - Go entry points.
+- `web/` - React UI, Playwright suites, and Go embed.
 - `desktop/wails/` - Wails v3 desktop shell: window, tray, in-process core, and native commands. Separate Go module.
 - `internal/` - runtime, proxy, server, supervisor, and store code.
 - `pkg/desktopboot/` - public boot facade the shell module imports.
@@ -94,8 +94,6 @@ scripts/runtime-backend-e2e.sh
 bun run typecheck
 bun run web:test
 bun run web:e2e
-bun run ui:test
-bun run ui:e2e
 
 # Desktop shell on macOS or Windows; build web assets before the shell
 bun run web:build

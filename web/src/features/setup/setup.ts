@@ -16,9 +16,9 @@ export function setupSteps(
   runnerDone = legacySetupRunnerDone,
 ) {
   return [
-    { label: 'Install a runtime', done: candidates.some((candidate) => candidate.installed), destination: '/resources', control: 'Open Resources' },
-    { label: 'Download a model', done: snapshot?.models.some((model) => model.state === 'present') ?? false, destination: '/resources', control: 'Open Resources' },
-    { label: 'Launch a runner', done: runnerDone(snapshot?.runners ?? []), destination: '/launch', control: 'Open Launch' },
+    { label: 'Install a runtime', done: candidates.some((candidate) => candidate.installed) },
+    { label: 'Download a model', done: snapshot?.models.some((model) => model.state === 'present') ?? false },
+    { label: 'Launch a runner', done: runnerDone(snapshot?.runners ?? []) },
   ] as const;
 }
 

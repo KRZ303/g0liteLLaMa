@@ -1,0 +1,259 @@
+import { expect, type Page } from '@playwright/test';
+import type { Runner } from '../src/lib/workspace';
+import { prefix, seedBrowserSession, test } from './headless-core.fixture';
+
+const native = (origin: string, path: string) => `${origin}${prefix}${path}`;
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const runnerPicker = (page: Page) => page.getByRole('combobox', { name: 'Runner', exact: true });
+const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
+const png = { name: 'pixel.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9l8AAAAASUVORK5CYII=', 'base64') };
+
+const main: Runner = { id: 'fixture-main', runtime: 'litert', role: 'main', backend: 'cpu', modelId: 'fixture-main-model',
+  state: 'running', health: 'degraded', launch: true };
+const ranker: Runner = { ...main, id: 'fixture-ranker', role: 'reranking', runtime: 'llamacpp', modelId: 'fixture-rank-model' };
+const image: Runner = { ...ranker, id: 'fixture-embed-image', role: 'embedding', modelId: 'embeddinggemma2-gguf' };
+const text: Runner = { ...image, id: 'fixture-embed-text', modelId: 'qwen3-embedding-iq4-mungert', health: 'healthy' };
+const runnerLabel = ({ id, modelId }: Runner) => `${id} · ${modelId}`;
+
+async function routeRunners(page: Page, origin: string, runners: () => readonly Runner[]) {
+  await page.route(native(origin, '/state/runners'), (route) => route.fulfill({ json: { runners: runners() } }));
+}
+
+async function selectRunner(page: Page, runner: Runner) {
+  await runnerPicker(page).click();
+  await page.getByRole('option', { name: runnerLabel(runner), exact: true }).click();
+  await expect(runnerPicker(page)).toHaveText(runnerLabel(runner));
+}
+
+async function action(page: Page, origin: string, type: string, payload: Record<string, unknown>) {
+  const response = await page.request.post(native(origin, '/actions'), { data: { type, source: 'api', payload } });
+  expect(response.ok(), `fixture action ${type}`).toBe(true);
+  return await response.json() as { actionId: string; revision: number };
+}
+
+async function capture(page: Page, name: string) {
+  if (process.env.G0LITELLAMA_E2E_CAPTURE_TOOLS === '1') {
+    await page.screenshot({ path: test.info().outputPath(name), animations: 'disabled' });
+  }
+}
+
+test('links the three tools and presets New runner without navigating away', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await routeRunners(page, core.origin, () => []);
+  await page.goto(`${core.origin}/tools`);
+  await expect(page).toHaveURL(`${core.origin}/tools/embeddings`);
+  await expect(tab(page, 'Embeddings')).toHaveAttribute('aria-selected', 'true');
+  for (const [name, role] of [['Embeddings', 'Embedding'], ['Rerank', 'Reranking'], ['Benchmark', 'Main']]) {
+    await button(page, 'Search and run').click();
+    const palette = page.getByRole('dialog', { name: 'Command palette', exact: true });
+    await palette.getByRole('combobox', { name: 'Search commands', exact: true }).fill(name);
+    await palette.getByRole('option', { name: new RegExp(`^Tools, ${name}`) }).click();
+    const address = `${core.origin}/tools/${name.toLowerCase()}`;
+    await expect(page).toHaveURL(address);
+    await page.reload();
+    await expect(tab(page, name)).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText('No usable runner for this tool.', { exact: true })).toBeVisible();
+    await button(page, 'Launch one').click();
+    const sheet = page.getByRole('dialog', { name: 'New runner', exact: true });
+    await expect(sheet.getByRole('combobox', { name: 'Role', exact: true })).toHaveText(role);
+    await expect(page).toHaveURL(address);
+    if (name === 'Embeddings') await capture(page, 'tools-launch-embedding.png');
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+  }
+});
+
+test('embeds text and an image on a degraded runner, copies JSON, and keeps both draft and result through Chat', async ({ page, context, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: core.origin });
+  await routeRunners(page, core.origin, () => [image, text]);
+  await page.route(native(core.origin, '/models'), (route) => route.fulfill({ json: { models: [
+    { id: image.modelId, runtime: image.runtime, role: image.role, state: 'present', inputModalities: ['text', 'image', 'audio', 'video'] },
+    { id: text.modelId, runtime: text.runtime, role: text.role, state: 'present', inputModalities: ['text'] },
+  ] } }));
+  let calls = 0;
+  await page.route(native(core.origin, `/runners/${image.id}/embeddings`), async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ model: image.modelId, encoding_format: 'float', input: [{ content: [
+      { type: 'text', text: 'A fixture image' }, { type: 'image_url', image_url: { url: `data:image/png;base64,${png.buffer.toString('base64')}` } },
+    ] }] });
+    if (++calls === 1) await route.fulfill({ json: { model: image.modelId, data: [{ embedding: [0.25, -0.5, 0.125] }] } });
+  });
+
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.goto(`${core.origin}/tools`);
+  await selectRunner(page, image);
+  await expect(button(page, 'Create embedding')).toBeDisabled();
+  await page.getByRole('textbox', { name: 'Embedding text' }).fill('A fixture image');
+  const chooser = page.waitForEvent('filechooser');
+  await button(page, 'Add files').click();
+  await (await chooser).setFiles(png);
+  await button(page, 'Create embedding').click();
+  await expect(page.getByText('Created one embedding with 3 dimensions.', { exact: true })).toBeVisible();
+  await button(page, 'Copy JSON').click();
+  await expect(page.getByText('Embedding JSON copied.', { exact: true })).toBeVisible();
+  expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toEqual({ model: image.modelId, dimensions: 3, embedding: [0.25, -0.5, 0.125] });
+  await capture(page, 'tools-embedding-result.png');
+
+  await page.getByRole('link', { name: 'Chat', exact: true }).click();
+  await page.getByRole('link', { name: 'Tools', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Embedding text' })).toHaveValue('A fixture image');
+  await expect(page.getByRole('textbox', { name: 'Embedding JSON' })).toHaveValue(/"dimensions": 3/);
+  await expect(page.getByRole('list', { name: 'Selected embedding files' })).toContainText(png.name);
+  await button(page, 'Create embedding').click();
+  await button(page, 'Cancel').click();
+  await expect(page.getByText('Embedding request cancelled.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Embedding JSON' })).toHaveValue(/"dimensions": 3/);
+
+  await selectRunner(page, text);
+  await expect(page.getByRole('alert').filter({ hasText: 'pixel.png: the selected model does not support image input.' })).toBeVisible();
+  await expect(button(page, 'Create embedding')).toBeDisabled();
+  await expect(button(page, 'Add files')).toBeDisabled();
+  await capture(page, 'tools-embedding-file-check.png');
+  await button(page, 'Clear files').click();
+  await expect(button(page, 'Create embedding')).toBeEnabled();
+  expect(pageErrors).toEqual([]);
+});
+
+test('shows ranked documents for a dedicated or Main runner and reports a failure in place', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await routeRunners(page, core.origin, () => [ranker, main]);
+  const documents = ['First document', 'Second document', 'Third document'];
+  for (const runner of [ranker, main]) {
+    await page.route(native(core.origin, `/runners/${runner.id}/rerank`), (route) => {
+      expect(route.request().postDataJSON()).toEqual({ model: runner.modelId, query: 'Find a relevant document', documents, top_n: 3 });
+      return route.fulfill({ json: { results: [{ index: 0, relevance_score: 0.5 }, { index: 2, relevance_score: 0.9 }, { index: 1, relevance_score: 0.2 }] } });
+    });
+  }
+  await page.goto(`${core.origin}/tools/rerank`);
+  await expect(button(page, 'Rerank')).toBeDisabled();
+  await page.getByRole('textbox', { name: 'Query', exact: true }).fill('Find a relevant document');
+  await page.getByRole('textbox', { name: 'Document 1', exact: true }).fill(documents[0]);
+  await expect(button(page, 'Rerank')).toBeDisabled();
+  await page.getByRole('textbox', { name: 'Document 2', exact: true }).fill(documents[1]);
+  await button(page, 'Add document').click();
+  await page.getByRole('textbox', { name: 'Document 3', exact: true }).fill(documents[2]);
+  await page.getByRole('spinbutton', { name: 'Top N (optional)' }).fill('3');
+  await selectRunner(page, ranker);
+  await button(page, 'Rerank').click();
+  const rows = page.getByRole('table', { name: 'Ranking result' }).locator('tbody tr');
+  await expect(rows).toHaveCount(3);
+  expect(await rows.locator('td').allTextContents()).toEqual(['1', documents[2], '3', '0.9', '2', documents[0], '1', '0.5', '3', documents[1], '2', '0.2']);
+  await capture(page, 'tools-rerank-result.png');
+  await selectRunner(page, main);
+  const mainResponse = page.waitForResponse(native(core.origin, `/runners/${main.id}/rerank`));
+  await button(page, 'Rerank').click();
+  expect((await mainResponse).ok()).toBe(true);
+  await expect(rows).toHaveCount(3);
+  await tab(page, 'Benchmark').click();
+  await tab(page, 'Rerank').click();
+  await expect(page.getByRole('textbox', { name: 'Document 3', exact: true })).toHaveValue(documents[2]);
+  await expect(rows).toHaveCount(3);
+
+  await page.route(native(core.origin, `/runners/${main.id}/rerank`), (route) =>
+    route.fulfill({ status: 502, json: { error: { message: 'Fixture runner did not rank the documents.' } } }));
+  await button(page, 'Rerank').click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Fixture runner did not rank the documents.' })).toBeVisible();
+  await expect(rows).toHaveCount(3);
+});
+
+test('keeps the Benchmark runner when the new role still supports it', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const secondMain = { ...main, id: 'fixture-main-second' };
+  await routeRunners(page, core.origin, () => [main, secondMain, image]);
+  await page.goto(`${core.origin}/tools/benchmark`);
+  await expect(runnerPicker(page)).toHaveText(runnerLabel(main));
+  await selectRunner(page, secondMain);
+  const role = page.getByLabel('Role', { exact: true });
+  await role.selectOption('reranking');
+  await expect(runnerPicker(page)).toHaveText(runnerLabel(secondMain));
+  await role.selectOption('embedding');
+  await expect(runnerPicker(page)).toHaveText(runnerLabel(image));
+
+  const task = { id: 'wu29-role-report', kind: 'benchmark', status: 'completed' };
+  const saved = { task, result: { taskId: task.id, report: {
+    runnerId: secondMain.id, role: 'main', durationMs: 24, throughput: 50, throughputUnit: 'docs/s',
+    p50Ms: 12, p95Ms: 24, hitAt1: 1, recallAt3: 1, mrr: 1, ndcgAt10: 1,
+    cases: [{ query: 'Fixture query', relevantDocument: 0, rank: 1 }],
+  } } };
+  await page.route(native(core.origin, '/benchmarks'), (route) => route.fulfill({ json: saved }));
+  await page.route(native(core.origin, `/benchmarks/${task.id}`), (route) => route.fulfill({ json: saved }));
+  await page.route(native(core.origin, `/tasks/${task.id}`), (route) => route.fulfill({ json: task }));
+  await page.reload();
+  await expect(runnerPicker(page)).toHaveText(runnerLabel(secondMain));
+  await role.selectOption('reranking');
+  await expect(runnerPicker(page)).toHaveText(runnerLabel(secondMain));
+});
+
+test('tracks Benchmark progress, all ranks, a stopped runner, server errors, and cancellation', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  let runners = [main, ranker];
+  await routeRunners(page, core.origin, () => runners);
+  let run = 0;
+  const taskId = () => `wu29-benchmark-${run}`;
+  const reason = 'Fixture could not compare document six.';
+  const cases = Array.from({ length: 13 }, (_, index) => ({ query: `Fixture query ${index + 1}`, relevantDocument: index, rank: index + 1 }));
+  await page.route(native(core.origin, '/benchmarks'), async (route) => {
+    if (route.request().method() === 'GET') return route.continue();
+    ++run;
+    const id = taskId();
+    expect(route.request().postDataJSON()).toEqual({ runnerId: main.id, role: 'main' });
+    const accepted = await action(page, core.origin, 'task:create', { taskId: id, kind: 'runnerStart', statePath: 'benchmarks.current', status: 'running' });
+    await action(page, core.origin, 'task:progress', { taskId: id, progress: { percent: 42, message: 'Ranking fixture queries' } });
+    return route.fulfill({ status: 202, json: { ...accepted, taskId: id } });
+  });
+  // The public action route reserves the benchmark kind for the real benchmark operation.
+  await page.route(native(core.origin, '/tasks/wu29-benchmark-*'), async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    return route.fulfill({ response, json: { ...await response.json(), kind: 'benchmark' } });
+  });
+  await page.route(native(core.origin, '/benchmarks/wu29-benchmark-1'), (route) => route.fulfill({ json: { result: {
+    taskId: 'wu29-benchmark-1', report: { runnerId: main.id, role: 'main', durationMs: 1250, throughput: 13, throughputUnit: 'documents/s',
+      p50Ms: 12, p95Ms: 36, hitAt1: 0.957, recallAt3: 1, mrr: 0.88, ndcgAt10: 0.93, cases },
+  } } }));
+
+  await page.goto(`${core.origin}/tools/benchmark`);
+  await expect(page.getByRole('heading', { name: 'Benchmark guide', exact: true })).toBeVisible();
+  await selectRunner(page, main);
+  await button(page, 'Run benchmark').click();
+  await expect(page.getByRole('progressbar')).toHaveAttribute('value', '42');
+  await expect(button(page, 'Cancel')).toBeEnabled();
+  await capture(page, 'tools-benchmark-progress.png');
+  await tab(page, 'Embeddings').click();
+  await action(page, core.origin, 'task:complete', { taskId: taskId(), summary: 'Fixture complete' });
+  await tab(page, 'Benchmark').click();
+  await expect(page.getByRole('heading', { name: 'Benchmark metrics' })).toBeVisible();
+  await expect(page.getByText('0.957', { exact: true })).toBeVisible();
+  const ranks = page.getByRole('table', { name: 'Per-query relevant ranks' });
+  await expect(ranks.locator('tbody tr')).toHaveCount(13);
+  await capture(page, 'tools-benchmark-result.png');
+  await button(page, 'Rank').click();
+  await expect(ranks.locator('tbody tr').first()).toContainText('Fixture query 13');
+  await page.getByRole('textbox', { name: 'Filter', exact: true }).fill('query 13');
+  await expect(ranks.locator('tbody tr')).toHaveCount(1);
+  await tab(page, 'Rerank').click();
+  await tab(page, 'Benchmark').click();
+  await expect(page.getByRole('textbox', { name: 'Filter', exact: true })).toHaveValue('query 13');
+
+  await button(page, 'Run benchmark').click();
+  await expect(page.getByRole('progressbar')).toHaveAttribute('value', '42');
+  await action(page, core.origin, 'task:fail', { taskId: taskId(), error: reason });
+  await expect(page.getByRole('alert').filter({ hasText: reason })).toHaveText(reason);
+  await expect(ranks.getByText('Fixture query 13', { exact: true })).toBeVisible();
+
+  await button(page, 'Run benchmark').click();
+  await expect(page.getByRole('progressbar')).toHaveAttribute('value', '42');
+  const cancelled = page.waitForResponse(native(core.origin, `/tasks/${taskId()}/cancel`));
+  await button(page, 'Cancel').click();
+  expect((await cancelled).ok()).toBe(true);
+  await expect(page.getByText('Benchmark cancelled.', { exact: true })).toBeVisible();
+
+  runners = [{ ...main, state: 'stopped' }, ranker];
+  const registryEvent = await page.request.post(native(core.origin, '/runners'), { data: {
+    id: 'wu29-registry-fixture', runtime: 'llamacpp', role: 'main', backend: 'cpu', launch: false, upstream: core.origin,
+  } });
+  expect(registryEvent.status()).toBe(201);
+  await expect(page.getByText(`${main.id} is not running.`, { exact: true })).toBeVisible();
+  await expect(ranks.getByText('Fixture query 13', { exact: true })).toBeVisible();
+});

@@ -48,7 +48,7 @@ server invalidates the session when the core stops. Restarting the shell creates
 a new token. The initial document can use its cached bearer token; subsequent
 documents use the HttpOnly cookie.
 
-The System page shows the username and OpenAI API address. Its Account section changes the password and manages the API key.
+Settings, Account and API key shows the username and API address. Change the password and manage the key there.
 Changing the password ends browser login sessions. The desktop window keeps its handoff session.
 
 ## Native commands
@@ -56,8 +56,8 @@ Changing the password ends browser login sessions. The desktop window keeps its 
 The page cannot use Wails bindings or shell IPC, because it is served by the
 core origin. Native commands are therefore ordinary authenticated core routes.
 The core registers them in desktop mode with a `NativeHost`. The headless
-core returns `404` for both routes. In the browser, type storage paths in Setup
-or Resources. The Wails app offers Browse and Quit.
+core returns `404` for both routes. In a browser, type paths in Settings, Storage.
+The Wails app offers Choose and Quit.
 
 | Command | Route | Response |
 | --- | --- | --- |
@@ -218,7 +218,7 @@ because Vite supplies the UI, so no prior `web/dist` is required.
 See [desktop acceptance](desktop-acceptance.md) for tested bundles and installed
 runtime evidence.
 
-Application data stays outside the program files. Choose the folders in Setup or Resources.
+Application data stays outside the program files. Open Settings, Storage to choose the folders.
 See [Storage](../README.md#storage) for default paths and overrides.
 Replacing the executables preserves the application data.
 

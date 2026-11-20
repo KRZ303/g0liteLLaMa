@@ -2,7 +2,7 @@ import babelParser from '@babel/eslint-parser';
 import reactHooks from 'eslint-plugin-react-hooks';
 
 export default [{
-  files: ['ui/src/**/*.{ts,tsx}'],
+  files: ['web/src/**/*.{ts,tsx}'],
   languageOptions: {
     parser: babelParser,
     parserOptions: {

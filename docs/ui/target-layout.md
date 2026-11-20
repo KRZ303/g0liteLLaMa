@@ -2,7 +2,7 @@
 
 This document defines the target structure, wording and behaviour of the g0liteLLaMa web UI.
 I accepted it on November 19 as the reference for the UI rebuild.
-WU-24 to WU-27 built the frame, Runners, the New runner panel, and Chat in the React UI. The other screens are not built yet.
+WU-31 made this React layout the default on November 20, 2026.
 
 - Use this file as the reference. `target-layout.html` shows the same content with wireframes.
 - When the two files differ, this file is correct.

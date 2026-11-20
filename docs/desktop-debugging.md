@@ -17,7 +17,7 @@ Run from the repository root:
 
 ```bash
 bun install --frozen-lockfile
-bun run web:e2e --project=headless-core
+bun run web:e2e
 ```
 
 Playwright builds a release core, creates a disposable account, and signs in. To reuse
@@ -25,15 +25,15 @@ a current release build, run:
 
 ```bash
 scripts/build-release.sh dist
-G0LITELLAMA_E2E_RELEASE_DIR=dist bun run web:e2e --project=headless-core
+G0LITELLAMA_E2E_RELEASE_DIR=dist bun run web:e2e
 ```
 
-Open Resources, type an absolute model folder path, and select Save next start.
-Confirm the saved value. Check that Browse and Quit are absent. Record the
+Open Settings, Storage. Type an absolute path to a disposable model folder.
+Select Save model folder. Confirm the saved value and the core restart instruction. Record the
 browser, viewport, scale, and release build in the capture receipt.
 
 Capture the empty Sign in form before entering credentials. Sign in with the disposable account.
-Open System and capture Account with the key hidden. Keep credential traces, video, and failure captures disabled.
+Open Settings, Account and API key. Capture the page with the key hidden. Keep credential traces, video, and failure captures disabled.
 
 ## Start development
 
@@ -74,9 +74,8 @@ arbitrary shell deadline, and native Quit remains available during startup.
 ### Verify the React foundation
 
 Set `G0LITELLAMA_HOME` to a new disposable directory.
-Run `G0LITELLAMA_UI=next bun run desktop:dev` to select React on macOS.
-If you run the processes separately, use `bun run ui:dev` in place of
-`bun run web:dev` with the same fixed core origin.
+Run `bun run desktop:dev` on macOS.
+If you run the processes separately, use `bun run web:dev` with the same fixed core origin.
 Open the WebKit inspector with the macOS procedure below.
 Confirm that the document has the `react` UI marker.
 Record the work area, viewport, and device scale.
@@ -91,8 +90,8 @@ Record the work area, viewport, and device scale.
 8. Confirm that the authenticated frame returns.
 9. Quit and confirm that the core listener exits.
 
-For a theme comparison, capture the same gate and frame with each build.
-Use dark and light browser contexts for the embedded release comparison.
+For a theme comparison, build the Svelte reference from a disposable snapshot of `425feddde854`.
+Capture the same gate and frame in both releases. Use dark and light browser contexts.
 Record browser and native capture provenance separately.
 
 ### Verify the React shell
@@ -156,7 +155,7 @@ To verify the review repairs, keep Activity open.
 8. Select the cancellation event. Confirm its revision and payload. Capture the event list.
 
 For oversized history, use the session and task requests from the
-[Playwright fixture](../ui/e2e/shell.spec.ts) named
+[Playwright fixture](../web/e2e/shell.spec.ts) named
 `keeps later history when a persisted event exceeds the browser limit`.
 Send the requests to the disposable Wails core before reloading the webview.
 Keep Activity open on Tasks and events. Confirm that the task creation
@@ -164,14 +163,13 @@ event appears and the oversized event is omitted before any further write.
 Check that the startup snapshot used one state request. Send a task progress
 action and confirm that the live stream shows the new event and progress.
 
-Use `bun run ui:e2e` for log delivery, connection failures, and browser sign-out.
+Use `bun run web:e2e` for log delivery, connection failures, and browser sign-out.
 Playwright supplies the log and fault fixtures. It also stops and restarts a disposable release core.
 
 ### Verify React Runners and New runner
 
-Use the React Wails development shell and the platform inspector. Set
-`G0LITELLAMA_UI=next` when using `desktop.sh`. For a separate Vite process,
-run `bun run ui:dev` with `VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379`.
+Use the Wails development shell and the platform inspector. For a separate Vite process,
+run `bun run web:dev` with `VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379`.
 Give the core a disposable process home, application home, database, runtime
 folder, and caches. Point the disposable bootstrap config at the model folder
 that already holds the catalog model. Use that folder read-only.
@@ -444,7 +442,7 @@ Keep their evidence distinct from the native first message.
 5. Confirm the inspector belongs to the running Wails window.
 6. Inspect the console, network requests, and changed UI state.
 7. Reload the webview and confirm that the service reconnects.
-8. Open Resources and verify that Browse remains available after reload.
+8. Open Settings, Storage and verify that Choose remains available after reload.
 9. Open the tray menu and verify that Quit remains available.
 
 The initial URL fragment is stripped before API consumers start. The page posts
@@ -458,7 +456,7 @@ Keep the token out of browser storage, query strings, and logs.
 Start Wails and Vite with a new disposable application home. Use the platform inspector to check the settled viewport.
 Capture the empty Create account form as `wails-create-account`. Confirm the workspace is absent.
 Close the inspector before entering credentials. Create a disposable account.
-Open System. Capture the Account section as `wails-account`, with the API key hidden.
+Open Settings, Account and API key. Capture the section as `wails-account`, with the API key hidden.
 Open Change password and capture its empty fields as `wails-account-password`. Close the form.
 Quit the shell, then start it again with the same application home. Confirm the workspace opens without signing in.
 Keep the key and password out of screenshots, inspector output, and the capture receipt.
@@ -468,13 +466,13 @@ Open Change password and capture the same hint next to New password. Keep both f
 ### Verify native Setup
 
 Start Wails and Vite with a fresh application home. Create a disposable account.
-Confirm that Setup opens with five storage cards, three checks, and three open steps.
+Confirm that Setup opens with a folder link, checks, and three open steps.
 Capture the settled page as `wails-setup-first-start`.
-Save a disposable model folder. Confirm that the current path and saved path differ.
+Open Change folders. Save a disposable folder. Confirm that the current path and saved path differ.
 Capture `wails-setup-restart` with Restart required, Quit, and “Start the app again to apply.”
 Select Quit. Restart the shell and confirm that the saved folder is current.
-With an installed runtime, a catalog model, and a runner, confirm that Dashboard opens after restart.
-Open Setup from the navigation and confirm that all three steps are done.
+With an installed runtime, a catalog model, and a runner, confirm that Runners opens after restart.
+Open Setup from Settings, Maintenance. Confirm that all three steps are done.
 
 ### Verify native recommended setup
 
@@ -482,8 +480,8 @@ Start Wails and Vite with a disposable home and runtime folder. Omit `uv` from t
 Open Setup. Scroll to Checks and Recommended.
 Confirm the `uv` state, the recommended runtimes and models, and the available Install recommended button.
 Capture the section as `wails-setup-recommended` before starting downloads.
-Open Resources. Confirm the Recommended labels on the runtime candidates.
-Capture the Runtimes cards as `wails-resources-recommended`.
+Open Library, Runtimes. Confirm the Recommended labels on the runtime candidates.
+Capture the Runtimes cards as `wails-library-recommended`.
 
 On macOS, the normal development webview context menu exposes Reload. Safari
 can inspect an inspectable webview. To open the local Wails inspector on
@@ -509,7 +507,7 @@ fresh accessibility tree. Use `getScreenshot()` to capture the native window.
 Use `getAXStateAndScreenshot()` when both forms of evidence help.
 
 For a retained page PNG, open the native WebKit inspector's Elements tab.
-Select `#app > .aurora` for React or `.app-shell` for Svelte.
+Select `#app > .aurora`.
 Use the element's Capture Screenshot action. Select `body` to include a portaled dialog or sheet.
 Save the PNG under `docs/screenshots/current/` with an explicit `wails-` prefix.
 This captures the native webview surface without native window chrome.
@@ -517,7 +515,7 @@ Inspect the saved file and record its dimensions separately from the viewport.
 Use Computer Use's window screenshot for native chrome and transient dialogs.
 
 Capture each changed page or significant component state after it settles.
-The stable coverage includes Dashboard, Resources, the directory dialog,
+The stable coverage includes Runners, Library, the directory dialog,
 authenticated reload, close-to-hide, tray Show/Hide, second-instance focus,
 and explicit Quit. Record the action and expected visible result for each
 capture. Inspect the platform inspector for viewport dimensions and console
@@ -542,15 +540,14 @@ Set `G0LITELLAMA_DB_PATH` and `RUNTIME_BACKEND_CONFIG` before starting the devel
 Preserve the actual model, runtime selection, and registry link.
 Verify that the registered main model resolves to the configured canonical file before probing.
 
-1. Open System and scroll to Backend probes.
-2. Capture the description and both available action buttons.
-3. Select Run probes and capture the running task and Cancel probe control.
-4. Wait for completion and confirm fresh CPU/GPU evidence in the readiness matrix.
-5. Select Run and mark failed and confirm the same managed checks complete.
-6. Check the inspector console and reload the authenticated service.
-7. Capture the completed task and CPU/GPU readiness.
+1. Open Library, Runtimes and find the LiteRT-LM CPU and GPU rows.
+2. Select Probe on one row. Capture the running task and Cancel control.
+3. Wait for completion. Expand Evidence and recovery and capture the result.
+4. Repeat for the other backend.
+5. Check the inspector console and reload the authenticated service.
+6. Capture the completed task and both backend rows.
 
-Use stable state names `wails-system-managed-probes-idle`, `wails-system-managed-probes-running`, and `wails-system-managed-probes-completed`.
+Use stable state names `wails-library-probes-idle`, `wails-library-probe-running`, and `wails-library-probe-completed`.
 Record inline captures separately from exported PNG files.
 The [November 7 receipt](managed-probe-button-20261107.md) records the actual completed observations.
 

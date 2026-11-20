@@ -107,7 +107,7 @@ if [[ -x "$core" ]]; then
 fi
 
 cd "$repo_root"
-if [[ ! -f web/dist/index.html ]]; then
+if [[ ! -f web/dist/index.html ]] || ! grep -Fq '<meta name="g0litellama-ui" content="react"' web/dist/index.html; then
   bun install --frozen-lockfile
   bun run web:build
 fi
