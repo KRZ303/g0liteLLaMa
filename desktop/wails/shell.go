@@ -168,9 +168,10 @@ func (s *shell) buildTray() {
 func (s *shell) runCore() {
 	s.coreOnce.Do(func() {
 		config := desktopboot.Config{
-			DevOrigin:  s.devOrigin,
-			NativeHost: s,
-			OnReady:    s.onReady,
+			ImportModel: true,
+			DevOrigin:   s.devOrigin,
+			NativeHost:  s,
+			OnReady:     s.onReady,
 		}
 		err := desktopboot.Run(s.ctx, config)
 		s.finishCore()

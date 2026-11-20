@@ -2449,7 +2449,7 @@ Proxy route errors:
 - `508` when the resolved target is this server itself.
 - `401` with an OpenAI-compatible error when the request has neither a valid API key nor a session.
 - `400` when a request reaches the HTTP or WebSocket proxy and its cleaned, decoded path falls outside `/v1`. The proxy rejects it before contacting the runner.
-- Otherwise proxied upstream status, headers, and body are preserved.
+- Otherwise the core preserves upstream status, headers, and body subject to the CORS policy below.
 
 ## CORS
 
@@ -2479,6 +2479,7 @@ Access-Control-Allow-Methods: GET,POST,PATCH,DELETE,OPTIONS
 
 Allowed origins are normalized without trailing slashes. Requests without an
 `Origin` header do not receive CORS allow headers.
+The core removes all `Access-Control-*` headers from proxied runner responses.
 
 The desktop shell adds its configured Vite origin only in `G0LITELLAMA_DESKTOP_DEV` mode.
 Use the same host literal for Vite and the desktop core so the webview sends the session cookie.

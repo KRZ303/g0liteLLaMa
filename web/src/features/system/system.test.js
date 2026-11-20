@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { backendProbeTask, readinessCounts, setOverride, startProbe } from './system';
+import { backendEvidence, backendProbeTask, canProbeBackend, hasBackendOverride, readinessCounts, setOverride, startBackendProbe, startProbe } from './system';
 
 /** @returns {import('../../lib/api').ApiClient} */
 const api = (calls) => ({
@@ -30,6 +30,27 @@ describe('system workspace contracts', () => {
       });
     });
   }
+
+  test('Library probes one supported backend without markFailed', async () => {
+    const calls = [];
+    for (const backend of ['cpu', 'gpu']) {
+      const entry = { runtime: 'litert', backend };
+      if (!canProbeBackend(entry)) throw new Error(`Expected a managed backend: ${backend}`);
+      await startBackendProbe(api(calls), entry);
+      expect(JSON.parse(calls.at(-1).init.body)).toEqual({ managed: [entry] });
+    }
+    expect(canProbeBackend({ runtime: 'litert', backend: 'npu' })).toBe(false);
+    expect(canProbeBackend({ runtime: 'llamacpp', backend: 'cpu' })).toBe(false);
+  });
+
+  test('keeps backend detection, probe details, sources, and override status distinct', () => {
+    const backend = { reason: 'Detected reason', sources: ['hardware', 'probe'], doctorMessages: ['Install driver'], detectedDetail: '', probeDetail: '', operatorOverride: '' };
+    expect(backendEvidence(backend)).toEqual({ detected: 'Detected reason', probe: 'No probe evidence', sources: 'hardware, probe', messages: ['Install driver'] });
+    expect(backendEvidence({ ...backend, detectedDetail: 'System evidence', probeDetail: 'Probe passed' })).toMatchObject({ detected: 'System evidence', probe: 'Probe passed' });
+    expect(hasBackendOverride(backend)).toBe(false);
+    expect(hasBackendOverride({ ...backend, operatorOverride: 'default' })).toBe(false);
+    expect(hasBackendOverride({ ...backend, operatorOverride: 'disabled' })).toBe(true);
+  });
 
   test('the shared probe task projection selects the latest cancellable task', () => {
     const tasks = [

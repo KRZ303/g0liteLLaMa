@@ -17,6 +17,126 @@ evidence until each is replaced by an identified Wails capture.
 Use screenshots from Playwright and the release-built core for the browser target.
 Use live Wails captures for the macOS and Windows app.
 
+## November 20 React Library prerequisites
+
+- `wails-react-checked-controls-dark`. Open the Reranking launch panel. Select the model radio and keep automatic port selection checked.
+- `wails-react-checked-controls-light`. Cycle to the light theme. Reopen the same panel and capture both checked controls.
+- `wails-react-chat-message-focus`. Open a disposable Chat session and focus Message.
+
+Computer Use captured these states inline on macOS arm64. Vite served React
+on port 5173 and Wails held the disposable core on port 9379. The display measured
+2560×1440 logical pixels with a 2479×1410 work area. The detached WebKit inspector
+reported a 1279×820 content viewport at 2× scale. No native PNG was exported.
+
+## November 20 React Library
+
+- `wails-react-library-models`. Open Library. Capture the missing default count, filters, catalog, and row actions.
+- `wails-react-library-download-source`. Filter for `reranker`. Open Download source and capture the empty URL field.
+- `wails-react-library-runtimes`. Open Runtimes. Capture the hardware line and the runtime cards.
+- `wails-react-library-backend-evidence`. Expand LiteRT-LM CPU evidence. Capture the reason, source, and probe result.
+- `wails-react-library-override`. Force off the disposable LiteRT-LM CPU backend and open Override. Capture all three choices.
+
+Computer Use captured these states inline in the macOS arm64 Wails development
+shell. Vite served React on port 5173. The disposable core listened on port
+9379. The display measured 2560×1440 logical pixels with a 2479×1410 work area.
+The detached inspector measured 1279×820 content pixels at 2× scale.
+Chromium captured the install task, backend results, model catalog, and delete
+confirmation at 1920×1080 and 1× scale from release fixtures. No native PNG was exported.
+
+## November 20 React Tools
+
+- `wails-react-tools-launch`. Select Launch one from Embeddings. Capture the sheet with Role set to Embedding.
+- `wails-react-tools-embeddings`. Add the disposable PNG and text. Capture the file, dimensions, and vector.
+- `wails-react-tools-file-check`. Switch to the text-only runner. Capture the file error and retained vector.
+- `wails-react-tools-rerank`. Submit three documents to the Main fixture. Capture scores and original positions.
+- `wails-react-tools-benchmark`. Open Benchmark. Capture the fixture report, metrics, and per-query ranks.
+- `wails-react-tools-guide`. Reload Benchmark. Capture the guide and Connected with the same tab selected.
+- `wails-react-tools-benchmark-role`. Add a second Main runner to the fixture. Select it in Benchmark, then change Role to Reranking. Capture the retained runner.
+
+Computer Use captured these states inline in macOS arm64 Wails development mode.
+Vite served React on port 5173 and the disposable core listened on port 9379.
+The display measured 2560×1440 logical pixels and 5120×2880 physical pixels.
+The usable bounds were (81, 30, 2479, 1410). The detached WebKit inspector measured
+a 1279×820 content viewport at 2× scale without horizontal document overflow.
+The capture included native chrome. The inference and report values came from a
+WebKit fixture. No native PNG was exported. [Native reproduction](../../desktop-debugging.md#verify-react-tools)
+
+## November 20 React Settings and Setup
+
+Computer Use captured the native Wails window inline on macOS arm64.
+React Vite served port 5173 and the disposable core served port 9379.
+WebKit reported a 1279×820 viewport at 2× on a 2560×1440 display.
+The work area measured 2479×1410 logical pixels.
+
+Captures include the Setup count of three, running install rows, the Quit and API key confirmations, Appearance, Factory Reset, About, and the first Chat reply.
+The reply used real LiteRT-LM 0.19.2 and Gemma 4 E2B on CPU.
+The capture of the key confirmation kept the key hidden.
+The repair capture shows real launch progress, one open rail check, and both remaining steps Open.
+The cold restart captures show the restored runner on Runners and disabled Setup controls after reopening from Maintenance.
+No repository PNG was exported for WU-30.
+
+[Reproduce the native captures](../../desktop-debugging.md#verify-react-settings-and-setup)
+
+## November 19 React Runners
+
+- `wails-react-runners-empty`. Open Runners with no runner. Capture the three routes and the empty list.
+- `wails-react-new-runner-panel`. Open New runner and choose a downloaded model. Capture the selected model and runtime.
+- `wails-react-runners-detail`. Launch the runner. Capture the Main route and the selected healthy runner.
+- `wails-react-runners-stop`. Select Stop for the Main runner. Capture the dialog that names the role.
+
+Computer Use captured these states inline on macOS arm64 with a live Wails
+development shell. No native PNG was exported. The display measured 2560×1440
+logical pixels and 5120×2880 physical pixels. WebKit measured a 2479×1410 work
+area and 1279×820 content viewport at 2× scale.
+[Native reproduction](../../desktop-debugging.md#verify-react-runners-and-new-runner)
+
+## November 19 React Chat
+
+- `wails-react-chat-reply`. Send a short message to the Main runner. Capture the final reply and Generation panel.
+- `wails-react-chat-stopped`. Stop the runner and return to Chat. Capture the banner with Start and Launch another.
+- `wails-react-chat-clear`. Select Clear. Capture the confirmation with Cancel focused.
+
+Computer Use captured these states inline on macOS arm64 in Wails development
+mode. No native PNG was exported. The display measured 2560×1440 logical pixels
+and 5120×2880 physical pixels. WebKit measured a 2479×1410 work area and a
+1279×820 content viewport at 2× scale.
+[Native reproduction](../../desktop-debugging.md#verify-react-chat)
+
+## November 19 React corrections
+
+- `wails-react-chat-llama-reply`. Send a short message to the healthy llama.cpp Main runner. Capture the final reply.
+- `wails-react-chat-activity-logs`. Restart the disposable shell. Open Chat and Activity Logs. Capture the saved reply and log filters.
+- `wails-react-runner-health-missing`. Open the restored runner's Overview before starting it. Capture Health check with Not reported.
+- `wails-react-missing-embedding-model`. Switch the Embedding draft to LiteRT-LM with an empty model folder. Capture the missing model and its Download control.
+
+Computer Use captured these states inline from Wails on macOS arm64. The display
+measured 2560×1440 logical pixels and 5120×2880 physical pixels. The work area
+measured 2479×1410. The WebKit viewport measured 1279×820 at 2× scale. The
+window captures included native chrome. No PNG was exported.
+[Native reproduction](../../desktop-debugging.md#verify-the-react-corrections)
+
+## November 20 React styling
+
+- `wails-react-styling-runners`. Capture Runners with a healthy Main runner selected and Overview open.
+- `wails-react-styling-new-runner`. Capture the Sheet with the model radios and Runtime picker visible.
+- `wails-react-styling-chat`. Capture a completed reply with the Message field and Generation controls visible.
+- `wails-react-styling-activity`. Open Activity on Chat. Capture Tasks and events with the completed runner start.
+- `wails-react-styling-palette`. Open the command palette with Cmd K. Capture the search field and options.
+- `wails-react-styling-sign-in`. End the disposable webview session. Capture Sign in with both fields empty.
+
+Computer Use captured all six states inline in Wails development mode on macOS
+arm64. Vite served React on port 5173. The disposable core listened on port 9379.
+The display measured 2560×1440 logical pixels. The work area measured 2479×1410.
+The WebKit content viewport measured 1279×820 at 2× scale. No native PNG was exported.
+The separate before and after PNGs came from Chromium and embedded release cores.
+[Native reproduction](../../desktop-debugging.md#verify-the-react-styling-migration)
+
+The review repair has three additional inline Wails states at the same viewport.
+
+- `wails-react-styling-sort`. Focus Name and press Enter. Capture the descending marker.
+- `wails-react-styling-draft`. Reselect Backend. Capture Offload all and the context override.
+- `wails-react-styling-thinking`. Open the Thinking disclosure. Capture the reasoning in the disposable transcript fixture.
+
 ## November 19 password policy
 
 Computer Use captured `wails-create-account-password-hint` and `wails-change-password-hint` inline with empty password fields.

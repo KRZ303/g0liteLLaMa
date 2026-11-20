@@ -1,8 +1,13 @@
+import { ApiError, type ApiClient } from '../../lib/api/client';
+import { streamLines, streamingFetch } from '../../lib/api/stream';
 import type { Runner } from '../../lib/workspace';
+import { runnerUsable } from '../runners/runners';
 
 export const MAX_CHAT_MESSAGES = 500;
 export const CHAT_PAINT_INTERVAL_MS = 50;
 export const CHAT_PERSIST_INTERVAL_MS = 300;
+export const CHAT_SETTINGS_SAVE_DELAY_MS = 300;
+export const CHAT_SETTINGS_RETRY_DELAY_MS = 1000;
 
 export type ChatMessageStatus = 'final' | 'partial' | 'interrupted' | 'error';
 
@@ -43,6 +48,110 @@ export interface ChatState {
   version: number;
   activeSessionId: string;
   sessions: Record<string, ChatSession>;
+}
+
+export type ChatPatch = Record<string, unknown>;
+
+export function createChatPatchQueue() {
+  type Save = (patch: ChatPatch) => Promise<void>;
+  interface SaveEntry {
+    patch: ChatPatch;
+    save: Save;
+    retryable: Set<string>;
+    timer: ReturnType<typeof setTimeout>;
+    done?: Promise<void>;
+  }
+  const pending = new Map<string, SaveEntry>();
+  const inFlight = new Map<string, Set<SaveEntry>>();
+  let cancelled = false;
+
+  function arm(id: string, patch: ChatPatch, save: Save, retryable: Set<string>, delay: number) {
+    clearTimeout(pending.get(id)?.timer);
+    const timer = setTimeout(() => { void flush(id).catch(() => undefined); }, delay);
+    pending.set(id, { patch, save, retryable, timer });
+  }
+
+  function supersede(id: string, ...fields: string[]) {
+    for (const entry of inFlight.get(id) ?? []) {
+      for (const field of fields) entry.retryable.delete(field);
+    }
+    const queued = pending.get(id);
+    if (!queued) return;
+    for (const field of fields) {
+      queued.retryable.delete(field);
+      delete queued.patch[field];
+    }
+    if (!Object.keys(queued.patch).length) {
+      clearTimeout(queued.timer);
+      pending.delete(id);
+    }
+  }
+
+  function schedule(id: string, patch: ChatPatch, save: Save) {
+    if (cancelled) return;
+    const fields = Object.keys(patch);
+    supersede(id, ...fields);
+    const queued = pending.get(id);
+    arm(id, { ...queued?.patch, ...patch }, save, new Set([...(queued?.retryable ?? []), ...fields]), CHAT_SETTINGS_SAVE_DELAY_MS);
+  }
+
+  function discard(id: string) {
+    clearTimeout(pending.get(id)?.timer);
+    pending.delete(id);
+    inFlight.delete(id);
+  }
+
+  async function flush(id: string) {
+    const queued = pending.get(id);
+    if (!queued) return;
+    clearTimeout(queued.timer);
+    pending.delete(id);
+    const active = inFlight.get(id) ?? new Set<SaveEntry>();
+    active.add(queued);
+    inFlight.set(id, active);
+    queued.done = save(id, queued, active);
+    await queued.done;
+  }
+
+  async function save(id: string, queued: SaveEntry, active: Set<SaveEntry>) {
+    try {
+      await queued.save(queued.patch);
+    } catch (error) {
+      if (inFlight.get(id) === active && queued.retryable.size) {
+        const failed = Object.fromEntries([...queued.retryable].map((field) => [field, queued.patch[field]]));
+        const newer = pending.get(id);
+        if (newer) newer.patch = { ...failed, ...newer.patch };
+        else arm(id, failed, queued.save, new Set(), CHAT_SETTINGS_RETRY_DELAY_MS);
+      }
+      throw error;
+    } finally {
+      active.delete(queued);
+      if (!active.size && inFlight.get(id) === active) inFlight.delete(id);
+    }
+  }
+
+  async function settle(id: string) {
+    while (pending.has(id) || inFlight.has(id)) {
+      const saves = [...inFlight.get(id) ?? []].map(({ done }) => done);
+      if (pending.has(id)) saves.push(flush(id));
+      await Promise.allSettled(saves);
+    }
+  }
+
+  return {
+    schedule,
+    flush,
+    settle,
+    discard,
+    supersede,
+    read: (id: string) => pending.get(id)?.patch,
+    cancel() {
+      cancelled = true;
+      for (const { timer } of pending.values()) clearTimeout(timer);
+      pending.clear();
+      inFlight.clear();
+    },
+  };
 }
 
 export interface RunnerAvailability {
@@ -140,6 +249,14 @@ export function mergeChatMessages(remote: readonly ChatMessage[], local: readonl
   return [...merged, ...remote.slice(index), ...local.slice(index)];
 }
 
+export function hasChatTranscriptPrefix(messages: readonly ChatMessage[], prefix: readonly ChatMessage[]): boolean {
+  return prefix.every((message, index) => {
+    const current = messages[index];
+    return current?.role === message.role && current.content === message.content &&
+      (current.status ?? 'final') === (message.status ?? 'final');
+  });
+}
+
 export function removePendingChatTurn(messages: readonly ChatMessage[], prompt: string): ChatMessage[] {
   for (let index = messages.length - 2; index >= 0; index -= 1) {
     const user = messages[index];
@@ -167,7 +284,7 @@ export function runnerAvailability(session: ChatSession | undefined, runners: re
     return { state: 'incompatible', detail: `${runner.id} cannot serve ${session.targetRole || 'chat'} requests.`, runner };
   }
   if (runner.state !== 'running') return { state: 'stopped', detail: `${runner.id} is ${runner.state}; start it before sending.`, runner };
-  if (runner.health !== 'healthy' && runner.health !== 'degraded') return { state: 'unready', detail: `${runner.id} health is ${runner.health || 'unknown'}.`, runner };
+  if (!runnerUsable(runner)) return { state: 'unready', detail: `${runner.id} health is ${runner.health || 'unknown'}.`, runner };
   return { state: 'ready', detail: `${runner.id} is ready for direct chat inference.`, runner };
 }
 
@@ -175,12 +292,114 @@ export function chatRunnerEligible(runner: Runner): boolean {
   return runner.role === 'main' && runner.launch && runner.capabilities?.chat !== 'false';
 }
 
+export function chatRunnerPatch(runnerId: string, runtime?: string): ChatPatch {
+  return {
+    runnerId,
+    ...(runnerId === '' ? {} : { targetRole: 'main' }),
+    ...(runtime?.toLowerCase() === 'llamacpp' ? { reasoningEffort: '' } : {}),
+  };
+}
+
+export function chatReasoningEffortPatch(reasoningEffort: string): ChatPatch {
+  return {
+    reasoningEffort,
+    ...(reasoningEffort === '' ? {} : { thinking: reasoningEffort !== 'none' }),
+  };
+}
+
+export function applyChatPatch(session: ChatSession, patch: ChatPatch): ChatSession {
+  const next = { ...session };
+  for (const [field, value] of Object.entries(patch)) {
+    if (field === 'temperature' || field === 'topP' || field === 'topK' || field === 'seed' || field === 'maxTokens') {
+      next[field] = typeof value === 'number' ? value : undefined;
+    } else if (field in next) {
+      Object.assign(next, { [field]: value });
+    }
+  }
+  return next;
+}
+
+export function parseChatMutationSession(value: unknown): ChatSession | undefined {
+  return parseChatSession(value) ?? parseChatSession(record(value)?.session);
+}
+
+export function isChatRevisionConflict(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && (error.code === 'revision_conflict' || error.code === 'chat_revision_conflict');
+}
+
+export async function retryChatRevision<T>(attempt: (retry: boolean) => Promise<T>, refresh: () => Promise<unknown>): Promise<T> {
+  try {
+    return await attempt(false);
+  } catch (error) {
+    if (!isChatRevisionConflict(error)) throw error;
+    await refresh();
+    return attempt(true);
+  }
+}
+
+export function isChatRunnerRecoveryError(error: unknown): boolean {
+  return error instanceof ApiError && (error.code === 'runner_not_found' || error.status === 404 || error.status === 503);
+}
+
+export function chatMessageKey(message: ChatMessage, index: number): string {
+  return message.id ?? `${message.role}-${message.status ?? 'final'}-${message.content.slice(0, 24)}-${index}`;
+}
+
+export function latestAssistantIndex(messages: readonly ChatMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'assistant') return index;
+  }
+  return -1;
+}
+
+function findStreamingAssistant(messages: readonly ChatMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'assistant' && messages[index].status === 'partial') return index;
+  }
+  return -1;
+}
+
+export function appendChatDelta(session: ChatSession, content: string, reasoning: string) {
+  const messages = [...session.messages];
+  const index = findStreamingAssistant(messages);
+  if (index >= 0) messages[index] = { ...messages[index], content: messages[index].content + content, status: 'partial' };
+  return { messages, thinkingText: session.thinkingText + reasoning };
+}
+
+export function finalizeChatAssistant(session: ChatSession, status: Exclude<ChatMessageStatus, 'partial'>, fallback = '') {
+  const messages = [...session.messages];
+  const index = findStreamingAssistant(messages);
+  if (index >= 0) messages[index] = { ...messages[index], content: messages[index].content || fallback, status };
+  return { messages, busy: false, status: 'idle' };
+}
+
+export function chatTranscriptPatch(session: ChatSession, busy: boolean): ChatPatch {
+  return {
+    messages: session.messages,
+    draft: session.draft,
+    thinkingText: session.thinkingText,
+    busy,
+    status: busy ? 'responding' : 'idle',
+    assistantIndex: busy ? findStreamingAssistant(session.messages) : -1,
+  };
+}
+
+export function chatSessionPatchRequest(patch: ChatPatch, expectedRevision: number): ChatPatch {
+  // The core only accepts role, content, and status. Message IDs belong to the UI.
+  const messages = Array.isArray(patch.messages)
+    ? patch.messages.map(({ role, content, status }: ChatMessage) => ({ role, content, status }))
+    : undefined;
+  return { ...patch, expectedRevision, ...(messages === undefined ? {} : { messages }) };
+}
+
+export function isModelContextMessage(message: ChatMessage): boolean {
+  return (message.role === 'user' || message.role === 'assistant') &&
+    message.content.trim() !== '' &&
+    (message.status === undefined || message.status === 'final');
+}
+
 export function buildChatCompletionRequest(session: ChatSession, runner: Runner): Record<string, unknown> {
-  const messages = session.messages
-    .filter((message) =>
-      (message.role === 'user' || message.role === 'assistant') &&
-      message.content.trim() !== '' &&
-      (message.status === undefined || message.status === 'final'))
+  const messages = session.messages.filter(isModelContextMessage)
     .map((message) => ({ role: message.role, content: message.content }));
   if (session.systemPrompt.trim() !== '') messages.unshift({ role: 'system', content: session.systemPrompt.trim() });
   const liteRT = runner.runtime.toLowerCase() === 'litert';
@@ -280,30 +499,55 @@ export function createStreamBatcher(options: StreamBatcherOptions): StreamBatche
   };
 }
 
+export async function readChatReply(api: ApiClient, baseOrigin: string, session: ChatSession, runner: Runner,
+  signal: AbortSignal, callbacks: StreamBatcherOptions): Promise<void> {
+  const path = `/g0litellama/v1/runners/${encodeURIComponent(runner.id)}/chat/completions`;
+  const init = {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(buildChatCompletionRequest(session, runner)),
+    signal,
+  };
+  if (!session.stream) {
+    const delta = parseChatCompletion(await api.request(path, init));
+    callbacks.onPaint(delta.content, delta.reasoning);
+    return;
+  }
+
+  let terminalizing = false;
+  const batcher = createStreamBatcher({
+    ...callbacks,
+    onPersist: () => { if (!terminalizing) callbacks.onPersist(); },
+  });
+  try {
+    for await (const line of streamLines(streamingFetch({ baseOrigin, path, init, signal }))) {
+      const delta = parseOpenAIStreamLine(line);
+      if (delta === undefined) continue;
+      if (delta.done) return;
+      batcher.push(delta);
+    }
+    throw new Error('Chat stream ended before [DONE]; partial output was retained.');
+  } finally {
+    terminalizing = true;
+    batcher.finish();
+  }
+}
+
 // createSendGuard owns the single in-flight send slot. Callers take the slot
 // synchronously before their first await, so a second send in the same task is
 // ignored instead of starting a duplicate completion.
 export function createSendGuard(): SendGuard {
   let controller: AbortController | undefined;
-  let sessionID = '';
 
   return {
-    begin(nextSessionID) {
-      // A send already running for this session wins; further requests are ignored.
-      if (controller !== undefined && sessionID === nextSessionID) return undefined;
-      // A send for another session supersedes this one, so abort it rather than
-      // dropping the reference on the floor.
-      controller?.abort();
+    begin() {
+      if (controller !== undefined) return undefined;
       controller = new AbortController();
-      sessionID = nextSessionID;
       return controller;
     },
     release(released) {
-      // Only the owner of the slot may clear it; a superseded send must not
-      // release the controller that replaced it.
       if (controller !== released) return;
       controller = undefined;
-      sessionID = '';
     },
     abort() {
       controller?.abort();

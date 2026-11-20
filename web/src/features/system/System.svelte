@@ -3,7 +3,8 @@
   import Account from '../account/Account.svelte';
   import type { ApiClient } from '../../lib/api';
   import type { Task, WorkspaceSnapshot } from '../../lib/workspace';
-  import { backendProbeTask, factoryReset, readSystem, readinessCounts, recoverRunner, setOverride, startProbe, type RecoveryCandidate, type SystemState } from './system';
+  import { resourceTaskActive as active, resourceTaskDetail as taskDetail } from '../resources/resources';
+  import { backendEvidence, backendProbeTask, effectiveBackendState, factoryReset, hasBackendOverride, readSystem, readinessCounts, recoverRunner, setOverride, startProbe, type RecoveryCandidate, type SystemState } from './system';
 
   type Tone = 'neutral' | 'success' | 'warning' | 'danger';
   let { api, username, apiAddress, desktop, onSignOut, snapshot, taskBusy, onCancelTask, onRefresh, onReconnect, onNavigate, onActivity, onAnnounce }: {
@@ -32,13 +33,11 @@
   let loadEpoch = 0;
 
   const probeTask = (): Task | undefined => backendProbeTask(snapshot?.tasks ?? []);
-  const active = (task?: Task): boolean => task?.status === 'pending' || task?.status === 'running';
   const counts = () => readinessCounts(snapshot?.readiness ?? { backends: [], doctorMessages: [], revision: 0 });
   const persistence = () => String(snapshot?.status.persistence ?? 'unknown');
   const persistenceError = () => String(snapshot?.status.persistenceError ?? '');
   const records = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null) : [];
   const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
-  const taskDetail = (task: Task): string => task.status === 'failed' && task.error ? task.error : task.progress?.message || task.summary || task.error || task.id;
 
   onMount(() => void load());
   $effect(() => {
@@ -128,12 +127,14 @@
   <section class="system-section" aria-labelledby="matrix-title"><header><div><p class="eyebrow">Truth stays separated</p><h2 id="matrix-title">Backend readiness matrix</h2></div><span>revision {snapshot?.readiness.revision ?? 0}</span></header>
     <div class="matrix" role="list">
       {#each snapshot?.readiness.backends ?? [] as backend (`${backend.runtime}/${backend.backend}`)}
-        <article class="backend-card" data-state={backend.effectiveState || backend.state} role="listitem">
-          <header><strong>{backend.runtime}/{backend.backend}</strong><span aria-label={`Effective state ${backend.effectiveState || backend.state}`}>● {backend.effectiveState || backend.state}</span></header>
-          <dl><div><dt>Detected</dt><dd>{backend.detectedState || 'unknown'} · {backend.detectedDetail || backend.reason}</dd></div><div><dt>Probe</dt><dd>{backend.probeState || 'unknown'} · {backend.probeDetail || 'No probe evidence'}</dd></div><div><dt>Override</dt><dd>{backend.operatorOverride || 'default'}</dd></div><div><dt>Devices</dt><dd>{backend.devices?.join(', ') || 'none reported'}</dd></div><div><dt>Evidence</dt><dd>{backend.lastEvidenceAt || 'not recorded'}</dd></div></dl>
-          {#if (backend.operatorOverride || 'default') !== 'default'}<p class="override-warning" role="note">⚠ Operator override changes Launch visibility. It does not prove this backend works.</p>{/if}
-          <details><summary>Evidence and recovery</summary><p>{backend.reason}</p><p>{backend.sources.join(', ')}</p>{#each backend.doctorMessages ?? [] as item}<p>{item}</p>{/each}</details>
-          <div class="system-actions"><button type="button" disabled={busy !== ''} onclick={() => void override(backend.runtime, backend.backend, 'disable')}>Disable</button><button type="button" disabled={busy !== ''} onclick={() => void override(backend.runtime, backend.backend, 'enable')}>Enable with warning</button><button type="button" disabled={busy !== '' || (backend.operatorOverride || 'default') === 'default'} onclick={() => void override(backend.runtime, backend.backend, 'clear')}>Clear override</button></div>
+        {@const state = effectiveBackendState(backend)}
+        {@const evidence = backendEvidence(backend)}
+        <article class="backend-card" data-state={state} role="listitem">
+          <header><strong>{backend.runtime}/{backend.backend}</strong><span aria-label={`Effective state ${state}`}>● {state}</span></header>
+          <dl><div><dt>Detected</dt><dd>{backend.detectedState || 'unknown'} · {evidence.detected}</dd></div><div><dt>Probe</dt><dd>{backend.probeState || 'unknown'} · {evidence.probe}</dd></div><div><dt>Override</dt><dd>{backend.operatorOverride || 'default'}</dd></div><div><dt>Devices</dt><dd>{backend.devices?.join(', ') || 'none reported'}</dd></div><div><dt>Evidence</dt><dd>{backend.lastEvidenceAt || 'not recorded'}</dd></div></dl>
+          {#if hasBackendOverride(backend)}<p class="override-warning" role="note">⚠ Operator override changes Launch visibility. It does not prove this backend works.</p>{/if}
+          <details><summary>Evidence and recovery</summary><p>{backend.reason}</p><p>{evidence.sources}</p>{#each evidence.messages as item}<p>{item}</p>{/each}</details>
+          <div class="system-actions"><button type="button" disabled={busy !== ''} onclick={() => void override(backend.runtime, backend.backend, 'disable')}>Disable</button><button type="button" disabled={busy !== ''} onclick={() => void override(backend.runtime, backend.backend, 'enable')}>Enable with warning</button><button type="button" disabled={busy !== '' || !hasBackendOverride(backend)} onclick={() => void override(backend.runtime, backend.backend, 'clear')}>Clear override</button></div>
         </article>
       {/each}
     </div>

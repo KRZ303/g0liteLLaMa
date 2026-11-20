@@ -102,6 +102,8 @@ test('model projection preserves optional, validated input modality metadata', a
   const { modelsProjection } = await import('./workspace');
   const base = { id: 'embedding', role: 'embedding', runtime: 'litert', state: 'present', required: false };
   expect(modelsProjection({ models: [base] })).toEqual([base]);
+  expect(modelsProjection({ models: [{ ...base, filename: 'Embedding.litertlm' }] }))
+    .toEqual([{ ...base, filename: 'Embedding.litertlm' }]);
   expect(modelsProjection({ models: [{ ...base, inputModalities: ['text', 'image', 'audio', 'video', 'unknown', 4] }] }))
     .toEqual([{ ...base, inputModalities: ['text', 'image', 'audio', 'video'] }]);
   expect(modelsProjection({ models: [{ ...base, inputModalities: 'image' }] })).toEqual([base]);

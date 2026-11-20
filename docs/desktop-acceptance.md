@@ -701,3 +701,179 @@ Reload reconnected the authenticated service, and the native folder chooser open
 The installed app remains open with both embedding runners healthy and the test files cleared.
 The isolated development resources are stopped.
 The documentation follow-up preserves the installed executable's binding to `83e61e3`.
+
+## November 19 WU-24 React foundation
+
+On macOS arm64, Wails development mode opened the React UI with a disposable app
+home. Vite used port 5173 and the core used port 9379. The WebKit inspector
+confirmed the React marker and a 1279×820 viewport at 2× scale. The logical
+display measured 2560×1440 with a 2477×1410 work area.
+
+Computer Use captured the empty Create account form and the Setup frame inline.
+Account creation opened Setup with three open steps. Check connection passed.
+The account menu opened Appearance. Reload kept the address and the
+authenticated session. Cmd+Q exited the shell and released the core listener.
+Native verification covered macOS arm64. The Windows core targets were cross-built.
+
+### WU-24 landing repair
+
+On macOS arm64, Create account opened Setup with three open steps in a fresh
+Wails home. Selecting Runners opened `/` and kept Setup in the rail. WebKit
+Reload returned the same authenticated session to `/setup`. Check connection
+returned to Service connected. Computer Use captured the gate and both frames
+inline.
+
+Vite served React on port 5173, and Wails hosted the core on port 9379. The
+inspector startup recorded a 2560×1440 logical display and a 2479×1410 usable
+area. The webview bounds were 1280×820 at 2× scale. Shutdown released port 9379.
+
+### WU-24 reconnect repair
+
+On macOS arm64, the repaired Wails development app opened Create account.
+Account creation opened Setup. WebKit Reload preserved the session and the
+rail again reported three open steps. Computer Use captured the reloaded
+Setup frame inline.
+
+The WebKit inspector opened after a separate launch with the same disposable
+home. The native metrics reported a 2560×1440 logical display and a 2477×1410
+work area. The webview bounds were 1280×820 at 2× scale.
+
+### WU-24 post-state outage
+
+Wails development mode on macOS arm64 used a disposable application home.
+A temporary Vite HTML transform wrapped fetch for the loopback core.
+It let the first successful state response through and rejected subsequent
+core API requests for 8.5 seconds. WebKit Reload at Runners showed the
+offline banner and Setup retry prompt. When the fault ended, the session
+returned to Service connected and opened Setup with three steps. Computer
+Use captured the recovered frame inline.
+
+The inspector recorded a 2560×1440 logical display and a 2477×1410 work
+area. The webview bounds were 1280×820 at 2× scale.
+
+## November 19 WU-26 React Runners
+
+The macOS arm64 Wails development shell used a disposable application home
+and runtime directory. The model folder was read-only. The managed installer
+verified and installed the pinned llama.cpp b12359 macOS arm64 candidate.
+
+The New runner panel opened over Chat and preserved the chosen model after
+Cancel. On Runners, it selected Metal and the available Apple GPU for the
+Qwen3.5 0.8B GGUF model. Launch showed progress and Cancel. Completion made
+the healthy runner the Main route and selected its detail. WebKit reload
+preserved the runner and Logs tab. Stop asked for confirmation and named the
+Main route.
+
+An authenticated loopback HTTP request returned 200 from
+`/v1/chat/completions` with nonempty response content. The same request from
+the Vite origin hit WebKit's multiple-origin CORS error. The Wails launch and
+the loopback inference are the observations for this unit.
+
+The display measured 2560×1440 logical pixels at 2× scale. WebKit measured
+a 2479×1410 work area and a 1279×820 viewport without horizontal workspace
+overflow. Computer Use captured the empty page, launch panel, runner detail,
+and Stop confirmation inline. The [capture steps](desktop-debugging.md#verify-react-runners-and-new-runner)
+also apply to the Windows inspector. Native Windows and Linux were not run for this unit.
+
+## November 19 WU-27 React Chat
+
+The macOS arm64 Wails development shell used React Vite, a disposable app
+home, and a disposable LiteRT-LM 0.19.2 install and model registry. The
+registry imported the existing Gemma 4 model from the read-only model folder.
+A separate loopback transport check returned one allowed origin, assistant
+content, and `[DONE]` from the runner-specific streaming route.
+
+In Wails, New chat selected the healthy Main runner. The first send exposed
+the core's rejection of the renderer's local message ID field. The shared
+PATCH serializer now sends only the API's message fields. The retried prompt
+streamed `ready` from Gemma 4 on CPU. The final reply persisted across reload.
+Cancel in Clear kept both messages. After Stop, Chat showed a recovery banner.
+Launch another kept `/chat`. Start showed progress and restored the runner.
+
+WebKit reported a 2560×1440 logical display, 2479×1410 work area, and 1279×820
+viewport at 2× scale without horizontal workspace overflow. Computer Use
+captured the recovered transcript, stopped-runner banner, and Clear dialog
+inline. Cmd+Q stopped the core and managed runner. Vite was stopped separately.
+Native Windows and Linux were not run for this unit.
+
+After the concurrent update repairs, the native shell kept the saved reply.
+Start restored the LiteRT runner again. A second real prompt added a final
+`verified` reply to the now four-message transcript. Cmd+Q again released the
+core and runner listeners.
+
+## November 20 WU-30 React Settings and Setup
+
+The real macOS arm64 run used Wails development mode at port 9379 and React Vite at port 5173.
+WebKit reported a 1279×820 viewport at 2× scale. The display measured 2560×1440.
+The usable area measured 2479×1410. The native window measured 1279×851 logical pixels.
+
+A fresh app opened Setup after account creation with three checks open.
+In independent review, Storage Choose selected a disposable model clone.
+Save applied it at the next start. The Quit dialog received focus on Cancel.
+Confirmed Quit stopped the shell. The restarted shell reported the clone as current.
+A separate WebKit check counted zero storage PATCH requests from Choose and one from Save.
+Reload kept the native connection and showed the saved restart notice.
+
+Install recommended started both missing runtime tasks on Setup.
+LiteRT-LM 0.19.2, llama.cpp b12359, and managed uv 0.13.9 installed in disposable storage.
+The installed models required no download. Change opened New runner with the same choice and the automatic port option.
+
+The initial launch produced a healthy process with an empty model list.
+The Wails shell now enables the existing exact-path model import setting.
+The fresh verification registry was empty before Launch.
+Setup launched `gemma4-litert` on LiteRT-LM CPU and kept its address.
+The core reported Main route `LR-M-1`, running and healthy.
+All three visible steps showed Done, and the rail hid Setup.
+Open Chat created Chat 1 and selected the Main route.
+The final answer was `ready` after the prompt “Reply with exactly this word: ready”.
+
+The first import verification exposed an upstream hard link on the shared filesystem.
+The temporary link raised the source link count from one to two and updated its ctime.
+The source bytes, size, and mtime matched. Removing the task-created link restored the link count to one.
+The recorded ctime reflects the removal of the temporary link.
+The final run used a disposable APFS image for the registry on a different device.
+The resulting single-link copy matched the canonical file byte-for-byte.
+The initial off-volume manifest compared regular files only.
+An earlier Save used the canonical model directory and ran the core's write/remove probe.
+That run did not measure the directory ctime. Use only disposable folders for Save tests.
+The independent review compared 37 canonical entries, including the root and directories.
+Paths, devices, inodes, link counts, mtimes, ctimes, and sizes matched through that review.
+
+Inline native captures cover Setup, install progress, confirmations, Appearance, About, and the real first reply.
+No PNG files were exported. WebKit reconnected after a reload on the storage address.
+The final native run stopped the shell, Vite, and the runner.
+Ports 5173, 9379, and 9482 had no listeners. The disposable image was detached.
+The macOS Chromium suite supplied the unavailable candidate, task failure, and model download fixtures.
+Windows and Linux were outside this execution scope.
+
+### WU-30 repair recheck
+
+The native repair used a fresh account, disposable runtimes, and an off-volume registry.
+The isolated configuration named the canonical model path directly.
+Install recommended installed both runtimes. Native Launch started Gemma 4 E2B on CPU.
+While the task ran, the rail showed one open check and Setup displayed progress.
+Launch and First message stayed Open. Open Chat stayed disabled.
+After the Main runner became healthy, both steps showed Done and Setup left the rail.
+Open Chat created the first conversation, and the real reply was `ready`.
+
+The LiteRT-LM import produced a byte-identical copy on a different device.
+Storage Choose and Save used a separate disposable folder.
+That folder became current after confirmed Quit and restart.
+The canonical manifest contained 37 entries, including the root and directories.
+Paths, devices, inodes, link counts, mtimes, ctimes, and sizes matched after restart and cleanup.
+Computer Use captured the in-flight Setup window inline on the same macOS display.
+The shell, runner, Vite, and the disposable APFS image exited before cleanup.
+
+The embedded release tests restored progress across reload and preserved a failed launch and its retry.
+They also retained a newer Storage edit during a delayed refresh and displayed the alternate runtime's unavailable reason.
+
+### WU-30 cold restart recheck
+
+A fresh Wails home installed both runtimes. The LiteRT-LM CPU runner returned `ready` in Chat.
+Cmd+Q stopped the core and runner. The next Wails process landed on Runners with `LR-M-1` created and health unknown.
+Setup stayed off the rail. Maintenance opened Setup with Launch and Open Chat disabled.
+Computer Use captured both states inline. Native Activity still showed completed task rows after restart.
+The embedded Chromium test supplied an empty task projection for both created and stopped runners.
+Both states kept the Runners landing. Setup kept Launch and Open Chat disabled.
+After Quit, ports 5173, 9379, and 9482 had no listeners. The disposable registry image was detached.
+The complete 37-entry canonical manifest matched after cleanup.

@@ -1,0 +1,433 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/instrument-sans/wght.css";
+@import "@fontsource-variable/bricolage-grotesque/wght.css";
+@import "@fontsource-variable/jetbrains-mono/wght.css";
+
+/* Follow the saved theme, including when it overrides the system. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --font-sans: "Instrument Sans Variable", "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", "Bricolage Grotesque", "Instrument Sans Variable", ui-sans-serif, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-primary-text: var(--primary-text);
+  --color-secondary-text: var(--secondary-text);
+  --color-muted-text: var(--muted-text);
+  --color-cyan: var(--accent);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-role-main: var(--role-main);
+  --color-role-embedding: var(--role-embedding);
+  --color-role-reranking: var(--role-reranking);
+
+  /* Aurora hue set. Every region of the interface picks one of these so the
+     screen reads as polychrome instead of one cyan repeated everywhere. */
+  --color-hue-cyan: var(--hue-cyan);
+  --color-hue-pink: var(--hue-pink);
+  --color-hue-violet: var(--hue-violet);
+  --color-hue-emerald: var(--hue-emerald);
+  --color-hue-amber: var(--hue-amber);
+  --color-hue-rose: var(--hue-rose);
+  --color-hue-indigo: var(--hue-indigo);
+
+  /* shadcn/ui semantic colors. The generated components address these
+     names through Tailwind utilities such as `bg-card` and `text-muted-foreground`. */
+  --color-background: var(--canvas);
+  --color-foreground: var(--primary-text);
+  --color-card: var(--glass-card-bg);
+  --color-card-foreground: var(--primary-text);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-contrast);
+  --color-secondary: var(--glass-inset-bg);
+  --color-secondary-foreground: var(--primary-text);
+  --color-muted: var(--glass-inset-bg);
+  --color-muted-foreground: var(--muted-text);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--primary-text);
+  --color-destructive: var(--danger);
+  --color-destructive-foreground: var(--accent-contrast);
+  --color-border: var(--glass-border);
+  --color-input: var(--glass-inset-bg);
+  --color-ring: var(--accent);
+
+  --radius-control: var(--radius-md);
+  --radius-surface: var(--radius-lg);
+}
+
+/* Aurora glass. The ground stays near-black and the colour arrives from a
+   static multi-hue mesh behind translucent panels. Seven named hues carry
+   signal: cyan is the main role and the primary action, pink is embedding and
+   brand identity, violet is reranking, emerald is healthy, amber is warning,
+   rose is danger, indigo is informational. The brand accent is a separate
+   axis: `data-accent` on the root element selects it, and only the accent, its
+   washes, and its bloom change with it. */
+:root,
+:root[data-theme="dark"] {
+  --canvas: #09090b;
+  --surface: #18181b;
+  --raised: #27272a;
+  --primary-text: #fafafa;
+  --secondary-text: #a1a1aa;
+  --muted-text: #71717a;
+
+  --hue-cyan: #22d3ee;
+  --hue-pink: #f472b6;
+  --hue-violet: #a78bfa;
+  --hue-emerald: #34d399;
+  --hue-amber: #fbbf24;
+  --hue-rose: #fb7185;
+  --hue-indigo: #818cf8;
+
+  --accent: #ffffff;
+  --accent-contrast: #09090b;
+  --identity-start: var(--hue-pink);
+  --identity-end: var(--hue-cyan);
+  --success: var(--hue-emerald);
+  --warning: var(--hue-amber);
+  --danger: var(--hue-rose);
+  --info: var(--hue-indigo);
+  --role-main: #fafafa;
+  --role-embedding: var(--hue-pink);
+  --role-reranking: var(--hue-violet);
+
+  --glass-chrome-bg: rgba(18, 18, 20, 0.85);
+  --glass-chrome-blur: blur(20px);
+  --glass-card-bg: #18181b;
+  --glass-card-blur: blur(0px);
+  --glass-inset-bg: #09090b;
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-border-strong: rgba(255, 255, 255, 0.2);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --glass-drop: 0 10px 30px -10px rgba(0, 0, 0, 0.8);
+  --glass-drop-soft: 0 4px 16px -6px rgba(0, 0, 0, 0.6);
+  --well-bg: #09090b;
+
+  --border: var(--glass-border);
+  --border-strong: var(--glass-border-strong);
+  --hairline: rgba(255, 255, 255, 0.08);
+  --line: var(--border);
+  --muted: var(--muted-text);
+  --surface-raised: var(--raised);
+  --text: var(--primary-text);
+  --chrome: var(--glass-chrome-bg);
+  --overlay: rgba(0, 0, 0, 0.8);
+  --hover: rgba(255, 255, 255, 0.06);
+  --selected: rgba(255, 255, 255, 0.12);
+  --edge: var(--glass-highlight);
+  --lift: var(--glass-drop);
+  --shadow: 0 24px 60px -15px rgba(0, 0, 0, 0.85);
+  --bloom-warm: transparent;
+  --bloom-cool: transparent;
+  --aurora-cyan: transparent;
+  --aurora-pink: transparent;
+  --aurora-violet: transparent;
+  --aurora-indigo: transparent;
+  --aurora-amber: transparent;
+  --aurora-wash-start: transparent;
+  --aurora-wash-mid: transparent;
+  --aurora-wash-end: transparent;
+  font-family: var(--font-sans);
+  color: var(--primary-text);
+  background: var(--canvas);
+  color-scheme: dark;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+:root[data-theme="light"] {
+  --canvas: #f3f5fd;
+  --surface: rgba(255, 255, 255, 0.72);
+  --raised: rgba(255, 255, 255, 0.86);
+  --primary-text: #0c1021;
+  --secondary-text: #3b4668;
+  --muted-text: #5c6889;
+
+  --hue-cyan: #0e7490;
+  --hue-pink: #be185d;
+  --hue-violet: #6d28d9;
+  --hue-emerald: #047857;
+  --hue-amber: #b45309;
+  --hue-rose: #be123c;
+  --hue-indigo: #4338ca;
+
+  --accent: #005f9e;
+  --accent-contrast: #ffffff;
+  --identity-start: #d91b70;
+  --identity-end: #0084b4;
+  --success: var(--hue-emerald);
+  --warning: var(--hue-amber);
+  --danger: #e11d48;
+  --info: var(--hue-indigo);
+  --role-main: #0284c7;
+  --role-embedding: #d91b70;
+  --role-reranking: #7c3aed;
+
+  --glass-chrome-bg: rgba(255, 255, 255, 0.66);
+  --glass-chrome-blur: blur(28px) saturate(150%);
+  --glass-card-bg: rgba(255, 255, 255, 0.56);
+  --glass-card-blur: blur(24px) saturate(150%);
+  --glass-inset-bg: rgba(245, 247, 255, 0.82);
+  --glass-border: rgba(12, 16, 33, 0.13);
+  --glass-border-strong: rgba(12, 16, 33, 0.2);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --glass-drop: 0 18px 40px -16px rgba(12, 16, 33, 0.24);
+  --glass-drop-soft: 0 10px 24px -14px rgba(12, 16, 33, 0.2);
+  --well-bg: rgba(255, 255, 255, 0.3);
+
+  --border: var(--glass-border);
+  --border-strong: var(--glass-border-strong);
+  --hairline: rgba(12, 16, 33, 0.09);
+  --chrome: var(--glass-chrome-bg);
+  --overlay: rgba(12, 16, 33, 0.32);
+  --hover: rgba(12, 16, 33, 0.05);
+  --selected: color-mix(in srgb, var(--accent) 12%, transparent);
+  --edge: var(--glass-highlight);
+  --lift: var(--glass-drop);
+  --shadow: 0 26px 70px -18px rgba(12, 16, 33, 0.26);
+  --bloom-warm: color-mix(in srgb, var(--hue-pink) 9%, transparent);
+  --bloom-cool: color-mix(in srgb, var(--hue-cyan) 9%, transparent);
+  --aurora-cyan: color-mix(in srgb, var(--hue-cyan) 30%, transparent);
+  --aurora-pink: color-mix(in srgb, var(--hue-pink) 28%, transparent);
+  --aurora-violet: color-mix(in srgb, var(--hue-violet) 22%, transparent);
+  --aurora-indigo: color-mix(in srgb, var(--hue-indigo) 20%, transparent);
+  --aurora-amber: color-mix(in srgb, var(--hue-amber) 12%, transparent);
+  --aurora-wash-start: color-mix(in srgb, var(--hue-cyan) 6%, transparent);
+  --aurora-wash-mid: color-mix(in srgb, var(--hue-violet) 6%, transparent);
+  --aurora-wash-end: color-mix(in srgb, var(--hue-pink) 6%, transparent);
+  color-scheme: light;
+}
+
+:root[data-accent="iris"] {
+  --accent: var(--hue-cyan);
+  --identity-start: var(--hue-indigo);
+  --identity-end: var(--hue-cyan);
+  --aurora-cyan: color-mix(in srgb, var(--hue-cyan) 62%, transparent);
+}
+
+:root[data-theme="light"][data-accent="iris"] {
+  --accent: #005f9e;
+  --accent-contrast: #ffffff;
+  --identity-start: #4338ca;
+  --identity-end: #0084b4;
+}
+
+:root[data-accent="peony"] {
+  --accent: var(--hue-pink);
+  --identity-start: var(--hue-pink);
+  --identity-end: var(--hue-violet);
+  --aurora-pink: color-mix(in srgb, var(--hue-pink) 58%, transparent);
+}
+
+:root[data-theme="light"][data-accent="peony"] {
+  --accent: #b9125b;
+  --accent-contrast: #ffffff;
+  --identity-start: #b9125b;
+  --identity-end: #6d28d9;
+}
+
+/* Radii. "Rounded floating widget" needs a much wider corner than the 7/11px
+   pair this shell shipped with. The Tailwind radius scale points at the same
+   custom properties, so shadcn/ui `rounded-lg` follows this table too. */
+:root {
+  --popover: var(--glass-chrome-bg);
+  --popover-foreground: var(--primary-text);
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 26px;
+  --radius-control: var(--radius-md);
+  --radius-surface: var(--radius-lg);
+  --radius: var(--radius-lg);
+}
+
+/* Shell scale. These stay in their own `:root` block so the large-display
+   steps at the end of this file can override them at equal specificity.
+   `--nav-item-height` and `--nav-icon` exist because the rail rows used to
+   stay 32px tall on every display while the fonts and the rail width grew. */
+:root {
+  --ui-font: 15px;
+  --rail-width: 238px;
+  --topbar-height: 58px;
+  --control-height: 38px;
+  --nav-item-height: 46px;
+  --nav-icon: 20px;
+  --nav-gap: 12px;
+  --shell-pad: 12px;
+  --shell-gap: 12px;
+  --workspace-pad-y: 18px;
+  --workspace-pad-x: 22px;
+  --card-pad: 14px;
+}
+
+:root {
+  --card-hue: var(--hue-cyan);
+}
+
+/* Glass surface recipes. `.glass-chrome` is shell furniture, `.glass-card` is a
+   floating widget inside a workspace, `.glass-inset` is anything nested inside
+   a card. Only the first two blur, because a blur inside a blur reads as mud. */
+.glass-chrome {
+  border: 1px solid var(--glass-border);
+  background: var(--glass-chrome-bg);
+  box-shadow: var(--glass-highlight), var(--glass-drop);
+  backdrop-filter: var(--glass-chrome-blur);
+  -webkit-backdrop-filter: var(--glass-chrome-blur);
+}
+
+.glass-card {
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  background-color: var(--glass-card-bg);
+  background-image: radial-gradient(
+    22rem 14rem at 0% 0%,
+    color-mix(in srgb, var(--card-hue) 16%, transparent),
+    transparent 72%
+  );
+  box-shadow: var(--glass-highlight), var(--glass-drop);
+  backdrop-filter: var(--glass-card-blur);
+  -webkit-backdrop-filter: var(--glass-card-blur);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.glass-card:hover {
+  border-color: color-mix(in srgb, var(--card-hue) 34%, var(--glass-border));
+  box-shadow: var(--glass-highlight), var(--glass-drop),
+    0 0 0 1px color-mix(in srgb, var(--card-hue) 16%, transparent);
+}
+
+.glass-inset {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--glass-inset-bg);
+  box-shadow: none;
+}
+
+/* Keep keyboard focus visible on every native element and portaled control. */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex="0"]:focus-visible,
+a:focus-visible {
+  outline: var(--focus-outline, 2px solid var(--accent));
+  outline-offset: var(--focus-outline-offset, 2px);
+}
+
+/* Give native editable fields the same active border in each workspace. */
+@layer base {
+  input:focus,
+  select:focus,
+  textarea:focus {
+    --field-focus-border: color-mix(in srgb, var(--accent) 55%, var(--border));
+    --field-focus-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+    border-color: var(--field-focus-border);
+    box-shadow: var(--field-focus-shadow);
+  }
+}
+
+/* Static aurora mesh. Five blooms across five hues give the glass something to
+   refract. It is deliberately not animated: a moving mesh behind five
+   backdrop filters costs a repaint of the whole window every frame. */
+.aurora::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background:
+    radial-gradient(80rem 62rem at 0% 6%, var(--aurora-cyan), transparent 78%),
+    radial-gradient(78rem 60rem at 100% 94%, var(--aurora-pink), transparent 78%),
+    radial-gradient(82rem 62rem at 48% 48%, var(--aurora-violet), transparent 80%),
+    radial-gradient(56rem 44rem at 92% 4%, var(--aurora-indigo), transparent 76%),
+    radial-gradient(52rem 40rem at 4% 98%, var(--aurora-amber), transparent 78%),
+    linear-gradient(158deg, var(--aurora-wash-start), var(--aurora-wash-mid) 48%, var(--aurora-wash-end));
+  content: "";
+  pointer-events: none;
+}
+
+/* Isolate the negative-z aurora behind the application surface. */
+.aurora {
+  position: relative;
+  isolation: isolate;
+  background: var(--canvas);
+}
+
+/* Make unstyled text inherit the active display scale. */
+body {
+  font-size: var(--ui-font);
+}
+
+/* Preserve the shell scale on larger landscape displays. */
+@media (min-width: 1700px) {
+  :root {
+    --ui-font: 16px;
+    --rail-width: 254px;
+    --topbar-height: 62px;
+    --control-height: 40px;
+    --nav-item-height: 50px;
+    --nav-icon: 21px;
+    --nav-gap: 13px;
+    --shell-pad: 14px;
+    --shell-gap: 14px;
+    --workspace-pad-y: 22px;
+    --workspace-pad-x: 26px;
+    --card-pad: 16px;
+  }
+}
+
+@media (min-width: 2100px) {
+  :root {
+    --ui-font: 18px;
+    --rail-width: 280px;
+    --topbar-height: 68px;
+    --control-height: 44px;
+    --nav-item-height: 56px;
+    --nav-icon: 22px;
+    --nav-gap: 14px;
+    --shell-pad: 16px;
+    --shell-gap: 16px;
+    --workspace-pad-y: 26px;
+    --workspace-pad-x: 32px;
+    --card-pad: 18px;
+  }
+}
+
+@media (min-width: 2600px) {
+  :root {
+    --ui-font: 20px;
+    --rail-width: 308px;
+    --topbar-height: 74px;
+    --control-height: 48px;
+    --nav-item-height: 62px;
+    --nav-icon: 23px;
+    --nav-gap: 15px;
+    --shell-pad: 18px;
+    --shell-gap: 18px;
+    --workspace-pad-y: 30px;
+    --workspace-pad-x: 38px;
+    --card-pad: 20px;
+  }
+}
+
+@media (min-width: 3200px) {
+  :root {
+    --ui-font: 22px;
+    --rail-width: 334px;
+    --topbar-height: 80px;
+    --control-height: 52px;
+    --nav-item-height: 68px;
+    --nav-icon: 24px;
+    --nav-gap: 16px;
+    --shell-pad: 20px;
+    --shell-gap: 20px;
+    --workspace-pad-y: 34px;
+    --workspace-pad-x: 44px;
+    --card-pad: 22px;
+  }
+}

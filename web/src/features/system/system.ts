@@ -1,23 +1,6 @@
 import type { ApiClient } from '../../lib/api';
-import type { BackendReadinessReport, Task } from '../../lib/workspace';
-
-export interface HostConfiguration {
-  database: { path: string; source: string; overrideActive: boolean };
-  liteRTRuntimes: { path: string; source: string; overrideActive: boolean };
-  llamaRuntimes: { path: string; source: string; overrideActive: boolean };
-  backendConfig: { path: string; source: string; overrideActive: boolean };
-}
-
-export interface RuntimeCandidate {
-  key: string;
-  label: string;
-  kind: string;
-  backend: string;
-  targetFolder: string;
-  installed: boolean;
-  selected: boolean;
-  missingPrerequisites?: string[];
-}
+import type { BackendReadinessRecord, BackendReadinessReport, Task } from '../../lib/workspace';
+import { readRuntimeInventory, type HostConfiguration, type RuntimeCandidate, type TaskMutation } from '../resources/resources';
 
 export interface RecoveryCandidate {
   confirmationId?: string;
@@ -35,28 +18,39 @@ export interface SystemState {
   recovery: RecoveryCandidate[];
 }
 
-export interface TaskMutation { actionId: string; taskId: string; revision: number }
-
 export async function readSystem(api: ApiClient): Promise<SystemState> {
-  const [host, runtimes, recovery] = await Promise.all([
+  const [host, { candidates }, recovery] = await Promise.all([
     api.request<HostConfiguration>('/g0litellama/v1/host-configuration'),
-    api.request<{ candidates: RuntimeCandidate[] }>('/g0litellama/v1/runtime-installs'),
+    readRuntimeInventory(api),
     api.request<{ candidates: RecoveryCandidate[] }>('/g0litellama/v1/launch/recovery'),
   ]);
-  return { host, runtimes: runtimes.candidates ?? [], recovery: recovery.candidates ?? [] };
+  return { host, runtimes: candidates, recovery: recovery.candidates ?? [] };
 }
 
 export function startProbe(api: ApiClient, markFailed: boolean): Promise<TaskMutation> {
+  return requestBackendProbes(api, [{ runtime: 'litert', backend: 'cpu' }, { runtime: 'litert', backend: 'gpu' }], markFailed);
+}
+
+type ManagedBackend = { runtime: 'litert'; backend: 'cpu' | 'gpu' };
+
+export function canProbeBackend(record: Pick<BackendReadinessRecord, 'runtime' | 'backend'>): record is ManagedBackend {
+  return record.runtime === 'litert' && (record.backend === 'cpu' || record.backend === 'gpu');
+}
+
+export function startBackendProbe(api: ApiClient, { runtime, backend }: ManagedBackend): Promise<TaskMutation> {
+  return requestBackendProbes(api, [{ runtime, backend }]);
+}
+
+function requestBackendProbes(api: ApiClient, managed: ManagedBackend[], markFailed?: boolean): Promise<TaskMutation> {
   return api.request('/g0litellama/v1/backend-probes', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      managed: [{ runtime: 'litert', backend: 'cpu' }, { runtime: 'litert', backend: 'gpu' }],
-      markFailed,
-    }),
+    body: JSON.stringify({ managed, markFailed }),
   });
 }
 
-export function setOverride(api: ApiClient, runtime: string, backend: string, action: 'enable' | 'disable' | 'clear', revision: number): Promise<{ revision: number }> {
+export type BackendOverrideAction = 'enable' | 'disable' | 'clear';
+
+export function setOverride(api: ApiClient, runtime: string, backend: string, action: BackendOverrideAction, revision: number): Promise<{ revision: number }> {
   return api.request('/g0litellama/v1/backend-overrides', {
     method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ runtime, backend, action, revision }),
   });
@@ -66,9 +60,11 @@ export function recoverRunner(api: ApiClient, confirmationId: string): Promise<{
   return api.request(`/g0litellama/v1/launch/recovery/${encodeURIComponent(confirmationId)}`, { method: 'POST' });
 }
 
+export const resetConfirmation = 'RESET APP STATE';
+
 export function factoryReset(api: ApiClient): Promise<{ cleared: string[] }> {
   return api.request('/g0litellama/v1/maintenance/reset', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET APP STATE' }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: resetConfirmation }),
   });
 }
 
@@ -79,10 +75,27 @@ export function backendProbeTask(tasks: readonly Task[]): Task | undefined {
 
 export function readinessCounts(report: BackendReadinessReport): { ready: number; warning: number; blocked: number } {
   return report.backends.reduce((counts, backend) => {
-    const state = backend.effectiveState || backend.state;
+    const state = effectiveBackendState(backend);
     if (state === 'available') counts.ready += 1;
     else if (state === 'blocked' || state === 'missing' || state === 'unsupported') counts.blocked += 1;
     else counts.warning += 1;
     return counts;
   }, { ready: 0, warning: 0, blocked: 0 });
+}
+
+export function effectiveBackendState(backend: BackendReadinessRecord) {
+  return backend.effectiveState || backend.state;
+}
+
+export function hasBackendOverride(backend: Partial<Pick<BackendReadinessRecord, 'operatorOverride'>>) {
+  return (backend.operatorOverride || 'default') !== 'default';
+}
+
+export function backendEvidence(backend: Pick<BackendReadinessRecord, 'reason' | 'sources' | 'doctorMessages' | 'detectedDetail' | 'probeDetail'>) {
+  return {
+    detected: backend.detectedDetail || backend.reason,
+    probe: backend.probeDetail || 'No probe evidence',
+    sources: backend.sources.join(', '),
+    messages: backend.doctorMessages ?? [],
+  };
 }

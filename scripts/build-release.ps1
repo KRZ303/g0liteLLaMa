@@ -65,8 +65,9 @@ Push-Location $Root
 try {
   bun install --frozen-lockfile
   if ($LASTEXITCODE -ne 0) { throw "bun install failed" }
-  bun run web:build
-  if ($LASTEXITCODE -ne 0) { throw "web build failed" }
+  $UiBuild = if ($env:G0LITELLAMA_UI -ceq "next") { "ui:build" } else { "web:build" }
+  bun run $UiBuild
+  if ($LASTEXITCODE -ne 0) { throw "$UiBuild failed" }
 } finally {
   Pop-Location
 }

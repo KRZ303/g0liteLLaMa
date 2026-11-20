@@ -95,7 +95,6 @@ export function subscribeLogsAndStatus(options: WebSocketSubscriptionOptions): W
 
   const connect = (): void => {
     if (stopped) return;
-    options.onState?.(reconnectAttempt === 0 ? 'connecting' : 'reconnecting');
     let socket: WebSocketLike;
     try {
       socket = createSocket(url, protocols);
@@ -138,6 +137,7 @@ export function subscribeLogsAndStatus(options: WebSocketSubscriptionOptions): W
   if (options.signal?.aborted) stop();
   else {
     options.signal?.addEventListener('abort', stop, { once: true });
+    options.onState?.('connecting');
     connect();
   }
 

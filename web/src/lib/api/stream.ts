@@ -12,6 +12,12 @@ export const DEFAULT_MAX_STREAM_LINE_BYTES = 64 * 1024;
 
 export class StreamLimitError extends RangeError {}
 
+export interface StreamLineOverflow {
+  head: string;
+  tail: string;
+  error: StreamLimitError;
+}
+
 export interface StreamingFetchOptions {
   baseOrigin: string;
   path: string;
@@ -74,35 +80,82 @@ export async function* responseBodyChunks(
 }
 
 /** UTF-8 lines with bounded carry, suitable for SSE/OpenAI line streams. */
+export function streamLines(chunks: AsyncIterable<Uint8Array>, maxLineBytes?: number): AsyncGenerator<string>;
+export function streamLines(
+  chunks: AsyncIterable<Uint8Array>,
+  maxLineBytes: number,
+  inspectOverflow: () => boolean,
+): AsyncGenerator<string | StreamLineOverflow>;
 export async function* streamLines(
   chunks: AsyncIterable<Uint8Array>,
   maxLineBytes = DEFAULT_MAX_STREAM_LINE_BYTES,
-): AsyncGenerator<string> {
+  inspectOverflow?: () => boolean,
+): AsyncGenerator<string | StreamLineOverflow> {
   const limit = positiveLimit(maxLineBytes, 'maxLineBytes');
-  let carry: Uint8Array<ArrayBufferLike> = new Uint8Array();
+  let carry = new Uint8Array();
+  let carryLength = 0;
+  let overflow: StreamLineOverflow | undefined;
+  let tail: Uint8Array<ArrayBufferLike> = new Uint8Array();
   const decoder = new TextDecoder();
+  const sampleBytes = 64;
+
+  function append(part: Uint8Array): void {
+    if (part.byteLength === 0) return;
+    const length = carryLength + part.byteLength;
+    if (!overflow && length > limit) {
+      const error = new StreamLimitError(`stream line exceeds ${limit} bytes`);
+      if (!inspectOverflow?.()) throw error;
+      const head = joinBytes(carry.subarray(0, Math.min(carryLength, sampleBytes)), part.subarray(0, Math.max(0, sampleBytes - carryLength)));
+      overflow = { head: decoder.decode(head), tail: '', error };
+      tail = carry.slice(Math.max(0, carryLength - sampleBytes), carryLength);
+      carry = new Uint8Array();
+      carryLength = 0;
+    }
+    if (overflow) {
+      tail = part.byteLength >= sampleBytes
+        ? part.slice(-sampleBytes)
+        : joinBytes(tail.subarray(Math.max(0, tail.byteLength + part.byteLength - sampleBytes)), part);
+    } else {
+      if (length > carry.byteLength) {
+        const next = new Uint8Array(Math.min(limit, Math.max(length, carry.byteLength * 2)));
+        next.set(carry.subarray(0, carryLength));
+        carry = next;
+      }
+      carry.set(part, carryLength);
+      carryLength = length;
+    }
+  }
+
+  function takeLine(): string | StreamLineOverflow {
+    if (overflow) {
+      const line = { ...overflow, tail: decodeLine(tail) };
+      overflow = undefined;
+      tail = new Uint8Array();
+      return line;
+    }
+    const line = decodeLine(carry.subarray(0, carryLength));
+    carry = new Uint8Array();
+    carryLength = 0;
+    return line;
+  }
+
+  function decodeLine(bytes: Uint8Array): string {
+    const end = bytes.at(-1) === 0x0d ? bytes.byteLength - 1 : bytes.byteLength;
+    return decoder.decode(bytes.subarray(0, end));
+  }
 
   for await (const chunk of chunks) {
     let start = 0;
     for (let index = 0; index < chunk.byteLength; index += 1) {
       if (chunk[index] !== 0x0a) continue;
-      if (carry.byteLength + index - start > limit) throw new StreamLimitError(`stream line exceeds ${limit} bytes`);
-      const line = joinBytes(carry, chunk.subarray(start, index));
-      const end = line.at(-1) === 0x0d ? line.byteLength - 1 : line.byteLength;
-      yield decoder.decode(line.subarray(0, end));
-      carry = new Uint8Array();
+      append(chunk.subarray(start, index));
+      yield takeLine();
       start = index + 1;
     }
-    if (carry.byteLength + chunk.byteLength - start > limit) {
-      throw new StreamLimitError(`stream line exceeds ${limit} bytes`);
-    }
-    carry = joinBytes(carry, chunk.subarray(start));
+    append(chunk.subarray(start));
   }
 
-  if (carry.byteLength > 0) {
-    const end = carry.at(-1) === 0x0d ? carry.byteLength - 1 : carry.byteLength;
-    yield decoder.decode(carry.subarray(0, end));
-  }
+  if (overflow || carryLength > 0) yield takeLine();
 }
 
 function joinBytes(left: Uint8Array<ArrayBufferLike>, right: Uint8Array<ArrayBufferLike>): Uint8Array<ArrayBufferLike> {

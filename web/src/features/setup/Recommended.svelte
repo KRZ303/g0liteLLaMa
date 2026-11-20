@@ -1,18 +1,8 @@
 <script lang="ts">
   import type { ApiClient } from '../../lib/api';
   import type { WorkspaceSnapshot } from '../../lib/workspace';
-  import { downloadModel, formatBytes, installRuntime, resourceTask, resourceTaskActive, resourceTaskDetail, type ResourceState } from '../resources/resources';
-
-  type Item = {
-    kind: 'runtime' | 'model';
-    id: string;
-    label: string;
-    statePath: string;
-    sizeBytes?: number;
-    installed: boolean;
-    downloading?: boolean;
-    failure?: string;
-  };
+  import { formatBytes, resourceTask, type ResourceState } from '../resources/resources';
+  import { recommendedItems, recommendedRow, startRecommended, type RecommendedItem } from './setup';
 
   let { api, resources, snapshot, refreshing, onRefresh }: {
     api?: ApiClient;
@@ -25,29 +15,12 @@
   let submissions = $state<Partial<Record<string, string>>>({});
   let requestFailures = $state<Partial<Record<string, string>>>({});
   let tasks = $derived(snapshot?.tasks ?? []);
-  let items = $derived<Item[]>([
-    ...resources.runtimes.filter((candidate) => candidate.recommended).map((candidate) => ({
-      kind: 'runtime' as const, id: candidate.key, label: candidate.label,
-      statePath: `runtimeInstalls.${candidate.key}`, installed: candidate.installed,
-    })),
-    ...resources.defaultSetupModelIDs.flatMap((id) => {
-      const model = resources.models.find((candidate) => candidate.id === id);
-      return model === undefined ? [] : [{
-        kind: 'model' as const, id, label: id, statePath: `models.${id}.download`, sizeBytes: model.sizeBytes,
-        installed: model.state === 'present', downloading: model.state === 'downloading',
-        failure: model.state === 'error' ? model.lastError || 'The download failed.' : undefined,
-      }];
-    }),
-  ]);
-
-  let rows = $derived(items.map((item) => {
-    const task = resourceTask(tasks, item.statePath);
-    const failure = requestFailures[item.statePath] ?? (task?.status === 'failed' ? resourceTaskDetail(task) : item.failure);
-    if (submissions[item.statePath] !== undefined || resourceTaskActive(task)) return { item, state: 'Running' };
-    if (item.installed) return { item, state: 'Installed' };
-    if (failure) return { item, state: 'Failed', failure };
-    return { item, state: item.downloading ? 'Running' : 'Missing' };
-  }));
+  let items = $derived(recommendedItems(resources.runtimes, resources.models, resources.defaultSetupModelIDs));
+  let rows = $derived(items.map((item) => ({
+    item,
+    ...recommendedRow(item, resourceTask(tasks, item.statePath),
+      submissions[item.statePath] !== undefined, requestFailures[item.statePath]),
+  })));
   let running = $derived(rows.some(({ state }) => state === 'Running'));
   let missing = $derived(rows.filter(({ state }) => state === 'Missing'));
   let allInstalled = $derived(rows.every(({ state }) => state === 'Installed'));
@@ -58,12 +31,12 @@
     }
   });
 
-  async function start(item: Item): Promise<void> {
+  async function start(item: RecommendedItem): Promise<void> {
     if (api === undefined || snapshot === undefined || submissions[item.statePath] !== undefined) return;
     submissions[item.statePath] = '';
     delete requestFailures[item.statePath];
     try {
-      const result = await (item.kind === 'runtime' ? installRuntime(api, item.id) : downloadModel(api, item.id));
+      const result = await startRecommended(api, item);
       submissions[item.statePath] = result.taskId;
     } catch (error) {
       delete submissions[item.statePath];
@@ -86,7 +59,7 @@
         <li>
           <div class="item-details">
             <strong>{item.label}</strong>
-            {#if item.sizeBytes && item.sizeBytes > 0}<small>{formatBytes(item.sizeBytes)}</small>{/if}
+            {#if item.kind === 'model' && item.sizeBytes && item.sizeBytes > 0}<small>{formatBytes(item.sizeBytes)}</small>{/if}
             {#if failure}<p class="operation-error">{failure}</p>{/if}
           </div>
           <span class:installed={state === 'Installed'} class:failed={state === 'Failed'}>{state}</span>

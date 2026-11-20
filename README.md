@@ -44,6 +44,7 @@ OpenAI-compatible clients use a separate API key.
 - `desktop/wails/` - Wails v3 shell module: window, tray, in-process core, and native commands.
 - `internal/` - runtime, proxy, server, supervisor, and store code.
 - `web/` - Svelte 5, strict TypeScript, Vite, and Tailwind web UI.
+- `ui/` - React rebuild with TypeScript 7, Vite, and Tailwind.
 - `e2e/` - Go runtime/backend end-to-end tests.
 - `scripts/` - release and real-runtime smoke helpers.
 - `API.md` - canonical HTTP, WebSocket, action bus, and proxy API map.
@@ -164,6 +165,12 @@ the application-managed backend probe before you launch a runner.
 Run these commands from the repository root. Build the web UI with Bun 1.4.4
 and compile the core with Go 1.27.4 or newer. The Wails app needs Xcode command
 line tools on macOS and the WebView2 runtime on Windows.
+
+During the rebuild, use `G0LITELLAMA_UI=next` with the release or desktop build
+scripts to embed React. Use `bun run ui:dev` to serve it directly. Without the
+build switch, the release and desktop scripts select the shipped Svelte UI.
+Run `bun run ui:typecheck`, `bun run ui:test`, and `bun run ui:e2e` to verify
+React. The root `typecheck` command also checks React.
 
 ### Linux (Debian or Ubuntu)
 
@@ -526,9 +533,11 @@ VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379 bun run web:dev
 Production builds omit the development session form and reject the development
 origin sentinel. The desktop shell owns the token handoff.
 
-The release builders run `web:build`. They compile the core with `webassets`
-and the Wails shell with `production,webassets`. Development uses Vite and
-omits `webassets`, so a fresh checkout needs no pre-existing `web/dist`.
+The release builders run `web:build` for Svelte by default. Set
+`G0LITELLAMA_UI=next` to run `ui:build` for React. The builders compile the core
+with `webassets` and the Wails shell with `production,webassets`. Development
+uses Vite and omits `webassets`, so a fresh checkout needs no pre-existing
+`web/dist`.
 Plain `go test` and Go-only development builds use no
 generated frontend, so stale `web/dist` output cannot enter them.
 

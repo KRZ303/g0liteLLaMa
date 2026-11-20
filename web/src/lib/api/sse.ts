@@ -8,10 +8,11 @@ import {
   resolveApiURL,
   type FetchLike,
 } from './client';
-import { DEFAULT_MAX_STREAM_LINE_BYTES, responseBodyChunks, StreamLimitError, streamLines } from './stream';
+import { DEFAULT_MAX_STREAM_LINE_BYTES, responseBodyChunks, StreamLimitError, streamLines, type StreamLineOverflow } from './stream';
 
 const EVENTS_PATH = '/g0litellama/v1/events/stream';
 const API_PREFIX = '/g0litellama/v1';
+const HISTORY_IDLE_MS = 5_000;
 
 export interface EventAction {
   id: string;
@@ -52,6 +53,8 @@ export interface EventStreamOptions {
   maxReconnectMs?: number;
   maxLineBytes?: number;
   maxEventBytes?: number;
+  historicalReplayThrough?: number;
+  nativeReplay?: typeof EventSource;
 }
 
 export interface EventStreamSubscription {
@@ -69,6 +72,7 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
   const maxReconnectMs = nonNegativeInteger(options.maxReconnectMs ?? 10_000, 'maxReconnectMs');
   const maxLineBytes = positiveInteger(options.maxLineBytes ?? DEFAULT_MAX_STREAM_LINE_BYTES, 'maxLineBytes');
   const maxEventBytes = positiveInteger(options.maxEventBytes ?? 256 * 1024, 'maxEventBytes');
+  const historicalReplayThrough = revision(options.historicalReplayThrough ?? 0);
   if (maxReconnectMs < minReconnectMs) throw new RangeError('maxReconnectMs must be at least minReconnectMs');
 
   let committedRevision = revision(options.after ?? 0);
@@ -79,9 +83,25 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
   if (options.signal?.aborted) forwardAbort();
   else options.signal?.addEventListener('abort', forwardAbort, { once: true });
 
+  async function deliverEvent(event: CommittedEvent): Promise<void> {
+    try {
+      await options.onEvent?.(event);
+    } catch (error) {
+      // A subscriber failure is not a transport failure.
+      options.onError?.(error);
+    }
+    const targets = invalidationTargetsForAction(event.action);
+    if (targets.length > 0) await invalidateSafely(options, targets, event);
+    committedRevision = event.revision;
+    reconnectAttempt = 0;
+  }
+
   const done = (async (): Promise<void> => {
     while (!controller.signal.aborted) {
       options.onState?.(reconnectAttempt === 0 ? 'connecting' : 'reconnecting');
+      let historyDeadline: ReturnType<typeof setTimeout> | undefined;
+      let fallback: AbortController | undefined;
+      const abortFallback = () => fallback?.abort(controller.signal.reason);
       try {
         if (needsRecovery) {
           const state = await client.request<unknown>(`${API_PREFIX}/state`, {
@@ -96,10 +116,33 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
         }
         const url = resolveApiURL(origin, EVENTS_PATH);
         url.searchParams.set('after', String(committedRevision));
+        if (options.nativeReplay && committedRevision < historicalReplayThrough) {
+          const history = await readNativeHistory(options.nativeReplay, url, committedRevision, historicalReplayThrough,
+            Math.min(maxLineBytes - 6, maxEventBytes - 7), controller.signal);
+          for (const event of history.events) {
+            controller.signal.throwIfAborted();
+            await deliverEvent(event);
+          }
+          controller.signal.throwIfAborted();
+          committedRevision = history.revision;
+          url.searchParams.set('after', String(committedRevision));
+          if (committedRevision < historicalReplayThrough) {
+            fallback = new AbortController();
+            controller.signal.addEventListener('abort', abortFallback, { once: true });
+          }
+        }
+        const signal = fallback?.signal ?? controller.signal;
+        function trackHistoryProgress() {
+          clearTimeout(historyDeadline);
+          if (fallback && committedRevision < historicalReplayThrough) {
+            historyDeadline = setTimeout(() => fallback?.abort(), HISTORY_IDLE_MS);
+          }
+        }
+        trackHistoryProgress();
         const response = await fetcher(url, {
           credentials: 'include',
           headers: mergeSessionHeaders({ Accept: 'text/event-stream' }, options.headers),
-          signal: controller.signal,
+          signal,
         });
         if (!response.ok) throw await apiErrorFromResponse(response, DEFAULT_MAX_JSON_BYTES);
         if (response.body === null) {
@@ -109,9 +152,22 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
           });
         }
 
-        options.onMode?.(response.headers.get('X-G0LiteLLaMa-Event-Stream-Mode') ?? '');
+        const mode = response.headers.get('X-G0LiteLLaMa-Event-Stream-Mode') ?? '';
+        options.onMode?.(mode);
         options.onState?.('connected');
-        for await (const raw of parseEventStream(response.body, controller.signal, maxLineBytes, maxEventBytes)) {
+        // Cross-origin desktop development cannot read the stream mode header.
+        const inspectOverflow = () => (mode === 'replayable' || mode === '') && committedRevision < historicalReplayThrough;
+        for await (const raw of parseEventStream(response.body, signal, maxLineBytes, maxEventBytes, inspectOverflow)) {
+          if ('error' in raw) {
+            const skippedRevision = oversizedNativeRevision(raw);
+            if (skippedRevision === undefined || skippedRevision <= committedRevision || skippedRevision > historicalReplayThrough) {
+              throw raw.error;
+            }
+            committedRevision = skippedRevision;
+            reconnectAttempt = 0;
+            trackHistoryProgress();
+            continue;
+          }
           if (raw.event === 'gap') {
             let gap: EventGap;
             try {
@@ -129,6 +185,7 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
             await invalidateSafely(options, [`${API_PREFIX}/state`], gap);
             committedRevision = gap.revision;
             reconnectAttempt = 0;
+            trackHistoryProgress();
             continue;
           }
 
@@ -142,23 +199,16 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamSubscri
             break;
           }
           if (event.revision <= committedRevision) continue;
-          try {
-            await options.onEvent?.(event);
-          } catch (error) {
-            // A subscriber failure is not a transport failure.
-            options.onError?.(error);
-          }
-          const targets = invalidationTargetsForAction(event.action);
-          if (targets.length > 0) {
-            await invalidateSafely(options, targets, event);
-          }
-          committedRevision = event.revision;
-          reconnectAttempt = 0;
+          await deliverEvent(event);
+          trackHistoryProgress();
         }
       } catch (error) {
         if (controller.signal.aborted) break;
         if (error instanceof StreamLimitError) needsRecovery = true;
         options.onError?.(error);
+      } finally {
+        clearTimeout(historyDeadline);
+        controller.signal.removeEventListener('abort', abortFallback);
       }
 
       if (controller.signal.aborted) break;
@@ -244,39 +294,111 @@ interface RawEvent {
   data: string;
 }
 
+function oversizedNativeRevision(line: Pick<StreamLineOverflow, 'head' | 'tail'>): number | undefined {
+  // Go writes one compact data line with action first and the revision last.
+  if (!line.head.startsWith('data: {"action":{')) return;
+  const value = Number(line.tail.match(/,"revision":(\d+)}$/)?.[1]);
+  return Number.isSafeInteger(value) ? value : undefined;
+}
+
+function readNativeHistory(
+  Source: typeof EventSource,
+  url: URL,
+  after: number,
+  through: number,
+  maxDataBytes: number,
+  signal: AbortSignal,
+): Promise<{ revision: number; events: CommittedEvent[] }> {
+  // WebKit's EventSource delivers replay bytes that its Fetch reader can stall on.
+  const source = new Source(url, { withCredentials: true });
+  const encoder = new TextEncoder();
+  const events: CommittedEvent[] = [];
+  let revision = after;
+  return new Promise((resolve) => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(deadline);
+      signal.removeEventListener('abort', finish);
+      source.close();
+      resolve({ events, revision });
+    };
+    // Fall back to the normal fetch path if the snapshot cannot be reached.
+    let deadline = setTimeout(finish, HISTORY_IDLE_MS);
+    signal.addEventListener('abort', finish, { once: true });
+    source.onerror = finish;
+    source.addEventListener('gap', finish, { once: true });
+    source.onmessage = ({ data }: MessageEvent<string>) => {
+      if (finished) return;
+      try {
+        const oversized = data.length > maxDataBytes || encoder.encode(data).byteLength > maxDataBytes;
+        const event = oversized ? undefined : parseCommittedEvent(data);
+        const next = event?.revision ?? oversizedNativeRevision({ head: `data: ${data.slice(0, 64)}`, tail: data.slice(-64) });
+        if (next === undefined || next > through) {
+          finish();
+          return;
+        }
+        if (next <= revision) return;
+        if (event) events.push(event);
+        revision = next;
+        if (revision === through) {
+          finish();
+          return;
+        }
+        clearTimeout(deadline);
+        deadline = setTimeout(finish, HISTORY_IDLE_MS);
+      } catch {
+        finish();
+      }
+    };
+    if (signal.aborted) finish();
+  });
+}
+
 async function* parseEventStream(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
   maxLineBytes: number,
   maxEventBytes: number,
-): AsyncGenerator<RawEvent> {
+  inspectOverflow: () => boolean,
+): AsyncGenerator<RawEvent | StreamLineOverflow> {
   let event = '';
   let data: string[] = [];
   let eventBytes = 0;
+  let oversized: StreamLineOverflow | undefined;
   const encoder = new TextEncoder();
 
-  const dispatch = (): RawEvent | undefined => {
-    if (data.length === 0) return undefined;
-    const parsed = { event: event || 'message', data: data.join('\n') };
+  const dispatch = (): RawEvent | StreamLineOverflow | undefined => {
+    const parsed = oversized ?? (data.length === 0 ? undefined : { event: event || 'message', data: data.join('\n') });
     event = '';
     data = [];
     eventBytes = 0;
+    oversized = undefined;
     return parsed;
   };
 
-  for await (const line of streamLines(responseBodyChunks(body, signal), maxLineBytes)) {
+  for await (const line of streamLines(responseBodyChunks(body, signal), maxLineBytes, inspectOverflow)) {
     if (line === '') {
       const parsed = dispatch();
       if (parsed !== undefined) yield parsed;
-      else {
-        event = '';
-        eventBytes = 0;
-      }
       continue;
     }
 
-    eventBytes += encoder.encode(line).byteLength + 1;
-    if (eventBytes > maxEventBytes) throw new StreamLimitError(`SSE event exceeds ${maxEventBytes} bytes`);
+    if (oversized) throw oversized.error;
+    if (typeof line !== 'string') {
+      if (eventBytes !== 0) throw line.error;
+      oversized = line;
+      continue;
+    }
+    const lineBytes = encoder.encode(line).byteLength + 1;
+    if (eventBytes + lineBytes > maxEventBytes) {
+      const error = new StreamLimitError(`SSE event exceeds ${maxEventBytes} bytes`);
+      if (eventBytes !== 0 || !inspectOverflow()) throw error;
+      oversized = { head: line.slice(0, 64), tail: line.slice(-64), error };
+      continue;
+    }
+    eventBytes += lineBytes;
     if (line.startsWith(':')) continue;
     const separator = line.indexOf(':');
     const field = separator < 0 ? line : line.slice(0, separator);

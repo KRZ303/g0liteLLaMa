@@ -44,6 +44,14 @@ export type InputModality = 'text' | 'image' | 'audio' | 'video';
 
 export interface Model {
   id: string;
+  filename?: string;
+  repo?: string;
+  variant?: string;
+  targetPath?: string;
+  source?: string;
+  sizeBytes?: number;
+  bytesDownloaded?: number;
+  lastError?: string;
   role: string;
   runtime: string;
   state: string;
@@ -137,8 +145,18 @@ export function modelsProjection(modelState: Record<string, unknown>): Model[] {
   return array(modelState.models).flatMap((value) => {
     const model = asRecord(value);
     const id = string(model?.id);
+    const sizeBytes = number(model?.sizeBytes);
+    const bytesDownloaded = number(model?.bytesDownloaded);
     return id === '' ? [] : [{
       id,
+      ...(typeof model?.filename === 'string' ? { filename: model.filename } : {}),
+      ...(typeof model?.repo === 'string' ? { repo: model.repo } : {}),
+      ...(typeof model?.variant === 'string' ? { variant: model.variant } : {}),
+      ...(typeof model?.targetPath === 'string' ? { targetPath: model.targetPath } : {}),
+      ...(typeof model?.source === 'string' ? { source: model.source } : {}),
+      ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+      ...(bytesDownloaded !== undefined ? { bytesDownloaded } : {}),
+      ...(typeof model?.lastError === 'string' ? { lastError: model.lastError } : {}),
       role: string(model?.role),
       runtime: string(model?.runtime),
       state: string(model?.state) || 'unknown',

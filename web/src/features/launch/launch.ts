@@ -1,4 +1,5 @@
 import { ApiError, type ApiClient } from '../../lib/api';
+import { readinessProjection, type BackendReadinessReport } from '../../lib/workspace';
 
 export type LaunchRole = 'main' | 'embedding' | 'reranking';
 
@@ -78,6 +79,7 @@ export interface LaunchDiscovery {
   options: LaunchOption[];
   profiles: LaunchProfile[];
   defaultSelection: LaunchSelection;
+  backendReadiness?: BackendReadinessReport;
   errors: string[];
 }
 
@@ -138,12 +140,12 @@ export interface RecoveryResult {
 }
 
 export interface LaunchAPI {
-  discover(): Promise<LaunchDiscovery>;
-  plan(selection: LaunchSelection): Promise<LaunchPlan>;
+  discover(signal?: AbortSignal): Promise<LaunchDiscovery>;
+  plan(selection: LaunchSelection, signal?: AbortSignal): Promise<LaunchPlan>;
   launch(planId: string): Promise<LaunchMutation>;
   saveProfile(selection: LaunchSelection): Promise<LaunchProfile>;
   resetProfile(selection: LaunchSelection): Promise<void>;
-  recoveryCandidates(): Promise<RecoveryCandidate[]>;
+  recoveryCandidates(signal?: AbortSignal): Promise<RecoveryCandidate[]>;
   recover(confirmationId: string): Promise<RecoveryResult>;
 }
 
@@ -153,13 +155,13 @@ export function createLaunchAPI(client: ApiClient): LaunchAPI {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
-  const discover = async () => normalizeDiscovery(
-    (await client.request<{ discovery: LaunchDiscovery }>('/g0litellama/v1/launch/discovery')).discovery,
+  const discover = async (signal?: AbortSignal) => normalizeDiscovery(
+    (await client.request<{ discovery: LaunchDiscovery }>('/g0litellama/v1/launch/discovery', { signal })).discovery,
   );
   return {
     discover,
-    plan: async (selection) => normalizePlan(
-      (await client.request<{ plan: LaunchPlan }>('/g0litellama/v1/launch/plans', json(selection))).plan,
+    plan: async (selection, signal) => normalizePlan(
+      (await client.request<{ plan: LaunchPlan }>('/g0litellama/v1/launch/plans', { ...json(selection), signal })).plan,
     ),
     launch: (planId) => client.request<LaunchMutation>('/g0litellama/v1/launches', json({ planId })),
     saveProfile: async (selection) => normalizeProfile((await client.request<{ profile: LaunchProfile }>(
@@ -172,8 +174,8 @@ export function createLaunchAPI(client: ApiClient): LaunchAPI {
         device: selection.device,
         role: selection.role,
       })),
-    recoveryCandidates: async () => (await client.request<{ candidates?: RecoveryCandidate[] | null }>(
-      '/g0litellama/v1/launch/recovery',
+    recoveryCandidates: async (signal) => (await client.request<{ candidates?: RecoveryCandidate[] | null }>(
+      '/g0litellama/v1/launch/recovery', { signal },
     )).candidates ?? [],
     recover: (confirmationId) => client.request(
       `/g0litellama/v1/launch/recovery/${encodeURIComponent(confirmationId)}`,
@@ -201,6 +203,7 @@ function normalizeDiscovery(discovery: LaunchDiscovery): LaunchDiscovery {
     })),
     profiles: (discovery.profiles ?? []).map(normalizeProfile),
     defaultSelection: normalizeSelection(discovery.defaultSelection),
+    ...(discovery.backendReadiness === undefined ? {} : { backendReadiness: readinessProjection(discovery.backendReadiness) }),
     errors: discovery.errors ?? [],
   };
 }
@@ -266,6 +269,56 @@ export function applicableLaunchOptions(
     (option.id !== 'vision-on-cpu' || model?.inputModalities?.includes('image') === true) &&
     (option.id !== 'audio-on-cpu' || model?.inputModalities?.includes('audio') === true),
   );
+}
+
+export function filterLaunchOptions(options: readonly LaunchOption[], filter: string): readonly LaunchOption[] {
+  const query = filter.trim().toLowerCase();
+  if (!query) return options;
+  return options.filter((option) => [option.long, option.short, option.id, option.description]
+    .some((value) => value?.toLowerCase().includes(query)));
+}
+
+export function withConcreteLaunchDevice(selection: LaunchSelection, variants: readonly LaunchVariant[]): LaunchSelection {
+  const selected = copySelection(selection);
+  if (!selected.device) {
+    const device = variants.find((variant) => variant.name === selected.variant)?.devices.find((item) => item.verified);
+    selected.device = device?.target || device?.id || '';
+  }
+  return selected;
+}
+
+export function updateLaunchOption(selection: LaunchSelection, option: LaunchOption, value: string | boolean) {
+  const optionOverrides = { ...selection.optionOverrides };
+  if (value === '') delete optionOverrides[option.id];
+  else optionOverrides[option.id] = String(value);
+  return { optionOverrides, removedDefaults: selection.removedDefaults.filter((id) => id !== option.id) };
+}
+
+export function updateLaunchOptionDefault(selection: LaunchSelection, option: LaunchOption, removed: boolean) {
+  const optionOverrides = { ...selection.optionOverrides };
+  if (removed) delete optionOverrides[option.id];
+  const removedDefaults = removed
+    ? [...new Set([...selection.removedDefaults, option.id])]
+    : selection.removedDefaults.filter((id) => id !== option.id);
+  return { optionOverrides, removedDefaults };
+}
+
+export function recoveryFromError(error: unknown): RecoveryCandidate | undefined {
+  if (!(error instanceof ApiError) || typeof error.body !== 'object' || error.body === null) return;
+  const body = error.body as Record<string, unknown>;
+  const raw = typeof body.recovery === 'object' && body.recovery !== null ? body.recovery : body.candidate;
+  if (typeof raw !== 'object' || raw === null) return;
+  const candidate = raw as Record<string, unknown>;
+  if (typeof candidate.confirmationId !== 'string' || typeof candidate.port !== 'number') return;
+  return {
+    confirmationId: candidate.confirmationId,
+    expiresAt: typeof candidate.expiresAt === 'string' ? candidate.expiresAt : '',
+    port: candidate.port,
+    pid: typeof candidate.pid === 'number' ? candidate.pid : undefined,
+    command: typeof candidate.command === 'string' ? candidate.command : '',
+    killable: candidate.killable === true,
+    reason: typeof candidate.reason === 'string' ? candidate.reason : '',
+  };
 }
 
 export function sameLaunchProfileKey(left: LaunchProfileKey, right: LaunchProfileKey): boolean {

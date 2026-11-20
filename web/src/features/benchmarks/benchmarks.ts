@@ -3,6 +3,7 @@ import type { Runner, Task } from '../../lib/workspace';
 
 export type BenchmarkRole = 'main' | 'embedding' | 'reranking';
 export type BenchmarkSort = 'query' | 'rank';
+export type BenchmarkDirection = 'ascending' | 'descending';
 
 export interface BenchmarkCase {
   query: string;
@@ -49,11 +50,11 @@ export async function startBenchmark(api: ApiClient, runnerId: string, role: Ben
   });
 }
 
-export async function readBenchmark(api: ApiClient, taskId = ''): Promise<BenchmarkRead> {
+export async function readBenchmark(api: ApiClient, taskId = '', { signal, caseLimit }: { signal?: AbortSignal; caseLimit?: number } = {}): Promise<BenchmarkRead> {
   const value = await api.request<unknown>(taskId === ''
     ? '/g0litellama/v1/benchmarks'
-    : `/g0litellama/v1/benchmarks/${encodeURIComponent(taskId)}`);
-  return normalizeBenchmarkRead(value);
+    : `/g0litellama/v1/benchmarks/${encodeURIComponent(taskId)}`, { signal });
+  return normalizeBenchmarkRead(value, caseLimit);
 }
 
 export function eligibleBenchmarkRunners(runners: readonly Runner[], role: BenchmarkRole): Runner[] {
@@ -67,7 +68,7 @@ export function filterAndSortCases(
   cases: readonly BenchmarkCase[],
   query: string,
   sort: BenchmarkSort,
-  direction: 'ascending' | 'descending',
+  direction: BenchmarkDirection,
 ): BenchmarkCase[] {
   const term = query.trim().toLowerCase();
   const multiplier = direction === 'ascending' ? 1 : -1;
@@ -81,18 +82,22 @@ export function filterAndSortCases(
       : left.query.localeCompare(right.query)));
 }
 
+export function benchmarkSortChoice(sort: BenchmarkSort, direction: BenchmarkDirection, next: BenchmarkSort) {
+  return { sort: next, direction: sort === next && direction === 'ascending' ? 'descending' : 'ascending' } as const;
+}
+
 export function formatMilliseconds(value: number): string {
   return value < 1000 ? `${value.toFixed(value < 10 ? 1 : 0)} ms` : `${(value / 1000).toFixed(2)} s`;
 }
 
-function normalizeBenchmarkRead(value: unknown): BenchmarkRead {
+function normalizeBenchmarkRead(value: unknown, caseLimit?: number): BenchmarkRead {
   const source = record(value);
   const task = normalizeTask(source?.task);
   const resultSource = record(source?.result);
   const reportSource = record(resultSource?.report);
   const taskId = text(resultSource?.taskId);
   const role = text(reportSource?.role);
-  const cases = array(reportSource?.cases).map((item) => normalizeCase(item));
+  const cases = Array.isArray(reportSource?.cases) ? reportSource.cases.slice(0, caseLimit).map(normalizeCase) : [];
   const completeMetrics = ['durationMs', 'throughput', 'p50Ms', 'p95Ms', 'hitAt1', 'recallAt3', 'mrr', 'ndcgAt10']
     .every((key) => typeof reportSource?.[key] === 'number' && Number.isFinite(reportSource[key]));
   const report = taskId !== '' && isRole(role) && cases.length > 0 && completeMetrics ? {
@@ -144,7 +149,6 @@ function normalizeCase(value: unknown): BenchmarkCase {
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
-function array(value: unknown): unknown[] { return Array.isArray(value) ? value.slice(0, 12) : []; }
 function text(value: unknown): string { return typeof value === 'string' ? value : ''; }
 function finite(value: unknown): number { return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0; }
 function integer(value: unknown): number { return Number.isInteger(value) && (value as number) >= 0 ? value as number : 0; }

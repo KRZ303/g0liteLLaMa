@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>g0liteLLaMa Target Layout</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600&display=swap">
+<style>/* Layout concept: a drafting sheet. Left-aligned measure, mono for anything that is code, page hues taken from the app's own data-hue per destination. */
+:root {
+  --bg: #f3f5f8; --surface: #ffffff; --sunk: #e9edf2; --ink: #16202c; --muted: #586577; --line: #d3dae3; --accent: #1d5fc4;
+  --p-dashboard: #0e8fa3; --p-chat: #c2417f; --p-benchmarks: #7650c9; --p-setup: #5d8a12; --p-resources: #12855a; --p-system: #b06a08;
+  --p-launch: #2a62c9; --p-overlay: #5d6877; --p-gate: #39424f; --p-outside: #8a4b3a;
+  --ok: #17794c; --warn: #a66200; --bad: #b3303a; --ext: #46607f; --legacy: #7a4bb3;
+  --ok-bg: #dcf1e6; --warn-bg: #f8e9cf; --bad-bg: #f8dfe1; --ext-bg: #e0e8f2; --legacy-bg: #ebe2f7;
+  --sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif; --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f141b; --surface: #171e27; --sunk: #1e2733; --ink: #e6ebf2; --muted: #98a5b6; --line: #2d3947; --accent: #7fb0ff;
+  --p-dashboard: #45c6d8; --p-chat: #f07fb4; --p-benchmarks: #a98bf0; --p-setup: #a6cf52; --p-resources: #4fc793; --p-system: #e5a445;
+  --p-launch: #7ea8f5; --p-overlay: #a2adbb; --p-gate: #c3ccd8; --p-outside: #e09a84;
+  --ok: #5fd39a; --warn: #f0b354; --bad: #f58a92; --ext: #9db6d6; --legacy: #c3a2f2;
+  --ok-bg: #173527; --warn-bg: #3a2c12; --bad-bg: #3d1c20; --ext-bg: #1f2c3d; --legacy-bg: #2c2140; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0f141b; --surface: #171e27; --sunk: #1e2733; --ink: #e6ebf2; --muted: #98a5b6; --line: #2d3947; --accent: #7fb0ff;
+  --p-dashboard: #45c6d8; --p-chat: #f07fb4; --p-benchmarks: #a98bf0; --p-setup: #a6cf52; --p-resources: #4fc793; --p-system: #e5a445;
+  --p-launch: #7ea8f5; --p-overlay: #a2adbb; --p-gate: #c3ccd8; --p-outside: #e09a84;
+  --ok: #5fd39a; --warn: #f0b354; --bad: #f58a92; --ext: #9db6d6; --legacy: #c3a2f2;
+  --ok-bg: #173527; --warn-bg: #3a2c12; --bad-bg: #3d1c20; --ext-bg: #1f2c3d; --legacy-bg: #2c2140; color-scheme: dark }
+
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); padding-block: 0 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)) }
+.wrap { max-width: 1320px; margin: 0 auto }
+code { font: 12px/1.4 var(--mono); background: var(--sunk); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere }
+a { color: var(--accent) }
+h1, h2, h3, h4 { margin: 0; line-height: 1.2; text-wrap: balance }
+h1 { font-size: 30px; font-weight: 600; letter-spacing: -.01em }
+h2 { font-size: 21px; font-weight: 600; margin-top: 40px }
+h3 { font-size: 16px; font-weight: 600 }
+h4 { font-size: 13px; font-weight: 600 }
+p { margin: 0 }
+.lede { max-width: 72ch; color: var(--muted); margin-top: 8px; font-size: 15px }
+.sub { max-width: 78ch; color: var(--muted); margin: 6px 0 14px }
+.eyebrow, .cap { font: 600 11px/1.3 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px }
+.muted { color: var(--muted) }
+
+.mast { padding: 34px 0 18px }
+.facts { display: flex; flex-wrap: wrap; gap: 8px 26px; margin-top: 18px; font-variant-numeric: tabular-nums }
+.facts div { display: flex; align-items: baseline; gap: 7px }
+.facts b { font-size: 24px; font-weight: 600 }
+.facts span { color: var(--muted) }
+.prov { margin-top: 14px; border-left: 3px solid var(--warn); padding: 6px 12px; background: var(--warn-bg); max-width: 92ch; font-size: 13px }
+
+.tabs { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; display: flex; gap: 2px; flex-wrap: wrap; background: var(--bg); border-bottom: 1px solid var(--line); padding-top: 8px }
+.tabs button { font: 600 14px var(--sans); color: var(--muted); background: none; border: 0; border-bottom: 3px solid transparent; padding: 9px 14px; cursor: pointer }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent) }
+.tabs button:focus-visible, a:focus-visible, summary:focus-visible, .filter button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.panel { padding-top: 6px }
+
+/* page tags */
+.tag { display: inline-block; font: 600 11px/1.5 var(--sans); padding: 0 7px; border-radius: 3px; color: var(--surface); background: var(--p-overlay); white-space: nowrap }
+.t-dashboard { background: var(--p-dashboard) } .t-chat { background: var(--p-chat) } .t-benchmarks { background: var(--p-benchmarks) }
+.t-setup { background: var(--p-setup) } .t-resources { background: var(--p-resources) } .t-system { background: var(--p-system) }
+.t-launch { background: var(--p-launch) } .t-gate { background: var(--p-gate) } .t-outside { background: var(--p-outside) } .t-drawer, .t-palette, .t-inspector, .t-topbar { background: var(--p-overlay) }
+
+/* frame diagram */
+.frame { display: grid; grid-template-columns: 150px minmax(0, 1fr) 190px; grid-template-rows: auto minmax(150px, auto) auto; gap: 6px; background: var(--sunk); border: 1px solid var(--line); border-radius: 10px; padding: 8px; margin-top: 12px }
+.frame > div { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 9px 10px; min-width: 0 }
+.frame .f-rail { grid-row: 1 / 4 }
+.frame .f-top { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+.frame .f-insp, .frame .f-drawer { border-style: dashed }
+.frame .f-drawer { grid-column: 2 / 4 }
+.frame .f-drawer .cols { display: grid; grid-template-columns: .7fr .8fr 1.4fr; gap: 6px; margin-top: 6px }
+.frame .f-drawer .cols > div { background: var(--sunk); border-radius: 4px; padding: 6px 8px; font-size: 12px }
+.frame .f-work { display: flex; flex-direction: column; gap: 8px }
+.frame small { display: block; color: var(--muted); font-size: 12px; line-height: 1.4 }
+.frame .grp { font: 600 10px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 8px 0 4px }
+.frame .item { display: flex; align-items: center; gap: 6px; padding: 3px 0; font-weight: 600; font-size: 13px }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--p-overlay) }
+.ctl { font: 12px var(--sans); border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px; background: var(--sunk); white-space: nowrap }
+.overlays { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin-top: 8px }
+.overlays > div { border: 1px dashed var(--line); border-radius: 6px; padding: 9px 10px; background: var(--surface) }
+
+/* site map */
+.gates { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; margin-top: 12px }
+.gates .g { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; flex: 1 1 150px; min-width: 0; font-size: 13px }
+.gates .g b { display: block }
+.gates .arrow { align-self: center; color: var(--muted); font-size: 18px }
+.sitemap { display: grid; grid-template-columns: repeat(6, minmax(170px, 1fr)); gap: 8px; margin-top: 10px }
+.scrollx { overflow-x: auto }
+.sm-col { background: var(--surface); border: 1px solid var(--line); border-top: 4px solid var(--p-overlay); border-radius: 6px; padding: 9px 10px; min-width: 0 }
+.sm-col h4 { font-size: 15px }
+.sm-col .path { font: 11px var(--mono); color: var(--muted) }
+.sm-col ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 5px }
+.sm-col li { border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; font-size: 12.5px; background: var(--sunk) }
+.sm-col li.dlg { border-style: dashed; background: none }
+.sm-col li .k { font: 600 10px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); display: block }
+.sm-col li ul { margin-top: 5px }
+.sm-col .jump { display: block; margin-top: 3px; font-size: 12px; color: var(--muted) }
+.c-dashboard { border-top-color: var(--p-dashboard) } .c-chat { border-top-color: var(--p-chat) } .c-benchmarks { border-top-color: var(--p-benchmarks) }
+.c-setup { border-top-color: var(--p-setup) } .c-resources { border-top-color: var(--p-resources) } .c-system { border-top-color: var(--p-system) }
+
+/* matrix */
+table { border-collapse: collapse; width: 100%; font-size: 13px }
+th, td { text-align: left; vertical-align: top; padding: 7px 9px; border-bottom: 1px solid var(--line) }
+thead th { font: 600 11px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); background: var(--bg); position: sticky; top: 0 }
+.scroll { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; margin-top: 10px }
+.matrix td, .matrix th { text-align: center; min-width: 78px }
+.matrix th:first-child, .matrix td:first-child { text-align: left; min-width: 150px; font-weight: 600 }
+.matrix td.n { font-variant-numeric: tabular-nums; font-weight: 600 }
+.mk { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; font: 600 12px var(--sans) }
+.mk.act { background: var(--ink); color: var(--surface) } .mk.see { border: 2px solid var(--ink) } .mk.hop { border: 2px dashed var(--bad); color: var(--bad) }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; color: var(--muted); font-size: 12.5px; align-items: center }
+.legend span { display: inline-flex; align-items: center; gap: 6px }
+
+/* problems */
+.problems { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 12px; margin-top: 14px }
+.problem { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; min-width: 0 }
+.problem h3 { display: flex; gap: 9px; align-items: baseline }
+.problem h3 i { font: 600 12px var(--mono); color: var(--accent); font-style: normal }
+.problem > p { color: var(--muted); margin-top: 4px }
+.problem ul { margin: 9px 0 0; padding-left: 17px; display: grid; gap: 6px }
+.problem li .ev { font: 11px var(--mono); color: var(--muted) }
+
+/* flows */
+.flow { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-top: 12px }
+.flow header { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline }
+.flow .count { font: 600 12px var(--mono); color: var(--muted) }
+.steps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; counter-reset: s }
+.step { flex: 1 1 170px; max-width: 250px; min-width: 0; border: 1px solid var(--line); border-top: 4px solid var(--p-overlay); border-radius: 6px; padding: 7px 9px; background: var(--bg); font-size: 12.5px; counter-increment: s }
+.step .where { font: 600 11px var(--sans); letter-spacing: .05em; text-transform: uppercase; display: flex; justify-content: space-between; margin-bottom: 3px }
+.step .where::after { content: counter(s); color: var(--muted) }
+.step.hop { box-shadow: -3px 0 0 var(--bad) }
+.s-dashboard { border-top-color: var(--p-dashboard) } .s-chat { border-top-color: var(--p-chat) } .s-benchmarks { border-top-color: var(--p-benchmarks) } .s-setup { border-top-color: var(--p-setup) }
+.s-resources { border-top-color: var(--p-resources) } .s-system { border-top-color: var(--p-system) } .s-launch { border-top-color: var(--p-launch) } .s-gate { border-top-color: var(--p-gate) } .s-outside { border-top-color: var(--p-outside) }
+.s-dashboard .where { color: var(--p-dashboard) } .s-chat .where { color: var(--p-chat) } .s-benchmarks .where { color: var(--p-benchmarks) } .s-setup .where { color: var(--p-setup) }
+.s-resources .where { color: var(--p-resources) } .s-system .where { color: var(--p-system) } .s-launch .where { color: var(--p-launch) } .s-gate .where { color: var(--p-gate) } .s-outside .where { color: var(--p-outside) } .s-drawer .where, .s-topbar .where { color: var(--p-overlay) }
+.frictions { margin: 10px 0 0; padding-left: 17px; color: var(--muted); font-size: 13px; display: grid; gap: 3px }
+
+/* screens */
+.viewnav { display: flex; flex-wrap: wrap; gap: 5px 6px; margin: 12px 0 4px }
+.viewnav a { font-size: 12.5px; text-decoration: none; border: 1px solid var(--line); border-radius: 5px; padding: 2px 8px; background: var(--surface); color: var(--ink) }
+.viewnav .grp { font: 600 11px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); align-self: center; margin: 0 2px 0 8px }
+.view { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-top: 16px; scroll-margin-top: 60px }
+.view .purpose { color: var(--muted); max-width: 90ch; margin-top: 3px }
+.view-top { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(220px, .9fr); gap: 16px; margin-top: 14px }
+.wire > .wf-col, .wire > .wf-row, .wire > .wf-grid, .wire > .wf-stack, .wire > .wf-region { border: 1px solid var(--line); background: var(--sunk); border-radius: 6px; padding: 6px }
+.wf-col, .wf-stack { display: flex; flex-direction: column; gap: 6px; min-width: 0 }
+.wf-row, .wf-grid { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0 }
+.wf-region { background: var(--surface); border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; min-width: 150px }
+.wf-name { font-weight: 600; font-size: 12.5px }
+.wf-when { display: block; font-size: 11px; color: var(--muted) }
+.chips { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px }
+.chip { font: 11px/1.5 var(--sans); border-radius: 3px; padding: 0 5px 0 0; background: var(--sunk); border: 1px solid var(--line); display: inline-flex; gap: 4px; align-items: center; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.chip b { font: 600 10px var(--mono); padding: 0 4px; align-self: stretch; display: inline-flex; align-items: center; color: var(--surface); background: var(--p-overlay) }
+.chip.c-write b { background: var(--bad) } .chip.c-read b { background: var(--ok) } .chip.c-nav b { background: var(--accent) } .chip.c-local b { background: var(--p-overlay) }
+td.n .chip { padding: 0; border: 0 }
+.shots { display: grid; gap: 8px }
+.shot { display: block; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; text-decoration: none; color: var(--muted); font-size: 12px; background: var(--sunk) }
+.shot img { display: block; width: 100%; max-height: 300px; object-fit: cover; object-position: top }
+.shot span { display: block; padding: 4px 8px }
+.reach { margin: 0 0 10px; padding-left: 16px; font-size: 12.5px; color: var(--muted); display: grid; gap: 2px }
+.controls tr.rg th { background: var(--sunk); font-size: 13px }
+.controls tr.rg th span { display: block; font-weight: 400; color: var(--muted); font-size: 12px }
+.controls td { font-size: 12.5px; min-width: 110px }
+.controls td.n { min-width: 0; width: 34px }
+.controls .kind, .kind { font: 11px var(--mono); color: var(--muted) }
+.controls .en { color: var(--muted); font-size: 11.5px }
+.controls .calls code { display: block; margin-bottom: 2px; width: fit-content }
+.go { color: var(--accent); font-weight: 600 }
+details.states { margin-top: 10px; font-size: 13px }
+details.states summary { cursor: pointer; font-weight: 600 }
+details.states ul { margin: 8px 0 0; padding-left: 17px; display: grid; gap: 6px }
+
+/* backend */
+.filter { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px }
+.filter button { font: 600 12.5px var(--sans); border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 5px; padding: 4px 10px; cursor: pointer }
+.filter button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink) }
+.pill { display: inline-block; font: 600 11px/1.6 var(--sans); padding: 0 8px; border-radius: 10px; white-space: nowrap; background: var(--ext-bg); color: var(--ext) }
+.v-used-by-ui, .v-read-by-ui { background: var(--ok-bg); color: var(--ok) }
+.v-used-only-outside-ui, .v-used-only-by-shell, .v-internal-only { background: var(--warn-bg); color: var(--warn) }
+.v-unused, .v-not-read-by-ui { background: var(--bad-bg); color: var(--bad) }
+.v-legacy-unused { background: var(--legacy-bg); color: var(--legacy) }
+td.ep { white-space: nowrap }
+.m { font: 600 10px var(--mono); margin-right: 6px; color: var(--muted) }
+.site { font-size: 12px; color: var(--muted) }
+.gap, .note { font-size: 12px; margin-top: 4px; color: var(--muted) }
+.gap code { margin-right: 3px }
+.bars { display: flex; height: 26px; border-radius: 5px; overflow: hidden; margin-top: 10px; border: 1px solid var(--line) }
+.bars span { display: flex; align-items: center; justify-content: center; font: 600 12px var(--sans); min-width: 26px }
+
+@media (max-width: 900px) {
+  .frame { grid-template-columns: 1fr } .frame .f-rail { grid-row: auto } .frame .f-top, .frame .f-drawer { grid-column: auto }
+  .view-top { grid-template-columns: 1fr } .problems { grid-template-columns: 1fr }
+}
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth } }
+
+/* target layout additions */
+.t-runners { background: var(--p-dashboard) } .t-tools { background: var(--p-benchmarks) } .t-library { background: var(--p-resources) } .t-settings { background: var(--p-system) }
+.s-runners { border-top-color: var(--p-dashboard) } .s-tools { border-top-color: var(--p-benchmarks) } .s-library { border-top-color: var(--p-resources) } .s-settings { border-top-color: var(--p-system) }
+.principles { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; margin-top: 12px }
+.principles div { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px }
+.principles b { display: block; font-size: 15px; margin-bottom: 3px }
+.principles span { color: var(--muted) }
+.spec { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(240px, 1fr); gap: 16px; margin-top: 12px; align-items: start }
+.spec ol { margin: 0; padding-left: 0; list-style: none; display: grid; gap: 9px; counter-reset: n }
+.spec ol li { counter-increment: n; display: grid; grid-template-columns: 22px 1fr; gap: 8px; font-size: 13px }
+.spec ol li::before { content: counter(n); font: 600 11px var(--mono); width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: var(--surface); display: inline-flex; align-items: center; justify-content: center; margin-top: 1px }
+.spec ol li.x::before { content: "–"; background: var(--p-overlay) }
+.chg { font: 600 10px/1.6 var(--sans); letter-spacing: .05em; text-transform: uppercase; padding: 0 6px; border-radius: 3px; margin-right: 5px; white-space: nowrap; background: var(--ext-bg); color: var(--ext) }
+.chg.new { background: var(--ok-bg); color: var(--ok) } .chg.moved { background: var(--ext-bg); color: var(--ext) } .chg.renamed, .chg.merged { background: var(--warn-bg); color: var(--warn) } .chg.removed { background: var(--bad-bg); color: var(--bad) } .chg.kept { background: var(--sunk); color: var(--muted) }
+.scr { border: 1px solid var(--line); border-radius: 10px; background: var(--sunk); padding: 6px; display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 6px; font-size: 12px; line-height: 1.45 }
+.scr .rail { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px 6px; display: flex; flex-direction: column; gap: 2px }
+.scr .rail .brand { font-weight: 600; padding: 0 6px 6px }
+.scr .rail .it { padding: 4px 6px; border-radius: 4px; font-weight: 600; display: flex; justify-content: space-between; gap: 4px }
+.scr .rail .it.on { background: var(--ink); color: var(--surface) }
+.scr .rail .it small { font-weight: 400; color: inherit; opacity: .75 }
+.scr .rail .sep { height: 1px; background: var(--line); margin: 5px 4px }
+.scr .main { display: flex; flex-direction: column; gap: 6px; min-width: 0 }
+.scr .top { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+.scr .top .ttl { font-weight: 600; font-size: 13.5px; margin-right: auto }
+.scr .body { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 200px }
+.w-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+.w-row.sp { justify-content: space-between }
+.w-cols { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px }
+.w-cols.even { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)) }
+.w-card { border: 1px solid var(--line); border-radius: 6px; padding: 8px; background: var(--bg); min-width: 0; display: flex; flex-direction: column; gap: 6px }
+.w-card.sheet { border-color: var(--ink); box-shadow: -4px 0 0 var(--sunk) }
+.w-h { font-weight: 600; font-size: 13px }
+.w-sub { color: var(--muted) }
+.w-btn { border: 1px solid var(--ink); border-radius: 5px; padding: 0 8px; font-weight: 600; white-space: nowrap; font-size: 11.5px; background: var(--surface) }
+.w-btn.pri { background: var(--ink); color: var(--surface) }
+.w-btn.dng { border-color: var(--bad); color: var(--bad) }
+.w-in { border: 1px solid var(--line); border-radius: 5px; padding: 0 8px; background: var(--surface); color: var(--muted); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis }
+.w-st { font-weight: 600; white-space: nowrap } .w-st.ok { color: var(--ok) } .w-st.warn { color: var(--warn) } .w-st.off { color: var(--muted) } .w-st.bad { color: var(--bad) }
+.w-tabs { display: flex; gap: 12px; border-bottom: 1px solid var(--line) }
+.w-tabs span { padding: 1px 0 4px; font-weight: 600; color: var(--muted) }
+.w-tabs span.on { color: var(--ink); border-bottom: 2px solid var(--ink) }
+.w-line { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.4fr) auto; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line) }
+.w-line:first-child { border-top: 0 }
+.w-line > span { min-width: 0; overflow-wrap: anywhere }
+.w-log { font: 11px/1.5 var(--mono); color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; overflow-wrap: anywhere }
+.w-toast { align-self: flex-end; border: 1px solid var(--ink); border-radius: 6px; padding: 5px 9px; background: var(--surface); box-shadow: 0 3px 0 var(--sunk) }
+.cn { font: 600 10px var(--mono); width: 17px; height: 17px; border-radius: 50%; background: var(--accent); color: var(--surface); display: inline-flex; align-items: center; justify-content: center; flex: none; vertical-align: middle }
+.cmp td.n, .cmp th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap }
+.cmp td.better { color: var(--ok); font-weight: 600 }
+.cmp tfoot td { font-weight: 600; border-top: 2px solid var(--line) }
+.decisions { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; margin-top: 12px }
+.decision { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px }
+.decision p { margin-top: 6px } .decision .pick { font-weight: 600 } .decision .alt { color: var(--muted) }
+.slices { counter-reset: sl; display: grid; gap: 8px; margin-top: 12px; padding: 0; list-style: none }
+.slices li { counter-increment: sl; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px 10px 46px; position: relative }
+.slices li::before { content: counter(sl); position: absolute; left: 14px; top: 10px; font: 600 15px var(--mono); color: var(--accent) }
+.slices li b { display: block }
+@media (max-width: 900px) { .spec { grid-template-columns: 1fr } .scr { grid-template-columns: 1fr } .w-cols { grid-template-columns: 1fr } .w-line { grid-template-columns: 1fr } }
+</style>
+<style>body{margin:0}[hidden]{display:none!important}img{max-width:100%}</style>
+</head>
+<body>
+<div class="wrap">
+<header class="mast">
+  <p class="eyebrow">Accepted design reference, November 19</p>
+  <h1>g0liteLLaMa Target Layout</h1>
+  <p class="lede">Where everything lives in the rebuilt UI, drawn from the <a href="https://claude.ai/artifact/HgJFKRxwbvsHxycJwoVozd" target="_blank" rel="noopener">UI Map</a>. It defines structure, wording and behaviour. The look stays as it is today. Nothing here is built yet.</p>
+  <div class="facts">
+<div><b>5</b><span>destinations, plus Setup until it is done</span></div>
+<div><b>51 &rarr; 30</b><span>steps over the ten traced tasks</span></div>
+<div><b>25 &rarr; 4</b><span>changes of place</span></div>
+<div><b>40</b><span>current sections with a named target</span></div>
+</div>
+  <p class="prov"><b>How to read it.</b> The wireframes show structure and wording only. Names of models and runners are examples. A numbered dot in a wireframe matches the note with the same number beside it. Every note, move, word and rule has an identifier such as <code>R-3</code>. The file <code>docs/ui/target-layout.md</code> in the repository carries the same content under the same identifiers and is the reference when the two differ.</p>
+</header>
+<nav class="tabs" role="tablist" aria-label="Sections">
+  <button role="tab" type="button" data-tab="layout" id="tab-layout" aria-selected="true">Layout</button>
+  <button role="tab" type="button" data-tab="moves" id="tab-moves" aria-selected="false">Moves</button>
+  <button role="tab" type="button" data-tab="flows" id="tab-flows" aria-selected="false">Flows</button>
+  <button role="tab" type="button" data-tab="rules" id="tab-rules" aria-selected="false">Rules</button>
+  <button role="tab" type="button" data-tab="decisions" id="tab-decisions" aria-selected="false">Decisions</button>
+</nav>
+<section class="panel" id="layout" role="tabpanel" aria-labelledby="tab-layout">
+<h2>The idea</h2>
+<p class="sub">Today the pages are cut by kind of data: hardware and runners on Dashboard, files on Resources, readiness on System. The target cuts them by what the user came to do. Five rules carry the whole proposal.</p>
+<div class="principles">
+<div><b>Pages follow jobs</b><span>Run models, use them, manage what is installed, change settings. Five destinations, plus Setup until it is finished.</span></div>
+<div><b>One home per thing</b><span>Each thing is changed in exactly one place. Other places may show it and link straight to it.</span></div>
+<div><b>Act where the need appears</b><span>A missing model or runtime can be fetched from the place that needs it. Launching is a panel that opens over any page.</span></div>
+<div><b>Every click answers</b><span>A toast for each result, progress on the control that started it, and one Activity panel for the rest.</span></div>
+<div><b>One word per action</b><span>Launch, Start, Stop, Remove, Set as route. A button that only navigates is written as a link.</span></div>
+</div>
+<h2>The frame</h2><p class="sub">The grid keeps the rail, the top bar and the workspace. The global inspector goes away and the drawer becomes an Activity panel with a visible button.</p><div class="spec"><div class="scr"><div class="rail"><div class="brand">g0liteLLaMa</div><div class="it on">Runners</div><div class="it">Chat</div><div class="it">Tools</div><div class="sep"></div><div class="it">Library</div><div class="it">Settings</div></div><div class="main"><div class="top"><span class="ttl">Runners</span><b class="cn">1</b><span class="w-in">API http://127.0.0.1:9379/v1</span><span class="w-btn">Copy</span><span class="w-in">Search and run · Ctrl K</span><b class="cn">2</b><span class="w-btn">Activity · 1 running</span><b class="cn">3</b><span class="w-st ok">● Connected</span><b class="cn">4</b><span class="w-btn">Account ▾</span></div><div class="body"><div class="w-sub">Page content</div>
+<div class="w-toast"><b class="cn">5</b> Restarted qwen3-reranker. <u>View log</u></div>
+<div class="w-card"><b class="cn">6</b><div class="w-tabs"><span class="on">Tasks and events</span><span>Logs</span></div>
+<div class="w-line"><span>Download qwen3-embedding-iq4-mungert</span><span class="w-st warn">Running · 42%</span><span class="w-btn">Cancel</span></div>
+<div class="w-line"><span>Launch gemma4-litert</span><span class="w-st ok">Completed</span><span class="w-sub">2 min ago</span></div></div></div></div></div><ol><li><span><code>F-1</code> <span class="chg new">new</span>The API address sits in the top bar with Copy. Today it is shown only inside System.</span></li><li><span><code>F-2</code> <span class="chg moved">moved</span>One Activity button replaces the drawer toggle. It shows the count of running tasks and marks a failure.</span></li><li><span><code>F-3</code> <span class="chg moved">moved</span>The connection pill opens a small popover with the state and Check connection. Today that control is in the global inspector.</span></li><li><span><code>F-4</code> <span class="chg new">new</span>An account menu: Account and API key, Appearance, Sign out.</span></li><li><span><code>F-5</code> <span class="chg new">new</span>Every action answers with a toast that names the result and links to the detail.</span></li><li><span><code>F-6</code> <span class="chg merged">merged</span>The Activity panel has two tabs. The Local feedback column is gone, because toasts and task rows carry that information.</span></li><li class="x"><span><code>F-7</code> <span class="chg removed">removed</span>The global inspector, the Accent and Theme selects in the top bar, and the narrow layout below 900 px.</span></li></ol></div><h2>Runners, the home page</h2><p class="sub">What is serving, and which runner answers each role. This replaces Dashboard.</p><div class="spec"><div class="scr"><div class="rail"><div class="brand">g0liteLLaMa</div><div class="it on">Runners</div><div class="it">Chat</div><div class="it">Tools</div><div class="sep"></div><div class="it">Library</div><div class="it">Settings</div></div><div class="main"><div class="top"><span class="ttl">Runners</span><span class="w-in">Search and run · Ctrl K</span><span class="w-btn">Activity</span><span class="w-st ok">● Connected</span><span class="w-btn">Account ▾</span></div><div class="body"><div class="w-card"><b class="cn">1</b><div class="w-row sp"><span class="w-h">API routes</span><span class="w-sub">Which runner answers each role on /v1</span></div>
+<div class="w-cols even">
+<div><div class="w-sub">Main</div><div class="w-row"><span class="w-in">gemma4-litert ▾</span><span class="w-st ok">● running</span></div></div>
+<div><div class="w-sub">Embedding</div><div class="w-row"><span class="w-st off">No runner</span><span class="w-btn">Launch…</span></div></div>
+<div><div class="w-sub">Reranking</div><div class="w-row"><span class="w-in">qwen3-reranker ▾</span><span class="w-st off">○ stopped</span><span class="w-btn">Start</span></div></div>
+</div></div>
+<div class="w-row sp"><span class="w-h">Runners</span><span><b class="cn">2</b> <span class="w-btn pri">New runner</span></span></div>
+<div class="w-cols">
+<div class="w-card"><b class="cn">3</b>
+<div class="w-line"><span><b>gemma4-litert</b><br><span class="w-sub">Main · LiteRT-LM · gpu</span></span><span><span class="w-st ok">● running</span> · routed</span><span><span class="w-btn">Stop</span> <span class="w-btn">⋯</span></span></div>
+<div class="w-line"><span><b>qwen3-reranker</b><br><span class="w-sub">Reranking · llama.cpp · metal</span></span><span><span class="w-st off">○ stopped</span> · routed</span><span><span class="w-btn">Start</span> <span class="w-btn">⋯</span></span></div>
+<div class="w-line"><span><b>qwen3-embedding-2</b><br><span class="w-sub">Embedding · llama.cpp · metal</span></span><span><span class="w-st bad">● failed</span> · port in use</span><span><span class="w-btn">Start</span> <span class="w-btn">⋯</span></span></div>
+</div>
+<div class="w-card"><b class="cn">4</b><div class="w-row sp"><span class="w-h">gemma4-litert</span><span class="w-st ok">● running · healthy</span></div>
+<div class="w-row"><span class="w-btn">Stop</span><span class="w-btn">Restart</span><span class="w-btn">Edit</span><span class="w-btn dng">Remove…</span></div>
+<div class="w-tabs"><span>Overview</span><span>Configuration</span><span class="on">Logs</span><span>Capabilities</span></div>
+<div class="w-row"><b class="cn">5</b><span class="w-in">Level ▾</span><span class="w-in">Filter text</span><span class="w-btn">Pause</span></div>
+<div class="w-log">stderr · info · model loaded<br>stdout · info · listening on 127.0.0.1:9381</div></div>
+</div></div></div></div><ol><li><span><code>R-1</code> <span class="chg merged">merged</span>One picker per role, listing the runners of that role. It replaces the runtime and model pickers, "Use" in the role row and "Route" in the inspector.</span></li><li><span><code>R-2</code> <span class="chg merged">merged</span>One "New runner" button. It replaces "Start" on a role row, "Launch llama.cpp", "Launch LiteRT-LM" and both "Install" buttons.</span></li><li><span><code>R-3</code> <span class="chg renamed">renamed</span>One primary action per row, chosen by the state. Restart, Edit, Set as route and Remove are in the row menu. A failed action shows its reason on the row.</span></li><li><span><code>R-4</code> <span class="chg moved">moved</span>The detail panel sits beside the list. It replaces the runner inspector below the table. Start is disabled for a running runner and Stop for a stopped one.</span></li><li><span><code>R-5</code> <span class="chg merged">merged</span>The Logs tab has the filters and Pause. It is the one log view for a runner. Selecting a runner changes no other filter.</span></li><li class="x"><span><code>R-6</code> <span class="chg moved">moved</span>This machine and the two runtime tiles leave this page. They live in Library.</span></li><li class="x"><span><code>R-7</code> <span class="chg removed">removed</span>The name Dashboard and the alias /runners. This page is the home at /.</span></li></ol></div><h2>New runner panel</h2><p class="sub">The launch wizard as a side panel. It replaces the Launch modal.</p><div class="spec"><div class="scr"><div class="rail"><div class="brand">g0liteLLaMa</div><div class="it on">Runners</div><div class="it">Chat</div><div class="it">Tools</div><div class="sep"></div><div class="it">Library</div><div class="it">Settings</div></div><div class="main"><div class="top"><span class="ttl">Runners</span><span class="w-in">Search and run · Ctrl K</span><span class="w-btn">Activity</span><span class="w-st ok">● Connected</span><span class="w-btn">Account ▾</span></div><div class="body"><div class="w-sub">The panel opens over the current page: Runners, Chat, Tools or Setup. The page behind does not change.</div>
+<div class="w-card sheet"><div class="w-row sp"><span class="w-h">New runner</span><span class="w-btn">Close</span></div>
+<div class="w-h"><b class="cn">1</b> Model</div>
+<div class="w-row"><span class="w-sub">Role</span><span class="w-in">Main ▾</span></div>
+<div class="w-line"><span>◉ gemma4-litert</span><span class="w-sub">LiteRT-LM · <span class="w-st ok">downloaded</span></span><span></span></div>
+<div class="w-line"><span>○ qwen3-4b-q4km</span><span class="w-sub">llama.cpp · <span class="w-st off">not downloaded</span></span><span><b class="cn">2</b> <span class="w-btn">Download</span></span></div>
+<div class="w-h"><b class="cn">3</b> Runtime and backend</div>
+<div class="w-row"><span class="w-in">LiteRT-LM ▾</span><span class="w-st ok">installed</span><span class="w-in">gpu · available · recommended ▾</span><span class="w-in">Apple M2 Pro ▾</span><span class="w-in">Port: automatic</span></div>
+<div class="w-row"><span class="w-sub">If the runtime is missing:</span><span class="w-st off">llama.cpp is not installed</span><span class="w-btn">Install</span></div>
+<div class="w-sub">Advanced options ▸</div>
+<div class="w-h"><b class="cn">4</b> Review</div>
+<div class="w-log">litert-lm serve --model gemma4-litert --backend gpu --port 9381</div>
+<div class="w-row"><b class="cn">5</b><span>☑ Route Main to this runner</span></div>
+<div class="w-row"><span class="w-btn pri">Launch</span><span class="w-btn">Save as default</span><span class="w-sub"><b class="cn">6</b> Closing keeps this draft.</span></div></div></div></div></div><ol><li><span><code>N-1</code> <span class="chg kept">kept</span>The same three parts as today, in one column. The hidden stepper goes away.</span></li><li><span><code>N-2</code> <span class="chg new">new</span>A model that is not downloaded can be downloaded in the list. The row shows the progress and the panel stays open.</span></li><li><span><code>N-3</code> <span class="chg new">new</span>The runtime can be changed here, and a missing runtime installs here. The backend is prefilled from the saved default or from the recommendation rule of WU-23.</span></li><li><span><code>N-4</code> <span class="chg kept">kept</span>The plan appears by itself, as today. A busy port is handled inside Review with two buttons, and Escape closes the panel.</span></li><li><span><code>N-5</code> <span class="chg new">new</span>A route checkbox. It is on when the role has no route. Today the user must find "Use" afterwards.</span></li><li><span><code>N-6</code> <span class="chg new">new</span>The draft survives closing the panel and a server discovery update. It ends on Launch or Discard.</span></li></ol></div><h2>Library, Runtimes</h2><p class="sub">Everything about a runtime in its card: install state, backends, probe, override. This merges the Runtimes section of Resources with the readiness sections of System.</p><div class="spec"><div class="scr"><div class="rail"><div class="brand">g0liteLLaMa</div><div class="it">Runners</div><div class="it">Chat</div><div class="it">Tools</div><div class="sep"></div><div class="it on">Library</div><div class="it">Settings</div></div><div class="main"><div class="top"><span class="ttl">Library</span><span class="w-in">Search and run · Ctrl K</span><span class="w-btn">Activity</span><span class="w-st ok">● Connected</span><span class="w-btn">Account ▾</span></div><div class="body"><div class="w-tabs"><span>Models</span><span class="on">Runtimes</span></div>
+<div class="w-row sp"><b class="cn">1</b><span>This Mac: Apple M2 Pro · 10 cores · Metal · no NPU</span><span class="w-btn">Details</span></div>
+<div class="w-card"><div class="w-row sp"><span class="w-h">LiteRT-LM <span class="w-sub">macOS Apple Silicon</span></span><span><span class="w-st ok">Installed</span> <span class="w-btn">Update</span> <span class="w-btn dng">Remove…</span></span></div>
+<b class="cn">2</b>
+<div class="w-line"><span><b>gpu</b></span><span><span class="w-st ok">● Available</span> <span class="w-sub">detected likely · probe passed</span></span><span><b class="cn">3</b> <span class="w-btn">Probe</span> <span class="w-btn">Override ▾</span></span></div>
+<div class="w-line"><span><b>cpu</b></span><span><span class="w-st warn">● Not probed</span> <span class="w-sub">a probe needs a downloaded model</span></span><span><span class="w-btn">Probe</span> <span class="w-btn">Override ▾</span></span></div></div>
+<div class="w-card"><div class="w-row sp"><span class="w-h">llama.cpp <span class="w-sub">macOS Apple Silicon · recommended</span></span><span><b class="cn">4</b> <span class="w-st off">Not installed</span> <span class="w-btn pri">Install</span></span></div>
+<div class="w-line"><span><b>metal</b></span><span><span class="w-st ok">● Likely</span> <span class="w-sub">detected from the hardware</span></span><span><span class="w-btn">Override ▾</span></span></div>
+<div class="w-line"><span><b>vulkan</b></span><span><span class="w-st off">○ Not found</span> <span class="w-sub">no Vulkan driver detected</span></span><span><span class="w-btn">Override ▾</span></span></div></div></div></div></div><ol><li><span><code>LR-1</code> <span class="chg moved">moved</span>A one-line hardware summary sits where it explains readiness. The full inventory is in Settings.</span></li><li><span><code>LR-2</code> <span class="chg moved">moved</span>The backend readiness matrix moves from System into the runtime it belongs to. One runtime card answers "is it installed" and "which backends work".</span></li><li><span><code>LR-3</code> <span class="chg renamed">renamed</span>Override on each backend row, and Probe on each row that the core can probe. Today that is LiteRT-LM CPU and GPU. The Override menu has three entries: Use detected state, Force on, Force off. Each has one line that says what it does. They replace "Disable", "Enable with warning", "Clear override" and "Run and mark failed".</span></li><li><span><code>LR-4</code> <span class="chg kept">kept</span>Install acts here, as today. A missing prerequisite shows what to do about it. The recommended mark comes from WU-23.</span></li><li class="x"><span><code>LR-5</code> <span class="chg removed">removed</span>The summary cards Ready, Needs evidence and Blocked, and the second runtime list on System.</span></li></ol></div><h2>Library, Models</h2><p class="sub">The Models section of Resources, with fewer controls.</p><div class="spec"><div class="scr"><div class="rail"><div class="brand">g0liteLLaMa</div><div class="it">Runners</div><div class="it">Chat</div><div class="it">Tools</div><div class="sep"></div><div class="it on">Library</div><div class="it">Settings</div></div><div class="main"><div class="top"><span class="ttl">Library</span><span class="w-in">Search and run · Ctrl K</span><span class="w-btn">Activity</span><span class="w-st ok">● Connected</span><span class="w-btn">Account ▾</span></div><div class="body"><div class="w-tabs"><span class="on">Models</span><span>Runtimes</span></div>
+<div class="w-row sp"><b class="cn">1</b><span>Recommended set: 3 models, 2 missing</span><span class="w-btn pri">Download recommended</span></div>
+<div class="w-row"><span class="w-in">Find</span><span class="w-in">Role ▾</span><span class="w-in">Runtime ▾</span><span class="w-in">State ▾</span></div>
+<div class="w-card"><b class="cn">2</b>
+<div class="w-line"><span><b>gemma4-litert</b><br><span class="w-sub">Main · LiteRT-LM</span></span><span><span class="w-st ok">● Downloaded</span><br><b class="cn">3</b> <span class="w-sub">Used by runner gemma4-litert</span></span><span><span class="w-btn dng">Delete…</span></span></div>
+<div class="w-line"><span><b>qwen3-embedding-iq4-mungert</b><br><span class="w-sub">Embedding · llama.cpp</span></span><span><span class="w-st warn">Downloading · 42%</span></span><span><span class="w-btn">Cancel</span></span></div>
+<div class="w-line"><span><b>qwen3-reranker-q4km</b><br><span class="w-sub">Reranking · llama.cpp</span></span><span><span class="w-st off">○ Not downloaded</span></span><span><span class="w-btn">Download</span></span></div></div>
+<div class="w-sub"><b class="cn">4</b> Download source: Hugging Face ▸</div></div></div></div><ol><li><span><code>LM-1</code> <span class="chg merged">merged</span>One button downloads the default set. It replaces Select defaults, Select required, the checkboxes and Download selected.</span></li><li><span><code>LM-2</code> <span class="chg kept">kept</span>One state word and one action per row. A finished task note clears by itself.</span></li><li><span><code>LM-3</code> <span class="chg new">new</span>The row names the runner that uses the model. Delete warns when a runner uses it.</span></li><li><span><code>LM-4</code> <span class="chg moved">moved</span>The source URL becomes a collapsed row. A failed gated download names the token variable to set.</span></li><li class="x"><span><code>LM-5</code> <span class="chg removed">removed</span>The three summary cards at the top of Resources and the Storage section, which moves to Settings.</span></li></ol></div><h2>Tools</h2><p class="sub">Embeddings, Rerank and Benchmark as siblings. This replaces Benchmarks.</p><div class="spec"><div class="scr"><div class="rail"><div class="brand">g0liteLLaMa</div><div class="it">Runners</div><div class="it">Chat</div><div class="it on">Tools</div><div class="sep"></div><div class="it">Library</div><div class="it">Settings</div></div><div class="main"><div class="top"><span class="ttl">Tools</span><span class="w-in">Search and run · Ctrl K</span><span class="w-btn">Activity</span><span class="w-st ok">● Connected</span><span class="w-btn">Account ▾</span></div><div class="body"><b class="cn">1</b><div class="w-tabs"><span class="on">Embeddings</span><span>Rerank</span><span>Benchmark</span></div>
+<div class="w-row"><b class="cn">2</b><span class="w-sub">Runner</span><span class="w-in">qwen3-embedding-2 ▾</span><span class="w-st ok">● running</span></div>
+<div class="w-row"><span class="w-sub">When none runs:</span><span class="w-st off">No embedding runner is running.</span><span class="w-btn">Launch one</span></div>
+<div class="w-cols">
+<div class="w-card"><b class="cn">3</b><span class="w-h">Input</span><span class="w-in">Text</span><div class="w-row"><span class="w-btn">Add files</span><span class="w-sub">PNG, JPEG</span></div><div class="w-row"><span class="w-btn pri">Create embedding</span></div></div>
+<div class="w-card"><span class="w-h">Result</span><span class="w-sub">768 dimensions</span><div class="w-log">[0.0132, -0.0417, 0.0288, …]</div><div class="w-row"><span class="w-btn">Copy JSON</span></div></div>
+</div></div></div></div><ol><li><span><code>T-1</code> <span class="chg moved">moved</span>Three tools, each with its own URL and palette entry. Embeddings leaves its hiding place inside Benchmarks. Rerank is new; the core already has the route for it.</span></li><li><span><code>T-2</code> <span class="chg merged">merged</span>One runner picker and one rule for a usable runner in Chat and in every tool: running, and healthy or degraded. "Launch one" opens the New runner panel here with the role set.</span></li><li><span><code>T-3</code> <span class="chg new">new</span>Each tool keeps its input and result while the app is open.</span></li><li class="x"><span><code>T-4</code> <span class="chg kept">kept</span>Benchmark keeps today's content. A result history needs backend work and is outside this layout.</span></li></ol></div><h2>Chat</h2><p class="sub">Chat keeps its structure. Three things change.</p><div class="spec"><div class="scr"><div class="rail"><div class="brand">g0liteLLaMa</div><div class="it">Runners</div><div class="it on">Chat</div><div class="it">Tools</div><div class="sep"></div><div class="it">Library</div><div class="it">Settings</div></div><div class="main"><div class="top"><span class="ttl">Chat</span><span class="w-in">Search and run · Ctrl K</span><span class="w-btn">Activity</span><span class="w-st ok">● Connected</span><span class="w-btn">Account ▾</span></div><div class="body"><div class="w-row sp"><div class="w-tabs"><span class="on">Chat 1</span><span>Chat 2</span><span>+</span></div><span><b class="cn">1</b> <span class="w-sub">Runner</span> <span class="w-in">gemma4-litert ▾</span> <span class="w-st off">○ stopped</span></span></div>
+<div class="w-card"><b class="cn">2</b><div class="w-row sp"><span>The runner is stopped.</span><span><span class="w-btn pri">Start</span> <span class="w-btn">Launch another…</span></span></div></div>
+<div class="w-cols">
+<div class="w-card" style="min-height:90px"><span class="w-sub">Transcript</span></div>
+<div class="w-card"><span class="w-h">Generation</span><span class="w-sub">System prompt, temperature, top P, top K, seed, max tokens, streaming, thinking</span></div>
+</div>
+<div class="w-row"><span class="w-in" style="flex:1">Message</span><span class="w-btn pri">Send</span><b class="cn">3</b><span class="w-btn dng">Clear…</span></div></div></div></div><ol><li><span><code>C-1</code> <span class="chg moved">moved</span>The runner picker sits in the header beside its state. Today it is "Concrete main runner" in the side panel.</span></li><li><span><code>C-2</code> <span class="chg renamed">renamed</span>Start shows its progress on the banner. "Launch another" opens the New runner panel over Chat. It replaces "Open Runners", which leads to Dashboard.</span></li><li><span><code>C-3</code> <span class="chg new">new</span>Clear asks before it deletes the transcript.</span></li><li class="x"><span><code>C-4</code> <span class="chg kept">kept</span>Tabs, transcript, composer and the Generation panel stay. Internal wording is replaced: Runner, Streaming, Thinking.</span></li></ol></div><h2>Settings</h2><p class="sub">Account, folders, appearance and maintenance. This replaces System and takes Storage from Resources.</p><div class="spec"><div class="scr"><div class="rail"><div class="brand">g0liteLLaMa</div><div class="it">Runners</div><div class="it">Chat</div><div class="it">Tools</div><div class="sep"></div><div class="it">Library</div><div class="it on">Settings</div></div><div class="main"><div class="top"><span class="ttl">Settings</span><span class="w-in">Search and run · Ctrl K</span><span class="w-btn">Activity</span><span class="w-st ok">● Connected</span><span class="w-btn">Account ▾</span></div><div class="body"><div class="w-cols" style="grid-template-columns:minmax(0,.55fr) minmax(0,1.6fr)">
+<div class="w-card"><b class="cn">1</b><b>Account and API key</b><span>Storage</span><span>Appearance</span><span>Maintenance</span><span>About this machine</span></div>
+<div style="display:flex;flex-direction:column;gap:8px;min-width:0">
+<div class="w-card"><span class="w-h">Account and API key</span>
+<div class="w-line"><span>Username</span><span class="w-sub">admin</span><span><span class="w-btn">Change password</span> <span class="w-btn">Sign out</span></span></div>
+<div class="w-line"><span>API address</span><span class="w-sub">http://127.0.0.1:9379/v1</span><span><span class="w-btn">Copy</span></span></div>
+<div class="w-line"><span>API key</span><span class="w-sub">••••••••••••</span><span><b class="cn">2</b> <span class="w-btn">Show</span> <span class="w-btn">Copy</span> <span class="w-btn dng">Replace…</span></span></div></div>
+<div class="w-card"><b class="cn">3</b><span class="w-h">Storage</span>
+<div class="w-line"><span>Application home</span><span class="w-sub">~/.g0liteLLaMa</span><span><span class="w-btn">Choose…</span></span></div>
+<div class="w-line"><span>Model folder</span><span class="w-sub">~/Models</span><span><span class="w-btn">Choose…</span></span></div>
+<div class="w-line"><span>Runtime folder and two cache folders</span><span class="w-sub">defaults</span><span><span class="w-btn">Choose…</span></span></div>
+<div class="w-row sp"><span class="w-st warn">Changes apply at the next start.</span><span><span class="w-btn">Save</span> <span class="w-btn dng">Quit…</span></span></div></div>
+</div></div></div></div></div><ol><li><span><code>S-1</code> <span class="chg renamed">renamed</span>Settings replaces System. Each section has a URL, and the account menu in the top bar opens the first one.</span></li><li><span><code>S-2</code> <span class="chg new">new</span>Replace asks first and says that the current key stops working at once.</span></li><li><span><code>S-3</code> <span class="chg merged">merged</span>Storage has one home. "Choose" fills the field and Save applies it at the next start. Quit asks first. The app does not start again by itself. Setup links here.</span></li><li class="x"><span><code>S-4</code> <span class="chg moved">moved</span>Appearance holds theme and accent from the top bar. Maintenance holds stale processes and Factory Reset. About holds the full hardware inventory and the paths.</span></li><li class="x"><span><code>S-5</code> <span class="chg removed">removed</span>Backend readiness and probes leave this page for Library, Runtimes.</span></li></ol></div><h2>Setup, first run only</h2><p class="sub">The page of WU-22 and WU-23, with every step done in place.</p><div class="spec"><div class="scr"><div class="rail"><div class="brand">g0liteLLaMa</div><div class="it on">Setup <small>2 left</small></div><div class="sep"></div><div class="it">Runners</div><div class="it">Chat</div><div class="it">Tools</div><div class="sep"></div><div class="it">Library</div><div class="it">Settings</div></div><div class="main"><div class="top"><span class="ttl">Setup</span><span class="w-in">Search and run · Ctrl K</span><span class="w-btn">Activity</span><span class="w-st ok">● Connected</span><span class="w-btn">Account ▾</span></div><div class="body"><div class="w-row sp"><b class="cn">1</b><span>Folders: default locations in ~/.g0liteLLaMa</span><span class="w-btn">Change folders</span></div>
+<div class="w-card"><b class="cn">2</b><div class="w-row sp"><span class="w-h">1. Install what fits this Mac</span><span class="w-btn pri">Install recommended</span></div>
+<div class="w-line"><span>LiteRT-LM runtime</span><span class="w-st off">○ Missing</span><span></span></div>
+<div class="w-line"><span>llama.cpp runtime, Metal</span><span class="w-st off">○ Missing</span><span></span></div>
+<div class="w-line"><span>gemma4-litert, qwen3-embedding-iq4-mungert, qwen3-reranker-q4km</span><span class="w-st off">○ Missing</span><span></span></div></div>
+<div class="w-card"><b class="cn">3</b><div class="w-row sp"><span class="w-h">2. Launch your first runner</span><span><span class="w-btn pri">Launch</span> <span class="w-btn">Change…</span></span></div><span class="w-sub">gemma4-litert on LiteRT-LM, GPU. It becomes the Main route.</span></div>
+<div class="w-card"><b class="cn">4</b><div class="w-row sp"><span class="w-h">3. Send a first message</span><span class="w-btn">Open Chat</span></div></div></div></div></div><ol><li><span><code>SU-1</code> <span class="chg moved">moved</span>The folder choice is one line at the top, because it decides where step 1 writes. The five cards live in Settings.</span></li><li><span><code>SU-2</code> <span class="chg kept">kept</span>This is the "Install recommended" button of WU-23. It runs here, with one progress row per item.</span></li><li><span><code>SU-3</code> <span class="chg new">new</span>The launch runs here, with the recommended choice filled in. "Change" opens the New runner panel. Today this step opens a modal and moves the user to Dashboard.</span></li><li><span><code>SU-4</code> <span class="chg new">new</span>Setup leaves the rail when every step is done. It stays reachable by URL and from Settings.</span></li><li class="x"><span><code>SU-5</code> <span class="chg kept">kept</span>The landing rule of WU-22 stays: the app opens Setup while a step is open.</span></li></ol></div></section>
+<section class="panel" id="moves" role="tabpanel" aria-labelledby="tab-moves" hidden>
+<h2>Where every current section goes</h2>
+<p class="sub">All 40 sections and frame parts of the <a href="https://claude.ai/artifact/HgJFKRxwbvsHxycJwoVozd" target="_blank" rel="noopener">UI Map</a>, with their place in the target. Nothing is dropped without a line here.</p>
+<div class="scroll"><table class="controls"><thead><tr><th>Today</th><th>Target</th><th>Change</th></tr></thead><tbody><tr class="rg"><th colspan="3">Frame</th></tr><tr><td><code>M-01</code> Rail: Dashboard</td><td>Runners, the home page</td><td><span class="chg renamed">renamed</span></td></tr><tr><td><code>M-02</code> Rail: Benchmarks</td><td>Tools</td><td><span class="chg renamed">renamed</span></td></tr><tr><td><code>M-03</code> Rail: Setup</td><td>Shown only while a setup step is open</td><td><span class="chg kept">kept</span></td></tr><tr><td><code>M-04</code> Rail: Resources</td><td>Library</td><td><span class="chg renamed">renamed</span></td></tr><tr><td><code>M-05</code> Rail: System</td><td>Settings</td><td><span class="chg renamed">renamed</span></td></tr><tr><td><code>M-06</code> Top bar: Accent and Theme selects</td><td>Settings, Appearance, and the account menu</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-07</code> Top bar: inspector toggle and the global inspector</td><td>Removed. Check connection moves to the connection pill</td><td><span class="chg removed">removed</span></td></tr><tr><td><code>M-08</code> Drawer: Local feedback</td><td>Toasts</td><td><span class="chg removed">removed</span></td></tr><tr><td><code>M-09</code> Drawer: Durable Activity and task cards</td><td>Activity panel, Tasks and events</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-10</code> Drawer: Raw logs</td><td>Activity panel, Logs, for all sources</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-11</code> Command palette</td><td>Stays. Gains New runner, Account, Embeddings, Rerank, Benchmark. A task entry opens the Activity panel</td><td><span class="chg kept">kept</span></td></tr><tr class="rg"><th colspan="3">Dashboard</th></tr><tr><td><code>M-12</code> This machine</td><td>Library, Runtimes (one line) and Settings, About (full)</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-13</code> llama.cpp and LiteRT-LM tiles</td><td>Library, Runtimes</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-14</code> Role rows: runtime and model pickers, Start, Use, two clear buttons</td><td>Runners, API routes: one runner picker per role</td><td><span class="chg merged">merged</span></td></tr><tr><td><code>M-15</code> Runners header: Launch and Install per runtime</td><td>One New runner button</td><td><span class="chg merged">merged</span></td></tr><tr><td><code>M-16</code> Runner table</td><td>Runners list</td><td><span class="chg kept">kept</span></td></tr><tr><td><code>M-17</code> Runner inspector</td><td>Runner detail panel beside the list</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-18</code> Close runner dialog</td><td>Remove runner confirmation</td><td><span class="chg renamed">renamed</span></td></tr><tr><td><code>M-19</code> Launch modal</td><td>New runner panel, over any page</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-20</code> Port recovery dialog</td><td>Inside the Review part of the panel</td><td><span class="chg merged">merged</span></td></tr><tr class="rg"><th colspan="3">Chat</th></tr><tr><td><code>M-21</code> Session tabs, transcript, composer, Generation panel</td><td>Stay</td><td><span class="chg kept">kept</span></td></tr><tr><td><code>M-22</code> &quot;Concrete main runner&quot; select</td><td>Runner picker in the header</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-23</code> &quot;Open Runners&quot;</td><td>&quot;Launch another&quot;, which opens the panel in place</td><td><span class="chg renamed">renamed</span></td></tr><tr class="rg"><th colspan="3">Benchmarks</th></tr><tr><td><code>M-24</code> Retrieval benchmark</td><td>Tools, Benchmark, at /tools/benchmark</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-25</code> Embeddings toggle</td><td>Tools, Embeddings, at /tools/embeddings</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-26</code> No rerank tool</td><td>Tools, Rerank, at /tools/rerank</td><td><span class="chg new">new</span></td></tr><tr class="rg"><th colspan="3">Setup</th></tr><tr><td><code>M-27</code> Storage cards</td><td>Settings, Storage. Setup keeps one line and a link</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-28</code> Checks</td><td>Stay. The uv check goes away with WU-23</td><td><span class="chg kept">kept</span></td></tr><tr><td><code>M-29</code> Steps that open other pages</td><td>Steps that act in place</td><td><span class="chg merged">merged</span></td></tr><tr class="rg"><th colspan="3">Resources</th></tr><tr><td><code>M-30</code> Summary cards</td><td>Removed. The tabs carry the counts</td><td><span class="chg removed">removed</span></td></tr><tr><td><code>M-31</code> Storage</td><td>Settings, Storage</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-32</code> Runtimes</td><td>Library, Runtimes</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-33</code> Models</td><td>Library, Models</td><td><span class="chg moved">moved</span></td></tr><tr class="rg"><th colspan="3">System</th></tr><tr><td><code>M-34</code> Account</td><td>Settings, Account and API key, and the account menu</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-35</code> Summary cards</td><td>Removed</td><td><span class="chg removed">removed</span></td></tr><tr><td><code>M-36</code> Hardware inventory</td><td>Settings, About this machine</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-37</code> Backend readiness matrix</td><td>Library, Runtimes, inside each runtime card</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-38</code> Backend probes</td><td>A Probe button on each backend row that the core can probe</td><td><span class="chg moved">moved</span></td></tr><tr><td><code>M-39</code> Runtime and persistence paths</td><td>Settings, Storage and About</td><td><span class="chg merged">merged</span></td></tr><tr><td><code>M-40</code> Maintenance and Factory Reset</td><td>Settings, Maintenance</td><td><span class="chg moved">moved</span></td></tr></tbody></table></div>
+
+<h2>Addresses</h2>
+<p class="sub">Every page, tab and settings section has its own address. The New runner panel has none, because it opens over the current page.</p>
+<div class="scroll"><table><thead><tr><th>Address</th><th>Shows</th><th>Note</th></tr></thead><tbody><tr><td><code>/</code></td><td>Runners</td><td>Home page</td></tr><tr><td><code>/chat</code></td><td>Chat</td><td></td></tr><tr><td><code>/tools/embeddings</code></td><td>Tools, Embeddings</td><td>/tools opens this tab</td></tr><tr><td><code>/tools/rerank</code></td><td>Tools, Rerank</td><td></td></tr><tr><td><code>/tools/benchmark</code></td><td>Tools, Benchmark</td><td></td></tr><tr><td><code>/library/models</code></td><td>Library, Models</td><td>/library opens this tab</td></tr><tr><td><code>/library/runtimes</code></td><td>Library, Runtimes</td><td></td></tr><tr><td><code>/settings/account</code></td><td>Settings, Account and API key</td><td>/settings opens this section</td></tr><tr><td><code>/settings/storage</code></td><td>Settings, Storage</td><td></td></tr><tr><td><code>/settings/appearance</code></td><td>Settings, Appearance</td><td></td></tr><tr><td><code>/settings/maintenance</code></td><td>Settings, Maintenance</td><td></td></tr><tr><td><code>/settings/about</code></td><td>Settings, About this machine</td><td></td></tr><tr><td><code>/setup</code></td><td>Setup</td><td>Landing page while a setup step is open</td></tr></tbody></table></div>
+<p class="sub" style="margin-top:14px">Today's addresses keep working and lead to the new place.</p>
+<div class="scroll"><table><thead><tr><th>Today</th><th>Leads to</th></tr></thead><tbody><tr><td><code>/runners</code></td><td>/</td></tr><tr><td><code>/launch</code></td><td>/ with the New runner panel open</td></tr><tr><td><code>/benchmarks</code></td><td>/tools/benchmark</td></tr><tr><td><code>/resources</code></td><td>/library/models</td></tr><tr><td><code>/system</code></td><td>/settings/account</td></tr></tbody></table></div>
+</section>
+<section class="panel" id="flows" role="tabpanel" aria-labelledby="tab-flows" hidden>
+<h2>The ten tasks, today and on the target</h2>
+<p class="sub">The same tasks as in the UI Map, walked through the target layout. The target numbers are a design intent. Nothing is built or measured yet.</p>
+<div class="scroll"><table class="cmp"><thead><tr><th rowspan="2">Task</th><th colspan="3" class="n">Today</th><th colspan="3" class="n">Target</th></tr>
+<tr><th class="n">Steps</th><th class="n">Places</th><th class="n">Changes of place</th><th class="n">Steps</th><th class="n">Places</th><th class="n">Changes of place</th></tr></thead>
+<tbody><tr><td>First start to first reply (desktop)</td><td class="n">13</td><td class="n">7</td><td class="n">10</td><td class="n better">5</td><td class="n better">3</td><td class="n better">2</td></tr><tr><td>Launch one more runner</td><td class="n">7</td><td class="n">2</td><td class="n">2</td><td class="n better">4</td><td class="n better">1</td><td class="n better">0</td></tr><tr><td>The runtime is not installed yet</td><td class="n">3</td><td class="n">2</td><td class="n">2</td><td class="n">3</td><td class="n better">1</td><td class="n better">0</td></tr><tr><td>Make a backend usable</td><td class="n">5</td><td class="n">3</td><td class="n">2</td><td class="n better">3</td><td class="n better">2</td><td class="n better">1</td></tr><tr><td>Chat when the runner is down</td><td class="n">5</td><td class="n">2</td><td class="n">2</td><td class="n better">3</td><td class="n better">1</td><td class="n better">0</td></tr><tr><td>Create an embedding</td><td class="n">5</td><td class="n">2</td><td class="n">2</td><td class="n better">3</td><td class="n better">1</td><td class="n better">0</td></tr><tr><td>Read the logs of one runner</td><td class="n">4</td><td class="n">3</td><td class="n">2</td><td class="n better">2</td><td class="n better">1</td><td class="n better">0</td></tr><tr><td>Find out whether a click worked</td><td class="n">3</td><td class="n">3</td><td class="n">2</td><td class="n better">1</td><td class="n better">1</td><td class="n better">0</td></tr><tr><td>Change a storage folder</td><td class="n">3</td><td class="n">2</td><td class="n">1</td><td class="n">3</td><td class="n">2</td><td class="n">1</td></tr><tr><td>Copy or replace the API key</td><td class="n">3</td><td class="n">1</td><td class="n">0</td><td class="n">3</td><td class="n">1</td><td class="n">0</td></tr></tbody><tfoot><tr><td>All ten tasks</td><td class="n">51</td><td></td><td class="n">25</td><td class="n">30</td><td></td><td class="n">4</td></tr></tfoot></table></div>
+<article class="flow"><header><h3><code>FL-01</code> First start to first reply (desktop)</h3><span class="count">5 steps · 3 places · 2 changes of place · today 13 · 7 · 10</span></header><div class="steps"><div class="step s-gate"><div class="where"><span><span class="tag t-gate">Before the shell</span></span></div>Create the account.</div><div class="step s-setup hop"><div class="where"><span><span class="tag t-setup">Setup</span></span></div>The app opens Setup. Optional: Change folders first.</div><div class="step s-setup"><div class="where"><span><span class="tag t-setup">Setup</span></span></div>Press Install recommended. Runtimes and default models install here.</div><div class="step s-setup"><div class="where"><span><span class="tag t-setup">Setup</span></span></div>Press Launch. The recommended runner starts and becomes the Main route.</div><div class="step s-chat hop"><div class="where"><span><span class="tag t-chat">Chat</span></span></div>Press Open Chat. Type and send.</div></div></article><article class="flow"><header><h3><code>FL-02</code> Launch one more runner</h3><span class="count">4 steps · 1 place · 0 changes of place · today 7 · 2 · 2</span></header><div class="steps"><div class="step s-runners"><div class="where"><span><span class="tag t-runners">Runners</span></span></div>Press New runner. The panel opens over the page.</div><div class="step s-runners"><div class="where"><span><span class="tag t-runners">Runners</span></span></div>Pick role and model. Backend and device are filled in.</div><div class="step s-runners"><div class="where"><span><span class="tag t-runners">Runners</span></span></div>Read the plan. Keep or clear the route checkbox. Press Launch.</div><div class="step s-runners"><div class="where"><span><span class="tag t-runners">Runners</span></span></div>The panel closes. The runner is selected in the list.</div></div></article><article class="flow"><header><h3><code>FL-03</code> The runtime is not installed yet</h3><span class="count">3 steps · 1 place · 0 changes of place · today 3 · 2 · 2</span></header><div class="steps"><div class="step s-runners"><div class="where"><span><span class="tag t-runners">Runners</span></span></div>Press New runner.</div><div class="step s-runners"><div class="where"><span><span class="tag t-runners">Runners</span></span></div>The panel says the runtime is not installed. Press Install there and wait.</div><div class="step s-runners"><div class="where"><span><span class="tag t-runners">Runners</span></span></div>Go on with the launch.</div></div></article><article class="flow"><header><h3><code>FL-04</code> Make a backend usable</h3><span class="count">3 steps · 2 places · 1 change of place · today 5 · 3 · 2</span></header><div class="steps"><div class="step s-library"><div class="where"><span><span class="tag t-library">Library</span></span></div>Library, Runtimes: each backend row of the runtime card shows its state.</div><div class="step s-library"><div class="where"><span><span class="tag t-library">Library</span></span></div>Press Probe on the row, where the core can probe that backend. Optional: Override.</div><div class="step s-runners hop"><div class="where"><span><span class="tag t-runners">Runners</span></span></div>New runner: pick the backend.</div></div></article><article class="flow"><header><h3><code>FL-05</code> Chat when the runner is down</h3><span class="count">3 steps · 1 place · 0 changes of place · today 5 · 2 · 2</span></header><div class="steps"><div class="step s-chat"><div class="where"><span><span class="tag t-chat">Chat</span></span></div>The banner says the runner is stopped. Press Start. The banner shows the progress.</div><div class="step s-chat"><div class="where"><span><span class="tag t-chat">Chat</span></span></div>Or press Launch another. The panel opens over Chat.</div><div class="step s-chat"><div class="where"><span><span class="tag t-chat">Chat</span></span></div>Send.</div></div></article><article class="flow"><header><h3><code>FL-06</code> Create an embedding</h3><span class="count">3 steps · 1 place · 0 changes of place · today 5 · 2 · 2</span></header><div class="steps"><div class="step s-tools"><div class="where"><span><span class="tag t-tools">Tools</span></span></div>Open Tools, Embeddings.</div><div class="step s-tools"><div class="where"><span><span class="tag t-tools">Tools</span></span></div>Pick a runner. If none runs, press Launch one. The panel opens here.</div><div class="step s-tools"><div class="where"><span><span class="tag t-tools">Tools</span></span></div>Enter text, add files, Create embedding, Copy JSON.</div></div></article><article class="flow"><header><h3><code>FL-07</code> Read the logs of one runner</h3><span class="count">2 steps · 1 place · 0 changes of place · today 4 · 3 · 2</span></header><div class="steps"><div class="step s-runners"><div class="where"><span><span class="tag t-runners">Runners</span></span></div>Select the runner.</div><div class="step s-runners"><div class="where"><span><span class="tag t-runners">Runners</span></span></div>Open its Logs tab. Filter or pause there.</div></div></article><article class="flow"><header><h3><code>FL-08</code> Find out whether a click worked</h3><span class="count">1 step · 1 place · 0 changes of place · today 3 · 3 · 2</span></header><div class="steps"><div class="step s-runners"><div class="where"><span><span class="tag t-runners">Runners</span></span></div>Press Restart. The row shows the progress and a toast reports the result.</div></div></article><article class="flow"><header><h3><code>FL-09</code> Change a storage folder</h3><span class="count">3 steps · 2 places · 1 change of place · today 3 · 2 · 1</span></header><div class="steps"><div class="step s-settings"><div class="where"><span><span class="tag t-settings">Settings</span></span></div>Settings, Storage: choose a folder and press Save.</div><div class="step s-settings"><div class="where"><span><span class="tag t-settings">Settings</span></span></div>Press Quit and confirm.</div><div class="step s-outside hop"><div class="where"><span><span class="tag t-outside">Outside the app</span></span></div>Start the app again. In a browser: restart the core.</div></div></article><article class="flow"><header><h3><code>FL-10</code> Copy or replace the API key</h3><span class="count">3 steps · 1 place · 0 changes of place · today 3 · 1 · 0</span></header><div class="steps"><div class="step s-settings"><div class="where"><span><span class="tag t-settings">Settings</span></span></div>Open the account menu and choose Account and API key.</div><div class="step s-settings"><div class="where"><span><span class="tag t-settings">Settings</span></span></div>Show, Copy.</div><div class="step s-settings"><div class="where"><span><span class="tag t-settings">Settings</span></span></div>Replace: confirm first.</div></div></article>
+</section>
+<section class="panel" id="rules" role="tabpanel" aria-labelledby="tab-rules" hidden>
+<h2>One word per action</h2>
+<p class="sub">Each action gets one name, used on every button, menu, dialog and toast.</p>
+<div class="scroll"><table><thead><tr><th>Action</th><th>Today</th><th>Target</th></tr></thead><tbody><tr><td><code>W-01</code> Create a new runner and start it</td><td>Start (role row), Launch llama.cpp, Launch LiteRT-LM, Launch Runner</td><td><strong>Launch</strong></td></tr><tr><td><code>W-02</code> Start a runner that exists</td><td>Start, Start chosen runner</td><td><strong>Start</strong></td></tr><tr><td><code>W-03</code> Delete a runner</td><td>Delete, Close, Close runner</td><td><strong>Remove</strong></td></tr><tr><td><code>W-04</code> Send a role&#x27;s API traffic to a runner</td><td>Use, Route</td><td><strong>Set as route</strong></td></tr><tr><td><code>W-05</code> Install a runtime</td><td>Install (acts on Resources, navigates on Dashboard)</td><td><strong>Install, and it always acts</strong></td></tr><tr><td><code>W-06</code> Go to another page</td><td>Open Resources, Open Runners, Install llama.cpp</td><td><strong>A link that names the page, used only when the action cannot happen in place</strong></td></tr><tr><td><code>W-07</code> The three roles</td><td>Main agent, Embeddings, Reranking and Main, Embedding, Reranking</td><td><strong>Main, Embedding, Reranking</strong></td></tr><tr><td><code>W-08</code> Pick a folder</td><td>Browse, which also saves</td><td><strong>Choose, which fills the field. Save applies it</strong></td></tr><tr><td><code>W-09</code> Force a backend on or off</td><td>Enable with warning, Disable, Clear override</td><td><strong>Override: Force on, Force off, Use detected state</strong></td></tr><tr><td><code>W-10</code> The panel for a runner</td><td>Runner inspector, beside a global Inspector</td><td><strong>Runner detail. No second inspector exists</strong></td></tr></tbody></table></div>
+<h2>Behaviour rules</h2>
+<p class="sub">Three short rule sets that answer the Results, Guards and State findings of the map. They apply to every page.</p>
+<div class="problems"><article class="problem"><h3>Feedback</h3><ul><li><code>FB-1</code> Every action ends in a toast that names the object and the result.</li><li><code>FB-2</code> A control that started a task shows the progress on itself until the task ends.</li><li><code>FB-3</code> An error appears beside the control that caused it, and stays until the user acts or dismisses it.</li><li><code>FB-4</code> The Activity button shows running tasks and marks a failure, with the panel closed.</li><li><code>FB-5</code> A form stays open until the server accepts it. A failed save keeps the typed values.</li></ul></article><article class="problem"><h3>Confirmation</h3><ul><li><code>CF-1</code> Ask before: Replace API key, Remove runner, Delete model, Remove runtime, Clear chat, Quit, Factory Reset.</li><li><code>CF-2</code> Ask before stopping a runner that is the route of a role, and say which role loses its route.</li><li><code>CF-3</code> Stop on a runner without a route needs no question.</li><li><code>CF-4</code> Every dialog closes on Escape and on its Cancel button.</li></ul></article><article class="problem"><h3>State</h3><ul><li><code>ST-1</code> A selection changes only what it names. Selecting a runner changes no filter elsewhere.</li><li><code>ST-2</code> The New runner draft and each tool&#x27;s input last until the user discards them or the app closes.</li><li><code>ST-3</code> A server update never resets a field the user has changed.</li><li><code>ST-4</code> One rule decides which runners are usable, in Chat and in every tool.</li><li><code>ST-5</code> A page keeps its scroll position and open tab when the user comes back.</li></ul></article></div>
+</section>
+<section class="panel" id="decisions" role="tabpanel" aria-labelledby="tab-decisions" hidden>
+<h2>Six structural choices</h2>
+<p class="sub">All six were accepted as proposed on November 19. The wireframes show the chosen answer.</p>
+<div class="decisions"><article class="decision"><h3><code>D-1</code> Is Runners the home page?</h3><p class="pick">Chosen: Yes. The app exists to serve models, so the first screen shows what is serving and where the API traffic goes.</p><p class="alt">Not chosen: A separate Overview page with hardware and health. It adds a page that changes nothing by itself, which is what Dashboard is today.</p></article><article class="decision"><h3><code>D-2</code> Does Setup stay in the rail?</h3><p class="pick">Chosen: Only while a step is open. After that it is a link in Settings.</p><p class="alt">Not chosen: Keep it always. It then repeats Library and Settings for the rest of the app&#x27;s life.</p></article><article class="decision"><h3><code>D-3</code> Is launching a panel or a page?</h3><p class="pick">Chosen: A side panel that opens over any page and keeps its draft.</p><p class="alt">Not chosen: A full page at /runners/new. It is simpler to build, and every launch from Chat or Tools becomes a change of place again.</p></article><article class="decision"><h3><code>D-4</code> One Tools page or three rail items?</h3><p class="pick">Chosen: One destination with three tabs and three URLs.</p><p class="alt">Not chosen: Embeddings, Rerank and Benchmark as rail items. The rail grows to seven for tools that are used rarely.</p></article><article class="decision"><h3><code>D-5</code> Where does backend readiness live?</h3><p class="pick">Chosen: Inside each runtime card in Library.</p><p class="alt">Not chosen: A separate Readiness tab in Library. It keeps the matrix view and keeps the split between a runtime and its backends.</p></article><article class="decision"><h3><code>D-6</code> Does the global inspector survive?</h3><p class="pick">Chosen: No. Its three blocks are a page name, a connection check and a colour legend.</p><p class="alt">Not chosen: Keep the panel and give it real content, such as the selected runner. The runner detail panel already does that job.</p></article></div>
+<h2>A possible order of work</h2>
+<p class="sub">Four slices, each usable by itself. The first one changes no page and removes the largest share of the confusion.</p>
+<ol class="slices"><li><b>Feedback, words and guards</b>Toasts, the Activity button, one name per action, confirmations, forms that wait for the server. No page moves. It fixes the Labels, Results and Guards findings on today&#x27;s layout.</li><li><b>Runners home and the New runner panel</b>API routes strip, runner list with detail panel, launch as a panel with draft, inline download and install, route checkbox.</li><li><b>Library and Settings</b>Readiness into the runtime cards, Models cleanup, Settings with Account, Storage, Appearance and Maintenance, account menu, removal of the global inspector.</li><li><b>Tools and Setup</b>Tools with three URLs and one runner picker, the Rerank tool, Setup steps that act in place and a rail item that goes away.</li></ol>
+<h2>How it fits WU-22 and WU-23</h2>
+<p class="sub">Both units stay valid. WU-22 gave Setup, the landing rule and the five folder cards. WU-23 adds the recommendation and the Install recommended button. The proposal moves the home of the folder cards to Settings, makes the launch step act in place, and takes Setup out of the rail when it is finished.</p>
+<h2>Outside this proposal</h2>
+<ul class="frictions" style="font-size:14px;max-width:86ch"><li>The reload cost: chat saves and WebSocket status frames that reload six requests. It is a data-flow fix and needs its own change.</li><li>The unused backend surface: routes, WebSocket messages, action types and state fields left from the terminal UI.</li><li>New capabilities besides Rerank: image and audio in Chat, external runners, benchmark history, probes for llama.cpp backends.</li><li>Visual style. The wireframes show structure and words. Colours, type and spacing stay as they are.</li></ul>
+</section>
+</div>
+<script>
+(function () {
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('.tabs button'));
+  var panels = Array.prototype.slice.call(document.querySelectorAll('.panel'));
+  function show(name) {
+    tabs.forEach(function (t) { t.setAttribute('aria-selected', String(t.dataset.tab === name)); });
+    panels.forEach(function (p) { p.hidden = p.id !== name; });
+  }
+  function route() {
+    var id = (location.hash || '#layout').slice(1);
+    show(document.getElementById(id) && document.getElementById(id).classList.contains('panel') ? id : 'layout');
+  }
+  tabs.forEach(function (t) { t.addEventListener('click', function () { location.hash = t.dataset.tab; show(t.dataset.tab); }); });
+  window.addEventListener('hashchange', route);
+  route();
+})();
+</script>
+</body>
+</html>

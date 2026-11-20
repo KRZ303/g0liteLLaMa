@@ -4,6 +4,7 @@
   import type { ApiClient, LogEntry } from '../../lib/api';
   import type { BackendReadinessRecord, Runner, WorkspaceSnapshot } from '../../lib/workspace';
   import Runners from '../runners/Runners.svelte';
+  import { runnersByRole } from '../runners/runners';
   import {
     createLaunchAPI,
     type LaunchDiscovery,
@@ -178,8 +179,8 @@
 
   const matchingRunner = (role: Role) => {
     const selected = selections[role];
-    return snapshot?.runners.find((runner) =>
-      runner.role === role && runner.runtime === selected.runtime && runner.modelId === selected.modelId && live(runner));
+    return runnersByRole(snapshot?.runners ?? [], role).find((runner) =>
+      runner.runtime === selected.runtime && runner.modelId === selected.modelId && live(runner));
   };
 
   function runRoleAction(role: Role): void {

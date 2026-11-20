@@ -118,6 +118,11 @@ func New(target string) (*Proxy, error) {
 		http.Error(w, "upstream litert-lm server unavailable", http.StatusBadGateway)
 	}
 	reverse.ModifyResponse = func(response *http.Response) error {
+		for name := range response.Header {
+			if strings.HasPrefix(strings.ToLower(name), "access-control-") {
+				delete(response.Header, name)
+			}
+		}
 		if IsRunnerTargeted(response.Request.Context()) {
 			if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
 				return ErrRunnerTargetRedirect

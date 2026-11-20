@@ -242,6 +242,7 @@ test('WebSocket uses cookie-compatible URL, existing protocol, and bounded recon
   const offered = [];
   const logs = [];
   const statuses = [];
+  const states = [];
   const subscription = subscribeLogsAndStatus({
     baseOrigin: 'https://127.0.0.1:49152',
     minReconnectMs: 10,
@@ -255,6 +256,7 @@ test('WebSocket uses cookie-compatible URL, existing protocol, and bounded recon
     },
     onLog: (entry) => logs.push(entry),
     onStatus: (status) => statuses.push(status),
+    onState: (state) => states.push(state),
   });
 
   expect(urls).toEqual(['wss://127.0.0.1:49152/g0litellama/v1/ws']);
@@ -276,6 +278,7 @@ test('WebSocket uses cookie-compatible URL, existing protocol, and bounded recon
   subscription.stop();
   await subscription.done;
   expect(sockets[1].closed).toBe(true);
+  expect(states).toEqual(['connecting', 'open', 'reconnecting', 'stopped']);
 });
 
 describe('desktop session headers', () => {

@@ -5,8 +5,13 @@ import {
   applicableLaunchOptions,
   copySelection,
   createLaunchAPI,
+  filterLaunchOptions,
   isStaleLaunchPlan,
+  recoveryFromError,
   selectionForLaunchProfile,
+  updateLaunchOption,
+  updateLaunchOptionDefault,
+  withConcreteLaunchDevice,
 } from './launch';
 
 /** @type {import('./launch').LaunchSelection} */
@@ -43,6 +48,30 @@ describe('launch workspace contracts', () => {
     expect(isStaleLaunchPlan(new ApiError('evicted', { status: 404, code: 'launch_plan_not_found' }))).toBe(true);
     expect(isStaleLaunchPlan(new ApiError('missing', { status: 404, code: 'not_found' }))).toBe(false);
     expect(isStaleLaunchPlan(new Error('offline'))).toBe(false);
+  });
+
+  test('preserves launch option and verified device behavior used by both renderers', () => {
+    /** @type {import('./launch').LaunchOption} */
+    const option = {
+      id: 'ctx-size', runtime: 'llamacpp', backends: [], roles: [], short: '-c', long: '--ctx-size',
+      kind: 'int', defaultText: '4096', enums: [], description: 'Context length',
+    };
+    expect(filterLaunchOptions([option], ' LENGTH ')).toEqual([option]);
+    expect(filterLaunchOptions([option], 'audio')).toEqual([]);
+    const changed = { ...selection, ...updateLaunchOption(selection, option, '8192') };
+    expect(changed.optionOverrides).toEqual({ 'ctx-size': '8192' });
+    expect(updateLaunchOptionDefault(changed, option, true)).toEqual({
+      optionOverrides: {}, removedDefaults: ['ctx-size'],
+    });
+    expect(withConcreteLaunchDevice({ ...selection, device: '' }, [{
+      name: selection.variant, backend: 'metal', ready: true, error: '', devices: [
+        { id: 'unverified', target: 'unverified', description: '', verified: false },
+        { id: 'verified', target: 'Metal.1', description: '', verified: true },
+      ],
+    }]).device).toBe('Metal.1');
+    expect(recoveryFromError(new ApiError('busy', {
+      status: 409, body: { recovery: { confirmationId: 'opaque', port: 9780, killable: true } },
+    }))).toMatchObject({ confirmationId: 'opaque', port: 9780, killable: true });
   });
 
   test('applies only the exact profile key and clears unsaved-key advanced state', () => {

@@ -1,16 +1,25 @@
 import { describe, expect, test } from 'bun:test';
 
+import { ApiError } from '../../lib/api/client';
 import {
   MAX_CHAT_MESSAGES,
+  appendChatDelta,
+  applyChatPatch,
   buildChatCompletionRequest,
+  chatTranscriptPatch,
   chatRunnerEligible,
+  chatSessionPatchRequest,
+  createChatPatchQueue,
   createSendGuard,
   createStreamBatcher,
+  finalizeChatAssistant,
+  hasChatTranscriptPrefix,
   mergeChatMessages,
   parseChatCompletion,
   parseChatState,
   parseOpenAIStreamLine,
   removePendingChatTurn,
+  retryChatRevision,
   runnerAvailability,
 } from './chat';
 
@@ -50,6 +59,168 @@ function session(overrides = {}) {
 }
 
 describe('chat workspace contracts', () => {
+  test('coalesces a draft and settings and retries one failed save', async () => {
+    const queue = createChatPatchQueue();
+    const attempts = [];
+    const save = async (patch) => {
+      attempts.push(patch);
+      throw new Error('save rejected');
+    };
+    queue.schedule('chat-1', { draft: 'old draft', topP: 0.8 }, save);
+    queue.schedule('chat-1', { draft: 'current draft' }, save);
+    await expect(queue.flush('chat-1')).rejects.toThrow('save rejected');
+    await expect(queue.flush('chat-1')).rejects.toThrow('save rejected');
+    await queue.flush('chat-1');
+    expect(attempts).toEqual([
+      { draft: 'current draft', topP: 0.8 },
+      { draft: 'current draft', topP: 0.8 },
+    ]);
+    queue.cancel();
+  });
+
+  test('retries only unsuperseded fields when newer draft and older save are both in flight', async () => {
+    const queue = createChatPatchQueue();
+    const attempts = [];
+    let rejectOld = () => {};
+    let finishNew = () => {};
+    queue.schedule('chat-1', { draft: 'old draft', topP: 0.8 }, async (patch) => {
+      attempts.push(patch);
+      if (patch.draft) await new Promise((_, reject) => { rejectOld = () => reject(new Error('old save rejected')); });
+    });
+    const oldSave = queue.flush('chat-1');
+    queue.schedule('chat-1', { draft: 'new draft' }, async (patch) => {
+      attempts.push(patch);
+      await new Promise((resolve) => { finishNew = () => resolve(undefined); });
+    });
+    const newSave = queue.flush('chat-1');
+    rejectOld();
+    await expect(oldSave).rejects.toThrow('old save rejected');
+    finishNew();
+    await newSave;
+    await queue.flush('chat-1');
+    expect(attempts).toEqual([
+      { draft: 'old draft', topP: 0.8 }, { draft: 'new draft' }, { topP: 0.8 },
+    ]);
+    queue.cancel();
+  });
+
+  test('settles an in-flight draft and any retry before a destructive confirmation', async () => {
+    const queue = createChatPatchQueue();
+    const attempts = [];
+    let rejectFirst = () => {};
+    queue.schedule('chat-1', { draft: 'new draft' }, async (patch) => {
+      attempts.push(patch);
+      if (attempts.length === 1) await new Promise((_, reject) => { rejectFirst = () => reject(new Error('Network changed')); });
+    });
+    const first = queue.flush('chat-1');
+    const confirmed = queue.settle('chat-1');
+    rejectFirst();
+    await expect(first).rejects.toThrow('Network changed');
+    await confirmed;
+    expect(attempts).toEqual([{ draft: 'new draft' }, { draft: 'new draft' }]);
+    expect(queue.read('chat-1')).toBeUndefined();
+    queue.cancel();
+  });
+
+  test('discard prevents an in-flight failure from retrying after a newer write', async () => {
+    const queue = createChatPatchQueue();
+    const attempts = [];
+    let rejectDiscarded = () => {};
+    queue.schedule('chat-1', { draft: 'old draft', topP: 0.8 }, async (patch) => {
+      attempts.push(patch);
+      await new Promise((_, reject) => { rejectDiscarded = () => reject(new Error('old save rejected')); });
+    });
+    const oldSave = queue.flush('chat-1');
+    queue.discard('chat-1');
+    queue.schedule('chat-1', { draft: 'new draft' }, async (patch) => { attempts.push(patch); });
+    await queue.flush('chat-1');
+    rejectDiscarded();
+    await expect(oldSave).rejects.toThrow('old save rejected');
+    await queue.flush('chat-1');
+    expect(attempts).toEqual([{ draft: 'old draft', topP: 0.8 }, { draft: 'new draft' }]);
+    queue.cancel();
+  });
+
+  test.each(['in flight', 'queued to retry'])('Send retires the consumed draft when its old save is %s', async (state) => {
+    const queue = createChatPatchQueue();
+    const attempts = [];
+    let rejectOld = () => {};
+    queue.schedule('chat-1', { draft: 'consumed prompt', topP: 0.8 }, async (patch) => {
+      attempts.push(patch);
+      if ('draft' in patch) await new Promise((_, reject) => { rejectOld = () => reject(new Error('old save rejected')); });
+    });
+    const oldSave = queue.flush('chat-1');
+    if (state === 'queued to retry') {
+      rejectOld();
+      await expect(oldSave).rejects.toThrow('old save rejected');
+    } else {
+      await queue.flush('chat-1');
+    }
+    queue.supersede('chat-1', 'draft');
+    attempts.push({ draft: '', messages: [{ role: 'user', content: 'consumed prompt' }] });
+    if (state === 'in flight') {
+      rejectOld();
+      await expect(oldSave).rejects.toThrow('old save rejected');
+    }
+    await queue.flush('chat-1');
+    expect(attempts).toEqual([
+      { draft: 'consumed prompt', topP: 0.8 },
+      { draft: '', messages: [{ role: 'user', content: 'consumed prompt' }] },
+      { topP: 0.8 },
+    ]);
+    queue.cancel();
+  });
+
+  test('refreshes only a chat revision conflict before retrying with the latest revision', async () => {
+    const revisions = [];
+    let revision = 4;
+    const draft = 'locally typed';
+    const saved = await retryChatRevision(async (retry) => {
+      revisions.push(revision);
+      if (!retry) throw new ApiError('stale', { status: 409, code: 'revision_conflict' });
+      return { expectedRevision: revision, draft };
+    }, async () => { revision = 5; });
+    expect(revisions).toEqual([4, 5]);
+    expect(saved).toEqual({ expectedRevision: 5, draft });
+  });
+
+  test('retains streamed text but excludes an interrupted assistant from the next request', () => {
+    const initial = session({ messages: [
+      { role: 'user', content: 'Hello', status: 'final' },
+      { role: 'assistant', content: '', status: 'partial' },
+    ] });
+    const partial = applyChatPatch(initial, appendChatDelta(initial, 'Partial reply', 'Thinking'));
+    expect(chatTranscriptPatch(partial, true)).toMatchObject({ busy: true, assistantIndex: 1, thinkingText: 'Thinking' });
+    const stopped = applyChatPatch(partial, finalizeChatAssistant(partial, 'interrupted'));
+    expect(chatTranscriptPatch(stopped, false)).toMatchObject({ busy: false, assistantIndex: -1 });
+    expect(stopped.messages.at(-1)).toEqual({ role: 'assistant', content: 'Partial reply', status: 'interrupted' });
+    expect(buildChatCompletionRequest(stopped, runner).messages).toEqual([{ role: 'user', content: 'Hello' }]);
+    expect(initial.messages.at(-1).content).toBe('');
+  });
+
+  test('keeps renderer message IDs out of strict core PATCH bodies', () => {
+    const messages = [{ id: 'local-1', role: 'assistant', content: 'Partial reply', status: 'partial' }];
+    const patch = chatSessionPatchRequest({ messages, assistantIndex: 0 }, 5);
+    expect(patch).toEqual({
+      messages: [{ role: 'assistant', content: 'Partial reply', status: 'partial' }],
+      assistantIndex: 0,
+      expectedRevision: 5,
+    });
+    expect(messages[0].id).toBe('local-1');
+    expect(chatSessionPatchRequest({ draft: 'unchanged' }, 6)).toEqual({ draft: 'unchanged', expectedRevision: 6 });
+  });
+
+  test('identifies acknowledged history across UI IDs and peer appends but rejects clearing or replacement', () => {
+    /** @type {import('./chat').ChatMessage[]} */
+    const acknowledged = [{ id: 'local-1', role: 'user', content: 'Original', status: 'final' }];
+    expect(hasChatTranscriptPrefix([
+      { role: 'user', content: 'Original' },
+      { role: 'assistant', content: 'Another reply', status: 'partial' },
+    ], acknowledged)).toBe(true);
+    expect(hasChatTranscriptPrefix([], acknowledged)).toBe(false);
+    expect(hasChatTranscriptPrefix([{ role: 'user', content: 'Replacement' }], acknowledged)).toBe(false);
+  });
+
   test('parses canonical map or array projections without truncating persisted history', () => {
     const messages = Array.from({ length: MAX_CHAT_MESSAGES + 5 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: String(index), status: 'final' }));
     const map = parseChatState({ version: 1, activeSessionId: 'chat-1', sessions: { 'chat-1': { ...session(), messages } } });
@@ -251,17 +422,16 @@ describe('chat workspace contracts', () => {
     expect(guard.begin('chat-1')).toBeDefined();
   });
 
-  test('never replaces a controller without aborting it and ignores stale releases', () => {
+  test('refuses concurrent sends across sessions and ignores stale releases', () => {
     const guard = createSendGuard();
-    const superseded = guard.begin('chat-1');
-    const next = guard.begin('chat-2');
-    expect(next).toBeDefined();
-    expect(next).not.toBe(superseded);
-    expect(superseded.signal.aborted).toBe(true);
-    expect(guard.current()).toBe(next);
+    const first = guard.begin('chat-1');
+    expect(guard.begin('chat-2')).toBeUndefined();
+    expect(guard.current()).toBe(first);
+    expect(first.signal.aborted).toBe(false);
+    guard.release(first);
 
-    // The superseded send's finally must not clear the newer controller.
-    guard.release(superseded);
+    const next = guard.begin('chat-2');
+    guard.release(first);
     expect(guard.current()).toBe(next);
     expect(next.signal.aborted).toBe(false);
     guard.release(next);

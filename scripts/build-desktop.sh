@@ -94,7 +94,11 @@ mkdir -p "$stage"
 
 cd "$root"
 bun install --frozen-lockfile
-bun run web:build
+if [[ "${G0LITELLAMA_UI:-}" == next ]]; then
+  bun run ui:build
+else
+  bun run web:build
+fi
 
 case "$target" in
   *-apple-darwin)

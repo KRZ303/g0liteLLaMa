@@ -2,7 +2,8 @@
   import { tick } from 'svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
-  import { ApiError, type ApiClient } from '$lib/api';
+  import type { ApiClient } from '$lib/api';
+  import { passwordHint, validNewPassword, changeAccountPassword, passwordFailure, readAPIKey, signOutAccount } from './account';
 
   let { api, username, apiAddress, desktop, onSignOut }: {
     api: ApiClient;
@@ -22,7 +23,6 @@
   let busy = $state(false);
   let error = $state('');
   let status = $state('');
-  const passwordHint = 'Use at least 8 characters.';
 
   async function showPasswordForm(): Promise<void> {
     error = status = '';
@@ -42,18 +42,16 @@
     event.preventDefault();
     if (busy) return;
     error = status = '';
-    if ([...newPassword].length < 8) {
+    if (!validNewPassword(newPassword)) {
       error = passwordHint;
       newField?.focus();
       return;
     }
     busy = true;
-    const body = JSON.stringify({ currentPassword, newPassword });
+    const request = changeAccountPassword(api, currentPassword, newPassword);
     currentPassword = newPassword = '';
     try {
-      await api.request('/g0litellama/v1/account/password', {
-        method: 'PATCH', headers: { 'content-type': 'application/json' }, body,
-      });
+      await request;
       if (desktop) {
         busy = false;
         status = 'Password changed.';
@@ -62,9 +60,7 @@
         onSignOut();
       }
     } catch (cause) {
-      error = cause instanceof ApiError && cause.status === 403
-        ? 'Current password is incorrect.'
-        : 'The password could not be changed.';
+      error = passwordFailure(cause);
     } finally {
       busy = false;
       if (error) {
@@ -79,10 +75,7 @@
     apiKey = error = status = '';
     busy = true;
     try {
-      const result = await api.request<{ apiKey: string }>('/g0litellama/v1/account/api-key', {
-        method: replace ? 'POST' : 'GET',
-      });
-      apiKey = result.apiKey;
+      apiKey = await readAPIKey(api, replace);
       if (replace) status = 'API key replaced.';
     } catch {
       error = replace ? 'The API key could not be replaced.' : 'The API key could not be loaded.';
@@ -106,7 +99,7 @@
     apiKey = error = status = '';
     busy = true;
     try {
-      await api.request('/g0litellama/v1/account/logout', { method: 'POST' });
+      await signOutAccount(api);
       onSignOut();
     } catch {
       error = 'Sign-out failed. Try again.';

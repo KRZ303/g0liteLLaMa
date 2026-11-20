@@ -1,0 +1,30 @@
+diff --git a/dist/index.js b/dist/index.js
+index 394dbc2272f43b84642b0f9d5cc7eb1eacb0ffb3..261ec7ff95d4a72851dd5a8f09f586b9c9b56e51 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -2,8 +2,2 @@
+-function __insertCSS(code) {
+-  if (!code || typeof document == 'undefined') return
+-  let head = document.head || document.getElementsByTagName('head')[0]
+-  let style = document.createElement('style')
+-  style.type = 'text/css'
+-  head.appendChild(style)
+-  ;style.styleSheet ? (style.styleSheet.cssText = code) : style.appendChild(document.createTextNode(code))
+-}
++// g0liteLLaMa loads the exported stylesheet under its Content Security Policy.
++function __insertCSS() {}
+diff --git a/dist/index.mjs b/dist/index.mjs
+index c124f821a68f7070647a5a04441d0caa53689662..3422f21dd933b7fb5d7941b5d2a736c5d687cbbe 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -2,8 +2,2 @@
+-function __insertCSS(code) {
+-  if (!code || typeof document == 'undefined') return
+-  let head = document.head || document.getElementsByTagName('head')[0]
+-  let style = document.createElement('style')
+-  style.type = 'text/css'
+-  head.appendChild(style)
+-  ;style.styleSheet ? (style.styleSheet.cssText = code) : style.appendChild(document.createTextNode(code))
+-}
++// g0liteLLaMa loads the exported stylesheet under its Content Security Policy.
++function __insertCSS() {}

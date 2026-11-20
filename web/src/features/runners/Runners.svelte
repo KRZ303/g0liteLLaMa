@@ -2,10 +2,12 @@
   import { tick } from 'svelte';
   import type { LogEntry } from '../../lib/api';
   import type { Runner, Task, WorkspaceSnapshot } from '../../lib/workspace';
-  import { redactCommandForDisplay } from '../../lib/workspace';
+  import {
+    parseRunnerPatch, runnerCommandPreview as commandPreview, runnerEditValues,
+    runnerEndpointEvidence as endpointEvidence, sortRunners, type RunnerSortKey as SortKey,
+  } from './runners';
 
   type RunnerAction = 'start' | 'stop' | 'restart' | 'route' | 'close' | 'patch';
-  type SortKey = 'state' | 'role' | 'id' | 'model' | 'runtime' | 'backend' | 'health';
 
   let {
     snapshot,
@@ -91,43 +93,16 @@
   const edit = (runner: Runner) => {
     editing = true;
     inspectorTab = 'configuration';
-    modelID = runner.modelId ?? '';
-    backend = runner.backend;
-    device = runner.device ?? '';
-    host = runner.host ?? '';
-    port = runner.port !== undefined ? String(runner.port) : '';
-    restartPolicy = runner.restartPolicy ?? 'never';
-    // Command-line override is never pre-filled: the server redacts the command
-    // for display, so echoing it back would persist a redacted argv.
-    commandLine = '';
+    ({ modelId: modelID, backend, device, host, port, restartPolicy, commandLine } = runnerEditValues(runner));
     validationError = '';
   };
   const saveEdit = (runner: Runner) => {
-    if (modelID.trim() === '') {
-      validationError = 'Model ID is required.';
+    const result = parseRunnerPatch({ modelId: modelID, backend, device, host, port, restartPolicy, commandLine });
+    if ('message' in result) {
+      validationError = result.message;
       return;
     }
-    if (backend.trim() === '') {
-      validationError = 'Backend is required.';
-      return;
-    }
-    const patch: Record<string, unknown> = {
-      modelId: modelID.trim(),
-      backend: backend.trim(),
-      device: device.trim(),
-      host: host.trim(),
-      restartPolicy,
-    };
-    if (port.trim() !== '') {
-      const parsed = Number(port);
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
-        validationError = 'Port must be a whole number between 1 and 65535.';
-        return;
-      }
-      patch.port = parsed;
-    }
-    if (commandLine.trim() !== '') patch.commandLine = commandLine.trim();
-    onAction('patch', runner.id, patch);
+    onAction('patch', runner.id, result.patch);
     editing = false;
   };
   const setSort = (key: SortKey) => {
@@ -137,33 +112,7 @@
       sortDirection = 'ascending';
     }
   };
-  const sortValue = (runner: Runner, key: SortKey): string | number => {
-    switch (key) {
-      case 'state': return runner.state;
-      case 'role': return runner.role;
-      case 'model': return runner.modelId ?? '';
-      case 'runtime': return runner.runtime;
-      case 'backend': return `${runner.backend} ${runner.device ?? ''}`;
-      case 'health': return runner.health ?? '';
-      default: return runner.id;
-    }
-  };
-  const rows = () => [...(snapshot?.runners ?? [])].sort((left, right) => {
-    const a = sortValue(left, sortKey);
-    const b = sortValue(right, sortKey);
-    const compared = typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b));
-    return sortDirection === 'ascending' ? compared : -compared;
-  });
-  const commandPreview = (runner: Runner) => runner.command?.length
-    ? redactCommandForDisplay(runner.command).join(' ')
-    : runner.launch
-      ? 'Server did not expose a local command.'
-      : 'External endpoint; no local command applies.';
-  const endpointEvidence = (runner: Runner) => !runner.launch
-    ? 'External endpoint hidden'
-    : runner.port !== undefined
-      ? `Managed port ${runner.port}`
-      : 'Managed port not reported';
+  const rows = () => sortRunners(snapshot?.runners ?? [], sortKey, sortDirection);
   const openClose = async (id: string, trigger: HTMLElement) => {
     closeID = id;
     closeTrigger = trigger;

@@ -261,12 +261,21 @@ func TestInstallScriptFailsOnUnsupportedPlatform(t *testing.T) {
 func TestReleaseScriptsBuildAssetsBeforeCore(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"build-release.sh", "build-release.ps1"} {
+	for _, name := range []string{"build-release.sh", "build-release.ps1", "build-desktop.sh", "build-desktop.ps1"} {
 		content := readScript(t, name)
-		assets := strings.Index(content, "bun run web:build")
 		core := strings.Index(content, "go build -tags webassets")
-		if assets < 0 || core <= assets {
-			t.Errorf("%s must build the web UI before embedding it in the core", name)
+		build := []string{`if [[ "${G0LITELLAMA_UI:-}" == next ]]; then`, "bun run ui:build", "else", "bun run web:build"}
+		if strings.HasSuffix(name, ".ps1") {
+			build = []string{`if ($env:G0LITELLAMA_UI -ceq "next") { "ui:build" } else { "web:build" }`, "bun run $UiBuild"}
+		}
+		previous := -1
+		for _, fragment := range build {
+			next := strings.Index(content[previous+1:], fragment)
+			if next < 0 || previous+1+next >= core {
+				t.Errorf("%s must select and build the web UI before embedding it in the core; missing %q", name, fragment)
+				break
+			}
+			previous += 1 + next
 		}
 	}
 }

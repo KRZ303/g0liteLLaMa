@@ -26,6 +26,304 @@ The acceptance receipt records final verification and its limits.
 
 ![Native Wails Dashboard](docs/screenshots/current/wails-dashboard.png)
 
+## November 19 React foundation
+
+The opt-in React UI adds the account gates, the rail, and the top bar. Search
+and Activity are disabled for this unit. The destination addresses open
+placeholders for the units that build their content.
+
+On macOS arm64, Computer Use captured the empty Create account gate and the
+authenticated Setup frame inline in Wails development mode. Vite served React
+on port 5173. The fixed core used port 9379 and a disposable app home. The
+2560×1440 logical display had a 2477×1410 work area. WebKit reported a
+1279×820 viewport at 2× scale. Check connection, the Appearance menu link,
+and authenticated reload passed. [Reproduction steps](docs/desktop-debugging.md#verify-the-react-foundation)
+
+Chromium captured Svelte and React Sign in and the frame in dark and light
+themes from the macOS arm64 embedded release cores at 1920×1080 and 1× scale.
+The theme, accent, fonts, panel radius, and material checks matched. The
+React frame follows the new layout and uses shadcn controls. On kAI, Chromium
+also captured both dark Sign in gates and the React frame from the Linux
+amd64 embedded release cores at 1512×982 and 1× scale. Browser captures are
+task artifacts. The native captures are inline.
+
+The review repair checks Setup on the first authenticated load at `/`. Selecting
+Runners from Setup stays on Runners until reload. A known open step can open
+Setup before the full count is available. Computer Use captured the empty gate,
+Runners after explicit navigation, and Setup after WebKit Reload in Wails on
+macOS arm64. The webview measured 1280×820 at 2× scale on a 2560×1440 display
+with a 2479×1410 usable area. Playwright repeated the dark and light captures
+from the embedded releases in Chromium at 1920×1080 and 1× scale.
+
+The reconnect repair retries the startup snapshot after the service recovers.
+Chromium verified that Setup and the event stream recover after the initial
+state reads fail. Computer Use captured the Setup frame after authenticated
+WebKit Reload in Wails on macOS arm64. A separate inspector launch measured
+1280×820 webview bounds at 2× scale on a 2560×1440 logical display.
+
+The round 4 repair covers an outage after the initial state response. The
+embedded React release resumed the event stream and opened Setup after
+the failed inventory reads retried. A Wails development run used a temporary
+Vite fault fixture and captured the same automatic Setup recovery inline.
+The [native receipt](docs/desktop-acceptance.md#wu-24-post-state-outage)
+records the fixture and dimensions.
+
+## November 19 React shell
+
+The opt-in React build adds the Activity panel and command palette. Activity
+shows the running count and failure indicator in the frame. Its two tabs show
+tasks and server events, and logs with source, stream, level, and text filters.
+The palette searches 13 addresses, shell actions, and tasks. The connection
+popover shows the two stream states. Shared toasts, inline errors, and
+confirmation dialogs carry the existing theme tokens.
+
+Computer Use captured the command palette, selected task, cancellation toast,
+Logs tab, connection popover, and reloaded Activity panel inline on macOS arm64.
+The Wails shell used React Vite on port 5173 and the disposable core on port
+9379. WebKit measured a 2560×1440 display, a 2479×1410 work area, and a
+1279×820 viewport at 2× scale. Cmd K opened the palette. A fixture task at
+42% selected from the palette and moved to `cancelled` after Cancel. Both
+streams showed Connected. The panel reopened at 296 pixels after WebKit
+Reload. These are inline native captures. [Reproduction steps](docs/desktop-debugging.md#verify-the-react-shell)
+
+The native Logs capture shows the filters and empty state. The browser tests
+supplied log lines, stream status frames, failed requests, and the native Quit
+entry point. Chromium passed the React suite on macOS arm64 and kAI Linux
+amd64 against the embedded releases. The macOS runs captured the Svelte and
+React sign-in and frame comparison at 1920×1080 and 1× scale. Native Windows
+was outside the observed platform coverage.
+
+The round-one repair restores recent server events after reload and keeps
+toasts above Activity when it opens or resizes. On macOS arm64, Computer Use
+captured the cancellation error in dark and light Wails development mode.
+The error came from a one-request fixture. A successful retry reached the
+disposable core. WebKit Reload kept Activity open at 232 pixels and restored
+the task's Create, Progress, and Cancel events. The viewport was 1279×820 at
+2× scale on a 2560×1440 display with a 2479×1410 work area. The captures are
+inline. [Reproduction steps](docs/desktop-debugging.md#verify-the-react-shell)
+
+The next repair checks core health when log handshakes fail before events
+connect. Chromium against React Vite and the Wails core skipped a 9.8 MB
+historical frame and showed the later task creation event after one state read.
+Native WebKit on macOS 27.2.1 withheld the later events after reload. They
+appeared when the core sent a task progress event. Computer Use captured the
+stall inline at a 1280×820 viewport and 2× scale. The display was 2560×1440
+logical pixels with a 2479×1410 work area.
+[Reproduction steps](docs/desktop-debugging.md#verify-the-react-shell)
+
+The macOS Wails repair uses WebKit's EventSource for startup history.
+The live fetch stream resumes after the last validated revision. On macOS
+27.2.1, Activity skipped two 9.8 MB historical frames after WebKit reload
+and showed both later task creation events before another write. The
+inspector recorded one state request. A subsequent progress event updated
+the task to 57%. Computer Use captured the replay inline at a 1279×820
+viewport and 2× scale. The display was 2560×1440 logical pixels with a
+2482×1410 work area. [Reproduction steps](docs/desktop-debugging.md#verify-the-react-shell)
+
+## November 19 React Runners
+
+The opt-in React home shows Main, Embedding, and Reranking routes above the
+runner list and detail. The route picker keeps a stopped selection visible
+while showing the runner that still serves the role. Runner detail keeps its
+selected runner and tab in the address. The Logs tab has independent filters
+and pause controls. The New runner panel keeps its draft across pages and
+offers missing model downloads and runtime installs in place.
+
+On macOS arm64, the Wails development shell loaded React from Vite on port
+5173 and used a disposable core on port 9379. WebKit reported a 2560×1440
+logical display, 2479×1410 work area, and 1279×820 viewport at 2× scale. No
+horizontal workspace overflow appeared. Computer Use captured the empty
+home, the New runner panel, the healthy routed runner, and the routed Stop
+confirmation inline. No native PNG was exported. The visual comparison used
+the Svelte Dashboard and Launch layout in the existing report. The React
+page retains the theme, glass panels, typography, and color tokens.
+
+The real launch used llama.cpp b12359 on Metal and a read-only Qwen3.5 0.8B
+GGUF model. The panel opened from Chat and kept the draft after Cancel. Launch
+closed the panel and selected the healthy Main runner. WebKit reload kept the
+selected runner and Logs tab. An authenticated loopback HTTP client received
+HTTP 200 and nonempty response content from `/v1/chat/completions`. A separate
+request from the Vite origin failed WebKit's CORS check because the response
+contained multiple origins. [Native reproduction](docs/desktop-debugging.md#verify-react-runners-and-new-runner)
+
+## November 19 React Chat
+
+React Chat retains the session tabs, transcript, composer, and Generation
+panel from the Svelte layout. The runner picker is in the header. The banner
+shows the reason a runner is unavailable and offers Start and Launch another.
+A reply keeps streaming while another page is open. Clear asks for confirmation.
+
+Wails development mode on macOS arm64 streamed a real Gemma 4 reply through
+LiteRT-LM 0.19.2 on CPU. Reload kept the final reply. The stopped-runner
+banner showed Start progress and cleared when the runner was healthy.
+Launch another kept the Chat address. Cancel in the Clear dialog kept both
+messages. The WebKit viewport was 1279×820 at 2× scale, on a 2560×1440
+logical display with a 2479×1410 work area. Computer Use captured the reply,
+stopped-runner banner, and Clear confirmation inline at that viewport.
+[Native reproduction](docs/desktop-debugging.md#verify-react-chat)
+
+## November 19 React corrections
+
+Runners hides unhealthy implicit runners. Review states when the core will
+route the first ready runner. A route picker sends a request on commit.
+Chat marks an unsaved reply and offers Retry save. A newer server transcript
+takes precedence. A pending confirmation keeps both buttons disabled.
+Activity marks failures that arrive after the initial snapshot and summarizes
+event payloads over 64 KiB.
+
+On macOS arm64, Wails development mode launched llama.cpp b12359 on Metal
+with the existing Qwen3.5 0.8B GGUF. Chat streamed a final assistant reply
+through the Vite origin. WebKit confirmed the saved assistant message after
+restart. Computer Use captured the final reply and Activity Logs inline.
+The display measured 2560×1440 logical pixels with a 2479×1410 work area.
+The detached inspector measured a 1279×820 viewport at 2× scale.
+The review repair also captured the restored runner's Overview inline at that viewport.
+The runner showed a local health-check time while running and Not reported after restart.
+In a separate disposable home with an empty model folder, switching to LiteRT-LM kept the
+Embedding role and its Download controls. Computer Use captured the launch panel inline.
+[Native reproduction](docs/desktop-debugging.md#verify-the-react-corrections)
+
+## November 20 React styling
+
+The React UI uses shadcn Sheet, Textarea, Checkbox, Radio Group, Table, Badge,
+Collapsible, and Select. Tailwind utilities replace the six feature stylesheets.
+`ui/src/theme.css` retains 446 lines for tokens, glass, and shared rules.
+
+Chromium compared the embedded WU-32 and WU-33 releases at 1920×1080 and 1×
+scale in both themes. Sign in matched pixel for pixel. Runners and Overview
+matched. The loopback port and a few dark shell edge pixels differed.
+New runner kept its layout and uses
+the new close, chevron, disclosure, and selection glyphs. The Chat runner
+picker was about 19 px narrower for the selected fixture label. The Chat
+checkboxes use the new glyphs. Activity and the palette kept their foreground
+layout. Their background reflects the Chat control changes. The Activity
+event time and the loopback port depend on the fixture.
+
+The uncompressed embedded JavaScript grew from 775,460 to 847,065 bytes.
+CSS grew from 103,044 to 120,823 bytes.
+
+Computer Use captured all six states inline from Wails development mode on
+macOS arm64. A managed llama.cpp b12359 runner on Metal replied to a Chat
+message using an existing Qwen3.5 0.8B GGUF. The display measured 2560×1440
+logical pixels with a 2479×1410 work area. The WebKit viewport measured
+1279×820 at 2× scale.
+[Native reproduction](docs/desktop-debugging.md#verify-the-react-styling-migration)
+
+The review repairs preserve the New runner draft on a same-value selection.
+They keep model navigation on the radios and Advanced options available during
+a profile save. Wails captured the preserved offload and context settings,
+the descending Name sort marker, and a Thinking disclosure with fixture
+content. The browser comparison matched the original runner header pixels.
+Reselecting the current Chat runner or reasoning effort leaves the session
+revision intact. The browser replay found no new visible change.
+
+### Library prerequisites
+
+New runner selects a compatible default model after a role change. A hidden
+implicit runner does not trigger a manual route choice. Chat disables the
+Choose runner placeholder. Clear focuses Message. Close focuses the next
+session's Message field or New chat when the conversation list empties.
+A successful Chat save clears the streaming progress error toast.
+
+The checked radio and checkbox follow the primary theme colors. Computer Use
+captured both controls in dark and light New runner and the focused Message
+field in macOS arm64 Wails development mode. The WebKit viewport measured
+1279×820 at 2× scale. The display measured 2560×1440 logical pixels with a
+2479×1410 work area. The native captures are inline.
+
+Chromium revealed closed Advanced options from a text fragment match. The
+1117×171 Message field captures matched pixel for pixel between WU-33 and
+the corrected embedded release at 1920×1080 and 1× scale.
+[Native reproduction](docs/desktop-debugging.md#verify-the-library-prerequisites-in-react)
+
+### Library
+
+Models shows the default download set, four filters, and one action per model.
+The row shows each runner that uses the model. The delete confirmation repeats
+those names. Download source keeps the Nextcloud URL in page memory.
+
+Runtimes groups install candidates and backend readiness by runtime. The
+hardware summary links to Settings About. LiteRT-LM shows the `uv` state and
+Probe on CPU and GPU. The Override menu explains how each choice affects
+New runner. Evidence and recovery shows each backend's reason and sources.
+
+The macOS arm64 Wails development shell showed three missing defaults and zero
+installed runtimes in its disposable home. Find narrowed the catalog to the
+reranker. Details opened `/settings/about`, and reload restored Models.
+Force off changed LiteRT-LM CPU to Blocked. Use detected state restored Unknown
+and cleared the mark. Computer Use captured both tabs, the expanded download
+source, backend evidence, and the Override menu inline. WebKit measured
+1279×820 at 2× scale on a 2560×1440 logical display with a 2479×1410 work area.
+[Native reproduction](docs/desktop-debugging.md#verify-react-library)
+
+Embedded Chromium at 1920×1080 and 1× scale exercised install, probe, download,
+cancellation, and deletion with fixtures. Physical runtime installation,
+model download, and inference probes were outside the native check.
+The dark Svelte references showed the same filters and in-place tasks under
+Resources. The React catalog uses one row per model, and Runtimes puts the
+readiness evidence from System inside each runtime card. Both use the dark
+glass surface, muted secondary text, and state colors.
+
+### Tools
+
+Tools has linked Embeddings, Rerank, and Benchmark tabs. The shared picker
+shows managed runners that are running and healthy or degraded. Launch one
+opens New runner with a role preset on the current tab. Each tool retains its
+inputs and last result in memory while the workspace is open.
+
+Embeddings shows the selected runner's supported media, the 20 MiB and 16-part
+limits, the selected files, and the vector. Changing to a text-only runner
+shows an image error immediately. Copy JSON confirms the copy with a toast.
+Rerank accepts a query, a document list, and optional Top N. It shows scores in
+descending order with each document's original position. Benchmark keeps
+progress and Cancel in the controls and displays all returned cases. The
+filter and sort persist across navigation. A stopped runner leaves its last
+report visible, and a failed task displays the server reason.
+
+Computer Use captured the launch sheet, embedding and file error, ranking,
+benchmark result, and guide inline in macOS arm64 Wails development mode.
+WebKit measured 1279×820 at 2× scale on a 2560×1440 logical display with a
+2479×1410 work area. Reload preserved Benchmark and reconnected the real core.
+Runner and inference results came from a disposable webview fixture.
+[Native reproduction](docs/desktop-debugging.md#verify-react-tools)
+
+Chromium at 1920×1080 and 1× scale captured both the shipped Svelte references
+and the embedded React release with fixtures. Embeddings retains the input
+and vector columns. Benchmark places the controls above the ranks and metrics.
+Both React tabs use the shared dark glass surfaces and controls. The fixture
+report shows 13 rows to verify that the React table displays every case.
+
+## November 20 React Settings and Setup
+
+Settings moves the Svelte Account, Storage, hardware inventory, and maintenance into five addressable sections.
+Appearance uses the existing local theme and accent preferences.
+The native folder picker fills an editable path. Save applies it at the next start.
+Desktop Quit and API key replacement use confirmations. Factory Reset also requires the typed phrase.
+
+Setup shows the application home, host checks, and each recommended runtime and model.
+Install and Launch run on the page. Launch uses the same backend choice as New runner and an automatic port.
+Open Chat prepares the first conversation when needed.
+The runtime, model, and runner checks determine rail visibility and root landing.
+A registered runner keeps Setup complete when stopped or restored, unless its current start task is active, failed, or canceled.
+Open Chat requires a currently usable Main runner.
+
+The macOS arm64 Wails development run used React Vite on port 5173 and the disposable core on port 9379.
+WebKit measured 1279×820 at 2× on a 2560×1440 logical display and a 2479×1410 work area.
+Computer Use captured Setup before install, runtime install progress, Quit and API key confirmations, Light and Iris, typed reset, About, and the final real Chat reply.
+The registry and runtime caches were disposable. Existing Nextcloud models supplied the three catalog defaults.
+The macOS shell ran real LiteRT-LM 0.19.2 and Gemma 4 E2B on CPU.
+[Native reproduction](docs/desktop-debugging.md#verify-react-settings-and-setup)
+
+Chromium on macOS verified the embedded release for the five Settings addresses, storage save, preference persistence, actual account requests, and Factory Reset.
+Chromium supplied simulated model downloads, task failure, unavailable runtime evidence, and a launch fixture.
+The native captures are inline. The repo contains no new PNG exports for this unit.
+
+The repair capture shows the native Setup rail count, the running task, and the two open steps.
+The real reply still completed. Storage used a disposable test folder, and the full canonical metadata manifest matched.
+After a cold Wails restart, Runners opened with the saved runner created and health unknown.
+Setup stayed off the rail. Opening it from Maintenance showed disabled Launch and Open Chat controls.
+The embedded suite verified created and stopped runners with an empty task projection.
+
 ## November 19 Recommended setup
 
 Setup shows the recommended runtimes and catalog models above the manual steps.

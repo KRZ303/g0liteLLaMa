@@ -2,15 +2,20 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import { Check, Clipboard, RefreshCw, Rocket, RotateCcw, Save, SlidersHorizontal } from '@lucide/svelte';
 
-  import { ApiError, type ApiClient } from '../../lib/api';
+  import type { ApiClient } from '../../lib/api';
   import type { Task, WorkspaceSnapshot } from '../../lib/workspace';
   import {
     applicableLaunchOptions,
     copySelection,
     createLaunchAPI,
+    filterLaunchOptions,
     isStaleLaunchPlan,
+    recoveryFromError,
     sameLaunchProfileKey,
     selectionForLaunchProfile,
+    updateLaunchOption,
+    updateLaunchOptionDefault,
+    withConcreteLaunchDevice,
     type LaunchDiscovery,
     type LaunchModel,
     type LaunchMutation,
@@ -81,16 +86,7 @@
   const options = () => selection === undefined || discovery === undefined
     ? []
     : applicableLaunchOptions(discovery.options, selection, discovery.models.find((model) => model.id === selection?.modelId));
-  const filteredOptions = () => {
-    const all = options();
-    if (optionFilter.trim() === '') return all;
-    const q = optionFilter.trim().toLowerCase();
-    return all.filter((opt) =>
-      (opt.long || '').toLowerCase().includes(q) ||
-      (opt.short || '').toLowerCase().includes(q) ||
-      (opt.id || '').toLowerCase().includes(q) ||
-      (opt.description || '').toLowerCase().includes(q));
-  };
+  const filteredOptions = () => filterLaunchOptions(options(), optionFilter);
   const launchTask = (): Task | undefined => snapshot?.tasks.find((task) => task.id === launchMutation?.taskId);
   const roleLabel = (role: LaunchRole) => role === 'main' ? 'Main' : role === 'embedding' ? 'Embedding' : 'Reranking';
   const modelLabel = (model: LaunchModel) => model.filename || model.id;
@@ -245,15 +241,6 @@
     invalidatePlan();
   }
 
-  function concreteDeviceSelection(current: LaunchSelection): LaunchSelection {
-    const selected = copySelection(current);
-    if (selected.device !== '' || discovery === undefined) return selected;
-    const selectedVariant = discovery.variants.find((candidate) => candidate.name === selected.variant);
-    const device = selectedVariant?.devices.find((candidate) => candidate.verified);
-    selected.device = device?.target || device?.id || '';
-    return selected;
-  }
-
   function setPortAuto(checked: boolean): void {
     if (selection === undefined) return;
     selection.portAuto = checked;
@@ -268,24 +255,13 @@
 
   function setOption(option: LaunchOption, value: string | boolean): void {
     if (selection === undefined) return;
-    const overrides = { ...selection.optionOverrides };
-	if (value === '') delete overrides[option.id];
-	else overrides[option.id] = typeof value === 'boolean' ? String(value) : value;
-    selection.optionOverrides = overrides;
-    selection.removedDefaults = selection.removedDefaults.filter((id) => id !== option.id);
+    selection = { ...selection, ...updateLaunchOption(selection, option, value) };
     invalidatePlan(option.kind === 'string' || option.kind === 'int');
   }
 
   function setDefaultRemoved(option: LaunchOption, removed: boolean): void {
     if (selection === undefined) return;
-    selection.removedDefaults = removed
-      ? [...new Set([...selection.removedDefaults, option.id])]
-      : selection.removedDefaults.filter((id) => id !== option.id);
-    if (removed) {
-      const overrides = { ...selection.optionOverrides };
-      delete overrides[option.id];
-      selection.optionOverrides = overrides;
-    }
+    selection = { ...selection, ...updateLaunchOptionDefault(selection, option, removed) };
     invalidatePlan();
   }
 
@@ -335,12 +311,12 @@
     error = '';
     try {
       if (reset) {
-        const selected = concreteDeviceSelection(selection);
+        const selected = withConcreteLaunchDevice(selection, discovery.variants);
         await client.resetProfile(selected);
         discovery = await client.discover();
         selection = selectionForLaunchProfile(discovery.profiles, selected);
       } else {
-        const selected = concreteDeviceSelection(selection);
+        const selected = withConcreteLaunchDevice(selection, discovery.variants);
         const profile = await client.saveProfile(selected);
         discovery.profiles = [
           ...discovery.profiles.filter((candidate) => !sameLaunchProfileKey(candidate, profile)),
@@ -447,21 +423,6 @@
     return failure instanceof Error && failure.message.trim() !== '' ? failure.message : fallback;
   }
 
-  function recoveryFromError(failure: unknown): RecoveryCandidate | undefined {
-    if (!(failure instanceof ApiError) || typeof failure.body !== 'object' || failure.body === null) return undefined;
-    const body = failure.body as Record<string, unknown>;
-    const raw = (typeof body.recovery === 'object' && body.recovery !== null ? body.recovery : body.candidate) as Record<string, unknown> | undefined;
-    if (raw === undefined || typeof raw.confirmationId !== 'string' || typeof raw.port !== 'number') return undefined;
-    return {
-      confirmationId: raw.confirmationId,
-      expiresAt: typeof raw.expiresAt === 'string' ? raw.expiresAt : '',
-      port: raw.port,
-      pid: typeof raw.pid === 'number' ? raw.pid : undefined,
-      command: typeof raw.command === 'string' ? raw.command : '',
-      killable: raw.killable === true,
-      reason: typeof raw.reason === 'string' ? raw.reason : '',
-    };
-  }
 </script>
 
 <section class="launch-workspace" aria-label="Launch Runner workspace">

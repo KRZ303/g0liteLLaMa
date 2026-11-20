@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ApiClient } from '../../lib/api';
-  import { storageFields, storageSettings, updateHost, type HostConfiguration, type HostPathField } from './resources';
+  import { applicationHomeNotice, derivedStoragePaths, storageFields, storageRestartRequired, storageSettings, updateHost, type HostConfiguration, type HostPathField } from './resources';
 
   let {
     api,
@@ -24,7 +24,7 @@
   let errors = $state<Partial<Record<HostPathField | 'quit', string>>>({});
   let busy = $state<HostPathField>();
   let settings = $derived(storageSettings(host));
-  let restartRequired = $derived(settings.some(({ setting }) => setting.restartRequired));
+  let restartRequired = $derived(storageRestartRequired(host));
 
   function reportError(key: HostPathField | 'quit', error: unknown, fallback: string): void {
     const detail = error instanceof Error ? error.message.trim() : '';
@@ -89,9 +89,7 @@
           <div><dt>Source</dt><dd>{setting.source}{setting.overrideActive ? ' · active override' : ''}</dd></div>
         </dl>
         {#if field === 'applicationHome'}
-          <p>{host.runtimeFolderFollowsApplicationHome
-            ? 'The new home starts without your account, database, probe results, and runtimes stored in this home.'
-            : 'The new home starts without your account, database, and probe results.'}</p>
+          <p>{applicationHomeNotice(host.runtimeFolderFollowsApplicationHome)}</p>
           {#if !onQuit}<p>Run <code>g0litellama set-password</code> for the new home before the next start.</p>{/if}
         {/if}
         <form onsubmit={(event) => { event.preventDefault(); void save(field); }}>
@@ -107,7 +105,7 @@
     {/each}
   </div>
   {#if showDerived}
-    {@const paths = { Database: host.database, 'LiteRT runtimes': host.liteRTRuntimes, 'llama.cpp runtimes': host.llamaRuntimes, 'Backend config': host.backendConfig }}
+    {@const paths = derivedStoragePaths(host)}
     <dl class="derived-paths">
       {#each Object.entries(paths) as [label, path] (label)}
         <div><dt>{label}</dt><dd><code>{path.path}</code><small>{path.source}{path.overrideActive ? ' override' : ''}</small></dd></div>

@@ -1,30 +1,34 @@
 <script lang="ts">
   import { MessageSquarePlus, Pencil, Send, Square, Trash2 } from '@lucide/svelte';
   import { onDestroy, onMount, tick } from 'svelte';
-  import {
-    ApiError,
-    streamLines,
-    streamingFetch,
-    type ApiClient,
-  } from '../../lib/api';
+  import type { ApiClient } from '../../lib/api';
   import type { WorkspaceSnapshot } from '../../lib/workspace';
   import {
     MAX_CHAT_MESSAGES,
-    buildChatCompletionRequest,
+    appendChatDelta,
+    applyChatPatch,
+    chatMessageKey,
+    chatReasoningEffortPatch,
     chatRunnerEligible,
+    chatRunnerPatch,
+    chatSessionPatchRequest,
+    chatTranscriptPatch,
+    createChatPatchQueue,
     createSendGuard,
-    createStreamBatcher,
+    finalizeChatAssistant,
+    isChatRevisionConflict,
+    isChatRunnerRecoveryError,
+    latestAssistantIndex,
     mergeChatMessages,
-    parseChatCompletion,
-    parseChatSession,
+    parseChatMutationSession,
     parseChatState,
-    parseOpenAIStreamLine,
+    readChatReply,
     removePendingChatTurn,
+    retryChatRevision,
     runnerAvailability,
     type ChatMessage,
     type ChatSession,
     type ChatState,
-    type StreamBatcher,
   } from './chat';
 
   type ActivityTone = 'neutral' | 'success' | 'warning' | 'danger';
@@ -58,16 +62,12 @@
   // Local turns get an id so removing a failed pending turn cannot re-key the
   // rest of the transcript. Server messages fall back to a composite key.
   const nextMessageID = () => `local-${(messageSequence += 1)}`;
-  const messageKey = (message: ChatMessage, index: number): string =>
-    message.id ?? `${message.role}-${message.status ?? 'final'}-${message.content.slice(0, 24)}-${index}`;
   // Reactive mirror of sendGuard.current() for composer, Clear, and Abort rendering.
   let requestController: AbortController | undefined;
   let transcript: HTMLDivElement | undefined;
   let transcriptPinned = true;
   let runnerSelect: HTMLSelectElement | undefined;
-  let pendingPatches: Record<string, Record<string, unknown>> = {};
-  let patchTimers: Record<string, ReturnType<typeof setTimeout>> = {};
-  let patchRetries: Record<string, boolean> = {};
+  const patchQueue = createChatPatchQueue();
   let dirtyDrafts: Record<string, boolean> = {};
   let localDrafts: Record<string, string> = {};
 	let numericDrafts: Record<string, string> = {};
@@ -93,7 +93,7 @@
 
   onDestroy(() => {
     sendGuard.abort();
-    for (const timer of Object.values(patchTimers)) clearTimeout(timer);
+    patchQueue.cancel();
   });
 
   export async function refreshFromServer(): Promise<void> {
@@ -102,17 +102,19 @@
     try {
       const incoming = parseChatState(await api.request('/g0litellama/v1/chat/sessions'));
       if (sequence !== loadSequence) return;
-      for (const [id, session] of Object.entries(incoming.sessions)) {
+      for (const [id, incomingSession] of Object.entries(incoming.sessions)) {
+        let session = incomingSession;
         const local = state.sessions[id];
-        const pending = pendingPatches[id];
+        const pending = patchQueue.read(id);
         if (local !== undefined && activeRequestSessionID === id) {
           session.messages = mergeChatMessages(session.messages, local.messages);
           if (local.thinkingText.length > session.thinkingText.length) session.thinkingText = local.thinkingText;
           session.busy = true;
           session.status = local.status;
         }
-        if (pending !== undefined) applyPatchLocally(session, pending);
+        if (pending !== undefined) session = applyChatPatch(session, pending);
         if (dirtyDrafts[id]) session.draft = localDrafts[id] ?? local?.draft ?? session.draft;
+        incoming.sessions[id] = session;
       }
       state = incoming;
       selectedID = incoming.activeSessionId || selectedID;
@@ -135,7 +137,7 @@
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ label: `Chat ${sessions.length + 1}`, thinking: selected?.thinking ?? false }),
       });
-      const created = responseSession(response);
+      const created = parseChatMutationSession(response);
       if (created !== undefined) {
         state = { ...state, activeSessionId: created.id, sessions: { ...state.sessions, [created.id]: created } };
         selectedID = created.id;
@@ -177,7 +179,7 @@
       });
       state = { ...state, activeSessionId: id };
     } catch (error) {
-      if (isRevisionConflict(error)) await handleRevisionConflict();
+      if (isChatRevisionConflict(error)) await handleRevisionConflict();
       else requestError = errorMessage(error, 'Session selection failed.');
     }
   }
@@ -251,7 +253,7 @@
       onActivity(`Closed chat ${id}.`, 'warning');
       onAnnounce('Chat session closed.');
     } catch (error) {
-      if (isRevisionConflict(error)) await handleRevisionConflict();
+      if (isChatRevisionConflict(error)) await handleRevisionConflict();
       else requestError = errorMessage(error, 'Close failed.');
     }
   }
@@ -275,67 +277,37 @@
 		const runner = snapshot?.runners.find((candidate) => candidate.id === runnerID);
 		if (runnerID !== '' && (runner === undefined || !chatRunnerEligible(runner))) return;
 		if (runnerID === '' && selected.targetRole !== 'main') return;
-		const patch = {
-			runnerId: runnerID,
-			...(runnerID !== '' ? { targetRole: 'main' } : {}),
-			...(runner?.runtime.toLowerCase() === 'llamacpp' ? { reasoningEffort: '' } : {}),
-		};
+		const patch = chatRunnerPatch(runnerID, runner?.runtime);
 		updateSession(selected.id, patch);
 		schedulePatch(selected.id, patch);
 	}
 
 	function updateReasoningEffort(value: string): void {
 		if (selected === undefined) return;
-		const patch = {
-			reasoningEffort: value,
-			...(value === '' ? {} : { thinking: value !== 'none' }),
-		};
+		const patch = chatReasoningEffortPatch(value);
 		updateSession(selected.id, patch);
 		schedulePatch(selected.id, patch);
 	}
 
   function schedulePatch(id: string, patch: Record<string, unknown>): void {
-    pendingPatches = { ...pendingPatches, [id]: { ...pendingPatches[id], ...patch } };
-    if (patchTimers[id] !== undefined) clearTimeout(patchTimers[id]);
-    patchTimers = {
-      ...patchTimers,
-      [id]: setTimeout(() => void flushPendingPatch(id), 300),
-    };
+    patchQueue.schedule(id, patch, async (values) => {
+      try {
+        await patchSession(id, values);
+        if ('draft' in values && state.sessions[id]?.draft === values.draft) {
+          const { [id]: _dirty, ...remainingDirty } = dirtyDrafts;
+          dirtyDrafts = remainingDirty;
+          const { [id]: _localDraft, ...remainingLocalDrafts } = localDrafts;
+          localDrafts = remainingLocalDrafts;
+        }
+      } catch (error) {
+        requestError = errorMessage(error, 'Session settings could not be saved.');
+        throw error;
+      }
+    });
   }
 
-  async function flushPendingPatch(id: string): Promise<void> {
-    const patch = pendingPatches[id];
-    if (patch === undefined) return;
-    const { [id]: _pending, ...remainingPatches } = pendingPatches;
-    pendingPatches = remainingPatches;
-    if (patchTimers[id] !== undefined) clearTimeout(patchTimers[id]);
-    const { [id]: _timer, ...remainingTimers } = patchTimers;
-    patchTimers = remainingTimers;
-    try {
-      await patchSession(id, patch);
-      if (patchRetries[id]) {
-        const { [id]: _retry, ...remainingRetries } = patchRetries;
-        patchRetries = remainingRetries;
-      }
-      if ('draft' in patch && state.sessions[id]?.draft === patch.draft) {
-        const { [id]: _dirty, ...remainingDirty } = dirtyDrafts;
-        dirtyDrafts = remainingDirty;
-        const { [id]: _localDraft, ...remainingLocalDrafts } = localDrafts;
-        localDrafts = remainingLocalDrafts;
-      }
-    } catch (error) {
-      requestError = errorMessage(error, 'Session settings could not be saved.');
-      // A failed patch must not silently diverge from the server. Re-queue it
-      // once with a short delay unless a newer patch already replaced it.
-      if (pendingPatches[id] === undefined && patchRetries[id] !== true) {
-        patchRetries = { ...patchRetries, [id]: true };
-        pendingPatches = { ...pendingPatches, [id]: patch };
-        patchTimers = {
-          ...patchTimers,
-          [id]: setTimeout(() => void flushPendingPatch(id), 1000),
-        };
-      }
-    }
+  function flushPendingPatch(id: string): Promise<void> {
+    return patchQueue.flush(id).catch(() => undefined);
   }
 
   async function patchSession(
@@ -344,32 +316,20 @@
     rebuildPatch?: (session: ChatSession) => Record<string, unknown>,
   ): Promise<ChatSession | undefined> {
     if (api === undefined) return undefined;
-    return enqueueMutation(async () => {
-      let patch = originalPatch;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        const session = state.sessions[id];
-        if (session === undefined) return undefined;
-        if (rebuildPatch !== undefined) {
-          patch = rebuildPatch(session);
-          updateSession(id, patch);
-        }
-        try {
-          const response = await api!.request<unknown>(`/g0litellama/v1/chat/sessions/${encodeURIComponent(id)}`, {
-            method: 'PATCH',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ expectedRevision: session.revision, ...patch }),
-          });
-          const saved = responseSession(response);
-          if (saved !== undefined) applyServerSession(saved);
-          return saved;
-        } catch (error) {
-          if (!isRevisionConflict(error) || attempt > 0) throw error;
-          await handleRevisionConflict();
-          if (rebuildPatch === undefined) patch = rebasePatch(id, patch);
-        }
-      }
-      return undefined;
-    });
+    return enqueueMutation(() => retryChatRevision(async (retried) => {
+      const session = state.sessions[id];
+      if (session === undefined) return undefined;
+      const patch = rebuildPatch?.(session) ?? (retried ? rebasePatch(id, originalPatch) : originalPatch);
+      if (rebuildPatch !== undefined) updateSession(id, patch);
+      const response = await api!.request<unknown>(`/g0litellama/v1/chat/sessions/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(chatSessionPatchRequest(patch, session.revision)),
+      });
+      const saved = parseChatMutationSession(response);
+      if (saved !== undefined) applyServerSession(saved);
+      return saved;
+    }, handleRevisionConflict));
   }
 
   async function sendMessage(): Promise<void> {
@@ -395,18 +355,12 @@
     activeRequestSessionID = id;
     let originalThinking = '';
     let gotResponse = false;
-    let batcher: StreamBatcher | undefined;
-    let batcherFinished = false;
-    let terminalizing = false;
-    const finishBatcher = () => {
-      if (batcher === undefined || batcherFinished) return;
-      batcherFinished = true;
-      batcher.finish();
-    };
+    let turnSaved = false;
     try {
       await flushPendingPatch(id);
       const before = state.sessions[id];
       if (before === undefined) return;
+      patchQueue.supersede(id, 'draft');
       originalThinking = before.thinkingText;
       const messages: ChatMessage[] = [
         ...before.messages,
@@ -425,60 +379,26 @@
       const { [id]: _localDraft, ...remainingLocalDrafts } = localDrafts;
       localDrafts = remainingLocalDrafts;
       await patchSession(id, streamPatch(id));
+      turnSaved = true;
       const current = state.sessions[id];
       if (current === undefined) return;
-      const path = `/g0litellama/v1/runners/${encodeURIComponent(runner.id)}/chat/completions`;
-      const body = JSON.stringify(buildChatCompletionRequest(current, runner));
-      if (current.stream) {
-        batcher = createStreamBatcher({
-          onPaint: (content, reasoning) => {
-            gotResponse ||= content !== '' || reasoning !== '';
-            appendStreamDelta(id, content, reasoning);
-          },
-          onPersist: () => {
-            if (terminalizing) return;
-            void patchSession(id, streamPatch(id)).catch((error) => {
-              requestError = errorMessage(error, 'Streaming progress could not be saved.');
-            });
-          },
-        });
-        const chunks = streamingFetch({
-          baseOrigin,
-          path,
-          signal: controller.signal,
-          init: { method: 'POST', headers: { 'content-type': 'application/json' }, body },
-        });
-        let sawDone = false;
-        for await (const line of streamLines(chunks)) {
-          const delta = parseOpenAIStreamLine(line);
-          if (delta === undefined) continue;
-          if (delta.done) {
-            sawDone = true;
-            break;
-          }
-          batcher.push(delta);
-        }
-        terminalizing = true;
-        finishBatcher();
-        if (!sawDone) throw new Error('Chat stream ended before [DONE]; partial output was retained.');
-      } else {
-        const delta = parseChatCompletion(await api.request(path, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body,
-          signal: controller.signal,
-        }));
-        gotResponse = true;
-        appendStreamDelta(id, delta.content, delta.reasoning);
-      }
+      await readChatReply(api, baseOrigin, current, runner, controller.signal, {
+        onPaint: (content, reasoning) => {
+          gotResponse ||= content !== '' || reasoning !== '';
+          appendStreamDelta(id, content, reasoning);
+        },
+        onPersist: () => {
+          void patchSession(id, streamPatch(id)).catch((error) => {
+            requestError = errorMessage(error, 'Streaming progress could not be saved.');
+          });
+        },
+      });
       finalizeAssistant(id, 'final');
       await patchSession(id, finalPatch(id));
       onActivity(`Chat response completed on ${runner.id}.`, 'success');
       onAnnounce('Assistant response completed.');
     } catch (error) {
-      terminalizing = true;
-      finishBatcher();
-      if (!gotResponse && isRunnerRecoveryError(error)) {
+      if (!turnSaved || (!gotResponse && isChatRunnerRecoveryError(error))) {
         const current = state.sessions[id];
         const recoveryPatch = (session: ChatSession): Record<string, unknown> => ({
           messages: removePendingChatTurn(session.messages, prompt),
@@ -507,7 +427,6 @@
       onActivity(requestError, error instanceof DOMException && error.name === 'AbortError' ? 'warning' : 'danger');
       onAnnounce(requestError);
     } finally {
-      batcher?.cancel();
       // Runs on success, error, abort, and the early return above, so the slot
       // always frees. A superseded send releases nothing.
       const superseded = sendGuard.current() !== controller;
@@ -532,7 +451,7 @@
       onActivity('Cleared chat transcript.', 'warning');
       onAnnounce('Chat transcript cleared.');
     } catch (error) {
-      if (isRevisionConflict(error)) await handleRevisionConflict();
+      if (isChatRevisionConflict(error)) await handleRevisionConflict();
       else requestError = errorMessage(error, 'Clear failed.');
     }
   }
@@ -540,58 +459,30 @@
   function appendStreamDelta(id: string, content: string, reasoning: string): void {
     const session = state.sessions[id];
     if (session === undefined) return;
-    const messages = [...session.messages];
-    const index = findStreamingAssistant(messages);
-    if (index >= 0) messages[index] = { ...messages[index], content: messages[index].content + content, status: 'partial' };
-    updateSession(id, { messages, thinkingText: session.thinkingText + reasoning });
+    updateSession(id, appendChatDelta(session, content, reasoning));
     void tick().then(() => scrollTranscript(false));
   }
 
   function finalizeAssistant(id: string, status: 'final' | 'interrupted' | 'error', fallback = ''): void {
     const session = state.sessions[id];
     if (session === undefined) return;
-    const messages = [...session.messages];
-    const index = findStreamingAssistant(messages);
-    if (index >= 0) {
-      messages[index] = {
-        ...messages[index],
-        content: messages[index].content || fallback,
-        status,
-      };
-    }
-    updateSession(id, { messages, busy: false, status: 'idle' });
+    updateSession(id, finalizeChatAssistant(session, status, fallback));
   }
 
   function streamPatch(id: string): Record<string, unknown> {
     const session = state.sessions[id];
-    return session === undefined ? {} : {
-      messages: session.messages,
-      draft: session.draft,
-      thinkingText: session.thinkingText,
-      busy: true,
-      status: 'responding',
-      assistantIndex: findStreamingAssistant(session.messages),
-    };
+    return session === undefined ? {} : chatTranscriptPatch(session, true);
   }
 
   function finalPatch(id: string): Record<string, unknown> {
     const session = state.sessions[id];
-    return session === undefined ? {} : {
-      messages: session.messages,
-      draft: session.draft,
-      thinkingText: session.thinkingText,
-      busy: false,
-      status: 'idle',
-      assistantIndex: -1,
-    };
+    return session === undefined ? {} : chatTranscriptPatch(session, false);
   }
 
   function updateSession(id: string, patch: Record<string, unknown>): void {
     const session = state.sessions[id];
     if (session === undefined) return;
-    const next = { ...session };
-    applyPatchLocally(next, patch);
-    state = { ...state, sessions: { ...state.sessions, [id]: next } };
+    state = { ...state, sessions: { ...state.sessions, [id]: applyChatPatch(session, patch) } };
   }
 
   function applyServerSession(incoming: ChatSession): void {
@@ -602,15 +493,6 @@
     }
     if (dirtyDrafts[incoming.id]) incoming.draft = localDrafts[incoming.id] ?? local?.draft ?? incoming.draft;
     state = { ...state, sessions: { ...state.sessions, [incoming.id]: incoming } };
-  }
-
-  function applyPatchLocally(session: ChatSession, patch: Record<string, unknown>): void {
-    for (const [field, value] of Object.entries(patch)) {
-	  if (field === 'temperature' || field === 'topP') session[field] = typeof value === 'number' ? value : undefined;
-	  else if (field === 'topK' || field === 'seed' || field === 'maxTokens') session[field] = typeof value === 'number' ? value : undefined;
-      else if (field === 'messages' && Array.isArray(value)) session.messages = value as ChatMessage[];
-      else if (field in session) Object.assign(session, { [field]: value });
-    }
   }
 
   function rebasePatch(id: string, patch: Record<string, unknown>): Record<string, unknown> {
@@ -636,39 +518,8 @@
     return current;
   }
 
-  function responseSession(value: unknown): ChatSession | undefined {
-    return parseChatSession(value) ?? parseChatSession(asRecord(value)?.session);
-  }
-
-  function isRevisionConflict(error: unknown): boolean {
-    return error instanceof ApiError && error.status === 409 && (error.code === 'revision_conflict' || error.code === 'chat_revision_conflict');
-  }
-
-  function isRunnerRecoveryError(error: unknown): boolean {
-    return error instanceof ApiError && (error.code === 'runner_not_found' || error.status === 404 || error.status === 503);
-  }
-
   function errorMessage(error: unknown, fallback: string): string {
     return error instanceof Error && error.message.trim() !== '' ? error.message : fallback;
-  }
-
-  function findStreamingAssistant(messages: readonly ChatMessage[]): number {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index];
-      if (message.role === 'assistant' && message.status === 'partial') return index;
-    }
-    return -1;
-  }
-
-  function latestAssistantIndex(messages: readonly ChatMessage[]): number {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      if (messages[index].role === 'assistant') return index;
-    }
-    return -1;
-  }
-
-  function asRecord(value: unknown): Record<string, unknown> | undefined {
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
   }
 
   function optionalFloat(value: string, minimum: number, maximum: number): number | null {
@@ -773,7 +624,7 @@
         {/if}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (focusable scroll region) -->
         <div class="chat-transcript" bind:this={transcript} onscroll={onTranscriptScroll} role="log" tabindex="0" aria-label="Transcript" aria-live="polite">
-          {#each visibleMessages as message, index (messageKey(message, index))}
+          {#each visibleMessages as message, index (chatMessageKey(message, index))}
             {#if index === reasoningMessageIndex && (selected.thinking || selected.thinkingText !== '')}
               <details class="reasoning-row">
                 <summary><strong>Thinking</strong><span>{selected.thinkingText === '' ? 'No reasoning tokens received' : 'Reasoning details'}</span></summary>

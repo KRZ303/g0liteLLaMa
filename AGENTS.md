@@ -5,16 +5,17 @@ Follow a nearer nested `AGENTS.md` if one is added later.
 
 ## Project Description
 
-`g0liteLLaMa` is a Go runner workbench with a Svelte web UI. The root Go module
-serves the UI, OpenAI-compatible `/v1/*` routes, and native `/g0litellama/v1/*`
-control routes.
+`g0liteLLaMa` is a Go runner workbench. The root Go module serves the web UI,
+OpenAI-compatible `/v1/*` routes, and native `/g0litellama/v1/*` control routes.
+During the rebuild, the shipped Svelte UI lives in `web/`. The React UI lives
+in `ui/`. Set `G0LITELLAMA_UI=next` to build or run the React UI.
 
 Model binaries are external artifacts. Keep them under `models/`; do not track
 them in Git.
 
 ## Web UI Boundary
 
-- Use the same Svelte UI in the Wails v3 shell on macOS and Windows and in a browser on Linux.
+- Use the same web UI in the Wails v3 shell on macOS and Windows and in a browser on Linux.
 - Verify the Linux target with Playwright against the headless core and its embedded web UI.
 - The headless core also serves the web UI on macOS.
 - Design and verify landscape layouts only.
@@ -43,6 +44,9 @@ them in Git.
 - `go.mod` - Go module definition.
 - `docs/loop-factory.md` - spec queue operation and Loop Factory commands.
 - `docs/roadmap.md` - approved work order, current status, and deferred decisions.
+- `docs/ui/target-layout.md` - target structure, wording, and behaviour of the web UI.
+- `docs/ui/rebuild-plan.md` - React rebuild decisions, query keys, units, and rules.
+- `docs/ui/current-ui.md` - inventory of the Svelte UI that the rebuild replaces.
 
 API changes MUST update `API.md` in the same change. This includes HTTP routes,
 WebSocket messages, action types, proxy routing, request/response schemas, and
@@ -90,6 +94,8 @@ scripts/runtime-backend-e2e.sh
 bun run typecheck
 bun run web:test
 bun run web:e2e
+bun run ui:test
+bun run ui:e2e
 
 # Desktop shell on macOS or Windows; build web assets before the shell
 bun run web:build

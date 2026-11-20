@@ -4,8 +4,8 @@
   import type { WorkspaceSnapshot } from '../../lib/workspace';
   import Storage from '../resources/Storage.svelte';
   import Recommended from './Recommended.svelte';
-  import { readResources, type ResourceState } from '../resources/resources';
-  import { hardwareSummary, setupSteps } from './setup';
+  import { readResources, uvLabels, type ResourceState } from '../resources/resources';
+  import { hardwareSummary, setupSteps, setupTaskSignature } from './setup';
 
   let { api, snapshot, onBrowse, onQuit, onNavigate, onRefresh, onActivity, onAnnounce }: {
     api?: ApiClient;
@@ -25,13 +25,8 @@
   let lastTaskSignature = '';
 
   let candidates = $derived(resources?.runtimes ?? []);
-  const uvLabels = {
-    path: 'On the path',
-    managed: 'Managed copy present',
-    'first-install': 'Downloaded on the first LiteRT-LM install',
-  };
   let steps = $derived(setupSteps(snapshot, candidates));
-  let taskSignature = $derived((snapshot?.tasks ?? []).map((task) => `${task.id}:${task.status}`).join('|'));
+  let taskSignature = $derived(setupTaskSignature(snapshot?.tasks ?? []));
 
   onMount(() => {
     lastTaskSignature = taskSignature;

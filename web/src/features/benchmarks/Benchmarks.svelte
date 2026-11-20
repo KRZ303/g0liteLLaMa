@@ -4,6 +4,7 @@
   import type { ApiClient } from '../../lib/api';
   import type { Task, WorkspaceSnapshot } from '../../lib/workspace';
   import {
+    benchmarkSortChoice,
     eligibleBenchmarkRunners,
     filterAndSortCases,
     formatMilliseconds,
@@ -54,8 +55,7 @@
   const active = () => selectedTask()?.status === 'pending' || selectedTask()?.status === 'running';
   const rows = () => filterAndSortCases(current.result?.report.cases ?? [], filter, sort, direction);
   const selectSort = (next: BenchmarkSort) => {
-    if (sort === next) direction = direction === 'ascending' ? 'descending' : 'ascending';
-    else { sort = next; direction = 'ascending'; }
+    ({ sort, direction } = benchmarkSortChoice(sort, direction, next));
   };
 
   $effect(() => {
@@ -76,7 +76,7 @@
     if (api === undefined) { loading = false; return; }
     const epoch = ++loadEpoch;
     try {
-      const next = await readBenchmark(api, taskId);
+      const next = await readBenchmark(api, taskId, { caseLimit: 12 });
       if (epoch !== loadEpoch) return;
       current = next;
       const result = next.result;

@@ -26,7 +26,8 @@ try {
   Push-Location $Root
   try {
     $env:VITE_G0LITELLAMA_ORIGIN = "http://127.0.0.1:9379"
-    $Vite = Start-Process -FilePath "bun" -ArgumentList "run", "web:dev" -NoNewWindow -PassThru
+    $UiDev = if ($env:G0LITELLAMA_UI -ceq "next") { "ui:dev" } else { "web:dev" }
+    $Vite = Start-Process -FilePath "bun" -ArgumentList "run", $UiDev -NoNewWindow -PassThru
     $Ready = $false
     $Deadline = (Get-Date).AddSeconds(30)
     do {

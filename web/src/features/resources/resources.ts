@@ -1,5 +1,5 @@
 import type { ApiClient } from '../../lib/api';
-import type { Task } from '../../lib/workspace';
+import type { Model, Runner, Task } from '../../lib/workspace';
 
 export interface HostPathSetting {
   current: string;
@@ -45,6 +45,21 @@ export function storageSettings(host: HostConfiguration) {
   }));
 }
 
+export function storageRestartRequired(host: HostConfiguration) {
+  return storageSettings(host).some(({ setting }) => setting.restartRequired);
+}
+
+export function applicationHomeNotice(runtimeFollowsHome: boolean) {
+  return runtimeFollowsHome
+    ? 'The new home starts without your account, database, probe results, and runtimes stored in this home.'
+    : 'The new home starts without your account, database, and probe results.';
+}
+
+export function derivedStoragePaths(host: HostConfiguration) {
+  return { Database: host.database, 'LiteRT runtimes': host.liteRTRuntimes,
+    'llama.cpp runtimes': host.llamaRuntimes, 'Backend config': host.backendConfig };
+}
+
 export interface RuntimeCandidate {
   key: string;
   kind: string;
@@ -62,17 +77,12 @@ export interface RuntimeCandidate {
   unavailableReason?: string;
 }
 
-export interface ModelResource {
-  id: string;
+export interface ModelResource extends Model {
   repo: string;
   filename: string;
   targetPath: string;
-  runtime: string;
-  role: string;
   variant: string;
-  required: boolean;
   source: string;
-  state: string;
   bytesDownloaded?: number;
   sizeBytes?: number;
   sha256: string;
@@ -88,6 +98,12 @@ export interface ResourceState {
 }
 
 export type UVState = 'path' | 'managed' | 'first-install';
+
+export const uvLabels: Record<UVState, string> = {
+  path: 'On the path',
+  managed: 'Managed copy present',
+  'first-install': 'Downloaded on the first LiteRT-LM install',
+};
 
 export interface TaskMutation {
   actionId: string;
@@ -110,6 +126,36 @@ export async function readResources(api: ApiClient): Promise<ResourceState> {
 export async function readRuntimeInventory(api: ApiClient, signal?: AbortSignal) {
   const response = await api.request<{ candidates: RuntimeCandidate[]; uvState: UVState }>('/g0litellama/v1/runtime-installs', { signal });
   return { candidates: response.candidates ?? [], uvState: response.uvState ?? 'first-install' };
+}
+
+export function runtimeTaskPath(key: string) {
+  return `runtimeInstalls.${key}`;
+}
+
+export function modelTaskPath(id: string) {
+  return `models.${id}.download`;
+}
+
+export function runtimeInstallAction(candidate: Pick<RuntimeCandidate, 'installed' | 'unavailableReason'>) {
+  if (!candidate.unavailableReason) return candidate.installed ? 'Update' : 'Install';
+}
+
+export type RuntimeCandidateStatus = 'Installed' | 'Unavailable' | 'Not installed';
+
+export function libraryRuntimeCandidates<T extends Pick<RuntimeCandidate, 'kind' | 'installed' | 'selected' | 'unavailableReason'>>(
+  candidates: readonly T[], kind: string,
+) {
+  const group = candidates.filter((candidate) => candidate.kind === kind);
+  const installed = group.filter((candidate) => candidate.installed).length;
+  const rows = group.map((candidate) => {
+    const status: RuntimeCandidateStatus = candidate.installed ? 'Installed' : candidate.unavailableReason ? 'Unavailable' : 'Not installed';
+    return { candidate, status, canSelect: installed > 1 && candidate.installed && !candidate.selected };
+  });
+  return { installed, rows };
+}
+
+export function runtimePrerequisites(candidate: Pick<RuntimeCandidate, 'missingPrerequisites'>) {
+  return candidate.missingPrerequisites?.join(', ') || '';
 }
 
 export function updateHost(api: ApiClient, field: HostPathField, path: string): Promise<HostConfiguration> {
@@ -137,9 +183,8 @@ export function deleteRuntime(api: ApiClient, key: string): Promise<TaskMutation
 }
 
 export function downloadModel(api: ApiClient, id: string, nextcloudURL = ''): Promise<TaskMutation> {
-  const source = nextcloudURL.trim() === ''
-    ? { type: 'huggingface' }
-    : { type: 'nextcloud', publicShareUrl: nextcloudURL.trim() };
+  const publicShareUrl = nextcloudURL.trim();
+  const source = publicShareUrl ? { type: 'nextcloud', publicShareUrl } : { type: 'huggingface' };
   return api.request('/g0litellama/v1/models/download', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -155,13 +200,14 @@ export function deleteModel(api: ApiClient, id: string): Promise<{ models: Model
   });
 }
 
-export function resourceTask(tasks: readonly Task[], statePath: string): Task | undefined {
-  const matches = tasks.filter((task) => task.statePath === statePath);
+export function resourceTask(tasks: readonly Task[], statePath: string | ReadonlySet<string>): Task | undefined {
+  const matches = tasks.filter((task) => typeof statePath === 'string'
+    ? task.statePath === statePath : task.statePath !== undefined && statePath.has(task.statePath));
   const active = matches.filter(resourceTaskActive);
   return newestTask(active) ?? newestTask(matches);
 }
 
-export function resourceTaskActive(task?: Task): boolean {
+export function resourceTaskActive(task?: Pick<Task, 'status'>): boolean {
   return task?.status === 'pending' || task?.status === 'running';
 }
 
@@ -177,7 +223,7 @@ function newestTask(tasks: readonly Task[]): Task | undefined {
   }, undefined);
 }
 
-function taskTime(task: Task): number {
+function taskTime(task: Pick<Task, 'updatedAt' | 'createdAt'>): number {
   return Date.parse(task.updatedAt || task.createdAt || '') || 0;
 }
 
@@ -188,10 +234,65 @@ export function formatBytes(value = 0): string {
   return `${(value / 1024 ** 3).toFixed(1)} GiB`;
 }
 
-export function modelMatches(model: ModelResource, query: string, role: string, runtime: string, state: string): boolean {
+export function modelMatches(model: Model, query: string, role: string, runtime: string, state: string): boolean {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const text = [model.id, model.repo, model.filename, model.role, model.runtime, model.variant, model.state].join(' ').toLowerCase();
   return (role === 'all' || model.role === role) &&
     (runtime === 'all' || model.runtime === runtime) &&
     (state === 'all' || model.state === state) && terms.every((term) => text.includes(term));
+}
+
+export function missingDefaultModels<T extends Pick<Model, 'id' | 'state'>>(models: readonly T[], ids: readonly string[]) {
+  return [...new Set(ids)].flatMap((id) => {
+    const model = models.find((item) => item.id === id);
+    return model && model.state !== 'present' ? [model] : [];
+  });
+}
+
+export function modelRunners(model: Pick<Model, 'id' | 'targetPath'>, runners: readonly Pick<Runner, 'id' | 'modelId' | 'modelPath'>[]) {
+  return runners.filter(({ modelId, modelPath }) => modelId === model.id || (model.targetPath && modelPath === model.targetPath));
+}
+
+export const modelStates = {
+  present: { label: 'Downloaded', action: 'Delete' },
+  downloading: { label: 'Downloading', action: 'Cancel' },
+  missing: { label: 'Not downloaded', action: 'Download' },
+  error: { label: 'Failed', action: 'Retry' },
+} as const;
+
+export function libraryModelState(model: Pick<Model, 'state'>, task?: Pick<Task, 'status'>, starting = false, failedToStart = false): keyof typeof modelStates {
+  if (resourceTaskActive(task) || starting || model.state === 'downloading') return 'downloading';
+  if (model.state === 'present') return 'present';
+  return model.state === 'error' || task?.status === 'failed' || failedToStart ? 'error' : 'missing';
+}
+
+export function libraryModelDownloads(missing: readonly Pick<Model, 'id'>[], rows: readonly {
+  model: Pick<Model, 'id' | 'state'>;
+  task?: Pick<Task, 'status'>;
+  taskId?: string;
+  pending: boolean;
+  error?: string;
+}[]) {
+  const states = new Map(rows.map(({ model, task, pending, taskId, error }) => [
+    model.id, libraryModelState(model, task, pending || !!taskId, !!error),
+  ]));
+  const recommended = missing.map(({ id }) => id).filter((id) => {
+    const state = states.get(id);
+    return state === 'missing' || state === 'error';
+  });
+  return { states, recommended };
+}
+
+export function modelFailureReason(reason: string, huggingFace: boolean) {
+  return huggingFace && !reason.includes('HF_TOKEN') && /gated|restricted|unauthorized|forbidden|\b(?:401|403)\b/i.test(reason)
+    ? `${reason} Set HF_TOKEN for a Hugging Face account with access.` : reason;
+}
+
+export const finishedModelNoteMs = 10_000;
+
+export function modelNoteDeadline(task: Pick<Task, 'status' | 'updatedAt' | 'createdAt'> | undefined) {
+  if (task && ['completed', 'failed', 'cancelled'].includes(task.status)) {
+    const timestamp = taskTime(task);
+    if (timestamp) return timestamp + finishedModelNoteMs;
+  }
 }

@@ -1,5 +1,6 @@
 import type { ApiClient } from '../../lib/api';
 import type { InputModality, Model, Runner } from '../../lib/workspace';
+import { runnerUsable } from '../runners/runners';
 
 export const MAX_EMBEDDING_BYTES = 20 * 1024 * 1024;
 export const MAX_EMBEDDING_PARTS = 16;
@@ -19,8 +20,11 @@ export interface EmbeddingResult {
 }
 
 export function eligibleEmbeddingRunners(runners: readonly Runner[]): Runner[] {
-  return runners.filter((runner) => runner.launch && runner.role === 'embedding'
-    && runner.state === 'running' && (runner.health === 'healthy' || runner.health === 'degraded'));
+  return runners.filter((runner) => runner.role === 'embedding' && runnerUsable(runner));
+}
+
+export function embeddingFileTypes(modalities: readonly InputModality[]): string {
+  return Object.entries(fileModalities).filter(([, modality]) => modalities.includes(modality)).map(([type]) => type).join(',');
 }
 
 export function embeddingModalities(runner: Runner | undefined, models: readonly Model[]): InputModality[] {

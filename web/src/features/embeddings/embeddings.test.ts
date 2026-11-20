@@ -4,6 +4,7 @@ import type { Model, Runner } from '../../lib/workspace';
 import {
   MAX_EMBEDDING_BYTES,
   eligibleEmbeddingRunners,
+  embeddingFileTypes,
   embeddingModalities,
   requestEmbedding,
   validateEmbeddingInput,
@@ -15,6 +16,12 @@ const runner: Runner = {
 };
 const png = { name: 'image.png', type: 'image/png', size: 4 };
 const all = ['text', 'image', 'audio', 'video'] as const;
+
+test('the picker accepts only the MIME types enabled by the selected model', () => {
+  expect(embeddingFileTypes(['text'])).toBe('');
+  expect(embeddingFileTypes(['text', 'image'])).toBe('image/png,image/jpeg');
+  expect(embeddingFileTypes(all)).toBe('image/png,image/jpeg,audio/wav,audio/x-wav,video/mp4');
+});
 
 test('embedding runners require managed, running embedding role and usable health', () => {
   expect(eligibleEmbeddingRunners([

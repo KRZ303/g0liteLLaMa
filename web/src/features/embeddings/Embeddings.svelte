@@ -4,6 +4,7 @@
   import type { WorkspaceSnapshot } from '../../lib/workspace';
   import {
     eligibleEmbeddingRunners,
+    embeddingFileTypes,
     embeddingModalities,
     requestEmbedding,
     validateEmbeddingInput,
@@ -28,11 +29,7 @@
   const runners = $derived(eligibleEmbeddingRunners(snapshot?.runners ?? []));
   const selected = $derived(runners.find((runner) => runner.id === runnerId));
   const modalities = $derived(embeddingModalities(selected, snapshot?.models ?? []));
-  const accept = $derived([
-    ...(modalities.includes('image') ? ['image/png', 'image/jpeg'] : []),
-    ...(modalities.includes('audio') ? ['audio/wav', 'audio/x-wav'] : []),
-    ...(modalities.includes('video') ? ['video/mp4'] : []),
-  ].join(','));
+  const accept = $derived(embeddingFileTypes(modalities));
   const resultJSON = $derived(result === undefined ? '' : JSON.stringify(result, null, 2));
 
   $effect(() => {

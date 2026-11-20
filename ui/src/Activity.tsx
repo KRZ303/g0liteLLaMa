@@ -1,0 +1,269 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { FileX2, Pause, Play } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import type { ApiClient } from '@shared/lib/api/client';
+import type { CommittedEvent } from '@shared/lib/api/sse';
+import { LOG_SEVERITIES, matchesLog, sanitizeStructuredEvidence, type Task } from '@shared/lib/workspace';
+import { maxActivityHeight, minActivityHeight, useActivityPanel } from './activity-store';
+import { InlineError, isActiveTask, TaskProgress, toastResult, useTaskCancellation } from './feedback';
+import { LogList } from './LogList';
+
+export { useActivityPanel } from './activity-store';
+
+function ActivityResize({ height, maximum }: { height: number; maximum: number }) {
+  const setHeight = useActivityPanel((state) => state.setHeight);
+  const drag = useRef({ height, y: 0 });
+
+  return (
+    <div
+      className="relative flex-[0_0_12px] cursor-ns-resize touch-none after:absolute after:inset-[4px_0_auto] after:mx-auto after:h-1 after:w-[68px] after:rounded-sm after:bg-[color:var(--glass-border-strong)] after:content-[''] hover:after:bg-primary focus-visible:after:bg-primary"
+      role="separator"
+      tabIndex={0}
+      aria-label="Resize Activity panel"
+      aria-controls="activity-tabs"
+      aria-orientation="horizontal"
+      aria-valuemin={minActivityHeight}
+      aria-valuemax={maximum}
+      aria-valuenow={height}
+      aria-valuetext={`${height} pixels`}
+      onPointerDown={(event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        event.preventDefault();
+        event.currentTarget.focus({ preventScroll: true });
+        drag.current = { height, y: event.clientY };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        setHeight(drag.current.height + drag.current.y - event.clientY);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        setHeight(height + (event.key === 'ArrowUp' ? 16 : -16));
+      }}
+    />
+  );
+}
+
+function TaskRow({ api, task, selected }: { api: ApiClient; task: Task; selected: boolean }) {
+  const row = useRef<HTMLElement>(null);
+  const kind = task.kind || 'Task';
+  const object = task.statePath || task.id;
+  const active = isActiveTask(task);
+  const { cancel, cancelling, error, dismissError } = useTaskCancellation(active ? task.id : undefined, api, task);
+  const detail = task.status === 'failed' && task.error ? task.error : task.progress?.message || task.summary || task.error;
+  const message = detail === undefined ? undefined : String(sanitizeStructuredEvidence(detail));
+
+  useLayoutEffect(() => {
+    if (selected) row.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [selected]);
+
+  return (
+    <article ref={row} aria-label={`${kind}: ${object}`} data-selected={selected}
+      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-[5px] [border-block-start:1px_solid_var(--hairline)] data-[selected=true]:rounded-sm data-[selected=true]:bg-[color:var(--selected)]">
+      <div className="flex items-baseline gap-3 wrap-anywhere">
+        <strong>{kind}</strong>
+        <span>{object}</span>
+        <Badge variant="outline" data-status={task.status}
+          className="ms-auto inline h-auto w-auto shrink overflow-visible rounded-none border-0 p-0 text-[1em] leading-[inherit] font-normal whitespace-normal text-secondary-text transition-none data-[status=failed]:text-danger">
+          {task.status}
+        </Badge>
+      </div>
+      {active && (
+        <Button variant="outline" size="sm" onClick={cancel} disabled={cancelling}>
+          {cancelling ? 'Cancelling…' : 'Cancel'}
+        </Button>
+      )}
+      <div className="col-span-full">
+        {active || task.progress?.percent !== undefined
+          ? <TaskProgress percent={task.progress?.percent} message={message} />
+          : message && <p className="text-secondary-text">{message}</p>}
+        <InlineError message={error} onDismiss={dismissError} />
+      </div>
+    </article>
+  );
+}
+
+function EventList({ events }: { events: readonly CommittedEvent[] }) {
+  const [revision, setRevision] = useState<number>();
+
+  return (
+    <section aria-label="Server events">
+      <h2 className="mb-1 font-[650]">Server events</h2>
+      {events.length === 0 ? <p className="text-secondary-text">No server events yet.</p> : (
+        <ol className="[&_:is(time,code)]:font-mono [&_:is(time,code)]:text-[0.9em] [&_:is(time,code)]:text-secondary-text">
+          {events.map(({ action, revision: eventRevision }) => (
+            <li key={eventRevision}>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="grid w-full grid-cols-[max-content_minmax(0,1fr)_max-content] justify-items-start border-b-[color:var(--hairline)] text-start aria-expanded:bg-[color:var(--selected)] dark:aria-expanded:hover:bg-[color:var(--selected)]"
+                aria-expanded={revision === eventRevision}
+                onClick={() => setRevision(revision === eventRevision ? undefined : eventRevision)}
+              >
+                <time dateTime={action.time}>{action.time ? new Date(action.time).toLocaleTimeString() : '–'}</time>
+                <strong>{action.type}</strong>
+                <code>r{eventRevision}</code>
+              </Button>
+              {revision === eventRevision && (
+                <dl aria-label="Event details"
+                  className="my-1.5 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md border border-[color:var(--hairline)] bg-[color:var(--glass-inset-bg)] p-2 wrap-anywhere [&_code]:whitespace-pre-wrap [&_code]:select-text [&_dt]:text-secondary-text">
+                  <dt>Action</dt><dd>{action.id}</dd>
+                  <dt>Source</dt><dd>{action.source || 'Not reported'}</dd>
+                  <dt>Revision</dt><dd>{eventRevision}</dd>
+                  <dt>Payload</dt>
+                  <dd><code>{JSON.stringify(sanitizeStructuredEvidence(action.payload), null, 2) ?? 'Not reported'}</code></dd>
+                </dl>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function LogFilter({ label, value, options, onChange }: {
+  label: string;
+  value: string;
+  options: readonly string[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label>
+      {label}
+      <NativeSelect size="sm" className="w-full min-w-0" value={value} onChange={(event) => onChange(event.target.value)}>
+        <NativeSelectOption value="all">All</NativeSelectOption>
+        {options.map((option) => (
+          <NativeSelectOption key={option} value={option}>
+            {label === 'Level' && option === 'unlabeled' ? 'Unlabeled' : option}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+    </label>
+  );
+}
+
+function Logs({ active }: { active: boolean }) {
+  const logs = useActivityPanel((state) => state.logs);
+  const pending = useActivityPanel((state) => state.pending.length);
+  const paused = useActivityPanel((state) => state.paused);
+  const [source, setSource] = useState('all');
+  const [stream, setStream] = useState('all');
+  const [level, setLevel] = useState('all');
+  const [text, setText] = useState('');
+  const list = useRef<HTMLUListElement>(null);
+  const pinned = useRef(true);
+  const sources = Array.from(new Set(logs.map((entry) => entry.source))).sort();
+  const streams = Array.from(new Set(logs.map((entry) => entry.stream))).sort();
+  if (source !== 'all' && !sources.includes(source)) sources.push(source);
+  if (stream !== 'all' && !streams.includes(stream)) streams.push(stream);
+  const visibleLogs = logs.filter((entry) => matchesLog(entry, source, stream, level, text));
+
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (active && pinned.current && element) element.scrollTop = element.scrollHeight;
+  }, [active, logs, level, source, stream, text]);
+
+  function togglePause() {
+    if (paused && pending > 0) pinned.current = true;
+    useActivityPanel.getState().togglePause();
+    toastResult('Logs', paused ? 'resumed.' : 'paused.');
+  }
+
+  function clearLogs() {
+    pinned.current = true;
+    useActivityPanel.getState().clearLogs();
+    toastResult('Logs', 'cleared.');
+  }
+
+  return (
+    <div className="flex h-full flex-col gap-1.5 px-1 pt-1 pb-0.5">
+      <div className="flex items-end justify-between gap-3">
+        <div className="grid flex-1 grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.5fr)] gap-2 [&_label]:grid [&_label]:gap-0.5 [&_label]:text-[0.85em] [&_label]:text-secondary-text">
+          <LogFilter label="Source" value={source} options={sources} onChange={setSource} />
+          <LogFilter label="Stream" value={stream} options={streams} onChange={setStream} />
+          <LogFilter label="Level" value={level} options={LOG_SEVERITIES} onChange={setLevel} />
+          <label>Text<Input type="search" className="h-7" value={text} placeholder="Filter raw logs" onChange={(event) => setText(event.target.value)} /></label>
+        </div>
+        <div className="flex gap-1.5">
+          <Button variant="outline" size="sm" onClick={togglePause}>
+            {paused ? <Play data-icon="inline-start" aria-hidden="true" /> : <Pause data-icon="inline-start" aria-hidden="true" />}
+            {paused ? `Follow (${pending} pending)` : 'Pause'}
+          </Button>
+          <Button variant="outline" size="sm" onClick={clearLogs}>
+            <FileX2 data-icon="inline-start" aria-hidden="true" />
+            Clear
+          </Button>
+        </div>
+      </div>
+      <LogList
+        ref={list}
+        aria-label="Log lines"
+        onScroll={({ currentTarget }) => {
+          const { scrollTop, scrollHeight, clientHeight } = currentTarget;
+          pinned.current = scrollHeight - scrollTop - clientHeight <= 24;
+        }}
+      >
+        {visibleLogs.length === 0 ? <li>No buffered log lines match these filters.</li> : visibleLogs.map((entry) => (
+          <li key={entry.key}>
+            <code>{entry.source} · {entry.stream} · {entry.severity}</code>
+            <span>{entry.line}</span>
+          </li>
+        ))}
+      </LogList>
+    </div>
+  );
+}
+
+function taskPriority(task: Task): number {
+  if (task.status === 'running') return 0;
+  return task.status === 'pending' ? 1 : 2;
+}
+
+export function ActivityPanel({ api, tasks, events }: { api: ApiClient; tasks: readonly Task[]; events: readonly CommittedEvent[] }) {
+  const open = useActivityPanel((state) => state.open);
+  const height = useActivityPanel((state) => state.height);
+  const tab = useActivityPanel((state) => state.tab);
+  const setTab = useActivityPanel((state) => state.setTab);
+  const selectedTask = useActivityPanel((state) => state.selectedTask);
+  const [maximum, setMaximum] = useState(() => maxActivityHeight(window.innerHeight));
+  const effectiveHeight = Math.min(height, maximum);
+  const sortedTasks = [...tasks].sort((left, right) => taskPriority(left) - taskPriority(right));
+
+  useEffect(() => {
+    function updateMaximum() { setMaximum(maxActivityHeight(window.innerHeight)); }
+    window.addEventListener('resize', updateMaximum);
+    return () => window.removeEventListener('resize', updateMaximum);
+  }, []);
+
+  return (
+    <section className="glass-chrome col-start-2 row-start-3 flex min-w-0 flex-col overflow-hidden rounded-xl px-[var(--card-pad)] pb-2"
+      id="activity-panel" aria-label="Activity" hidden={!open} style={{ height: effectiveHeight }}>
+      <ActivityResize height={effectiveHeight} maximum={maximum} />
+      <Tabs className="min-h-0 flex-1" id="activity-tabs" value={tab} onValueChange={setTab}>
+        <TabsList className="shrink-0" aria-label="Activity views" variant="line" activateOnFocus>
+          <TabsTrigger value="tasks">Tasks and events</TabsTrigger>
+          <TabsTrigger value="logs">Logs</TabsTrigger>
+        </TabsList>
+        <TabsContent value="tasks" className="grid min-h-0 content-start gap-3 overflow-auto px-1 pt-1 pb-0.5" keepMounted>
+          <section aria-label="Tasks">
+            <h2 className="mb-1 font-[650]">Tasks</h2>
+            {sortedTasks.length === 0 ? <p className="text-secondary-text">No tasks yet.</p> : sortedTasks.map((task) => (
+              <TaskRow key={task.id} api={api} task={task} selected={open && tab === 'tasks' && selectedTask === task.id} />
+            ))}
+          </section>
+          <EventList events={events} />
+        </TabsContent>
+        <TabsContent value="logs" className="min-h-0" keepMounted>
+          <Logs active={open && tab === 'logs'} />
+        </TabsContent>
+      </Tabs>
+    </section>
+  );
+}

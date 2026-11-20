@@ -10,10 +10,14 @@
     formatBytes,
     installRuntime,
     modelMatches,
+    modelTaskPath,
     readResources,
     resourceTask,
     resourceTaskActive as active,
     resourceTaskDetail,
+    runtimeInstallAction,
+    runtimePrerequisites,
+    runtimeTaskPath,
     selectRuntime,
     storageSettings,
     type ModelResource,
@@ -70,8 +74,8 @@
   let lastTaskSignature = '';
 
   const tasks = (): readonly Task[] => snapshot?.tasks ?? [];
-  const runtimeTask = (candidate: RuntimeCandidate) => resourceTask(tasks(), `runtimeInstalls.${candidate.key}`);
-  const modelTask = (model: ModelResource) => resourceTask(tasks(), `models.${model.id}.download`);
+  const runtimeTask = (candidate: RuntimeCandidate) => resourceTask(tasks(), runtimeTaskPath(candidate.key));
+  const modelTask = (model: ModelResource) => resourceTask(tasks(), modelTaskPath(model.id));
   const visibleModels = () => (resources?.models ?? []).filter((model) => modelMatches(model, modelQuery, modelRole, modelRuntime, modelState));
   const selectedRuntimeCount = () => (resources?.runtimes ?? []).filter((candidate) => candidate.selected).length;
   const readyModelCount = () => (resources?.models ?? []).filter((model) => model.state === 'present').length;
@@ -300,12 +304,14 @@
     <div class="resource-grid">
       {#each resources.runtimes as candidate (candidate.key)}
         {@const task = runtimeTask(candidate)}
+        {@const installAction = runtimeInstallAction(candidate)}
+        {@const prerequisites = runtimePrerequisites(candidate)}
         <article class:runtime-focus={candidate.kind === focusRuntime} class="resource-card" data-runtime-kind={candidate.kind}>
           <header><div><h3>{candidate.label}</h3><small>{candidate.platform} · {candidate.kind}/{candidate.backend} · {candidate.version}{#if candidate.recommended} · <strong class="recommended">Recommended</strong>{/if}</small></div><span class:selected={candidate.selected}>{candidate.selected ? 'Selected' : candidate.installed ? 'Installed' : candidate.unavailableReason ? 'Unavailable' : 'Available'}</span></header>
-          <p><code>{candidate.targetFolder}</code></p><p>Update: {candidate.updateState}{candidate.unavailableReason ? ` · ${candidate.unavailableReason}` : candidate.missingPrerequisites?.length ? ` · needs ${candidate.missingPrerequisites.join(', ')}` : ''}</p>
+          <p><code>{candidate.targetFolder}</code></p><p>Update: {candidate.updateState}{candidate.unavailableReason ? ` · ${candidate.unavailableReason}` : prerequisites ? ` · needs ${prerequisites}` : ''}</p>
           {#if task}<div class="resource-task"><strong>{task.status}</strong><span>{resourceTaskDetail(task)}</span>{#if task.progress?.percent !== undefined}<progress max="100" value={task.progress.percent}>{task.progress.percent}%</progress>{/if}</div>{/if}
           <div class="resource-actions">
-            {#if active(task)}<button type="button" disabled={taskBusy[task!.id]} onclick={() => onCancelTask(task!.id)}>{taskBusy[task!.id] ? 'Cancelling…' : 'Cancel'}</button>{:else if !candidate.unavailableReason}<button type="button" disabled={runtimeBusy[candidate.key] || (candidate.missingPrerequisites?.length ?? 0) > 0} onclick={() => void runRuntime(candidate)}>{runtimeBusy[candidate.key] ? 'Working…' : candidate.installed ? 'Update' : 'Install'}</button>{/if}
+            {#if active(task)}<button type="button" disabled={taskBusy[task!.id]} onclick={() => onCancelTask(task!.id)}>{taskBusy[task!.id] ? 'Cancelling…' : 'Cancel'}</button>{:else if installAction}<button type="button" disabled={runtimeBusy[candidate.key] || (candidate.missingPrerequisites?.length ?? 0) > 0} onclick={() => void runRuntime(candidate)}>{runtimeBusy[candidate.key] ? 'Working…' : installAction}</button>{/if}
             {#if candidate.installed && !candidate.selected}<button type="button" disabled={runtimeBusy[candidate.key] || active(task)} onclick={() => void chooseRuntime(candidate)}>Select</button>{/if}
             {#if candidate.installed}<button class="danger" type="button" disabled={runtimeBusy[candidate.key] || active(task)} onclick={(event) => void openRuntimeDelete(candidate.key, event.currentTarget)}>Delete…</button>{/if}
           </div>
