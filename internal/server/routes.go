@@ -39,6 +39,7 @@ func nativeRouteSpecs() []nativeRouteSpec {
 		{"/g0litellama/v1/runners/{id}/chat/completions", (*Server).handleRunnerChat},
 		{"/g0litellama/v1/runners/{id}/embeddings", (*Server).handleRunnerEmbeddings},
 		{"/g0litellama/v1/runners/{id}/rerank", (*Server).handleRunnerRerank},
+		{"/g0litellama/v1/runners/{id}/systemone", (*Server).handleRunnerDecision},
 		{"/g0litellama/v1/runners/{id}/start", (*Server).handleRESTRunnerStart},
 		{"/g0litellama/v1/runners/", (*Server).handleRunnerAction},
 		{"/g0litellama/v1/runners", (*Server).handleRunners},

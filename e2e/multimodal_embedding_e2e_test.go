@@ -100,7 +100,7 @@ func TestRealMultimodalEmbeddingCandidateInstall(t *testing.T) {
 				break
 			}
 		}
-		wantVersion := map[string]string{"litert-macos-arm64": "0.19.2", "macos-arm64": "b12359"}[key]
+		wantVersion := map[string]string{"litert-macos-arm64": "0.20.0", "macos-arm64": "b12774"}[key]
 		if candidate.Version != wantVersion {
 			t.Fatalf("candidate %s version %s, want pinned %s", key, candidate.Version, wantVersion)
 		}
@@ -119,7 +119,7 @@ func TestRealMultimodalEmbeddingCandidateInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if selected.Identity.RuntimeVersion != "0.19.2" || selected.Identity.APIVersion != "0.19.2" || selected.Identity.BuilderVersion != "0.19.2" {
+	if selected.Identity.RuntimeVersion != "0.20.0" || selected.Identity.APIVersion != "0.20.0" || selected.Identity.BuilderVersion != "0.20.0" {
 		t.Fatalf("unexpected LiteRT component versions: %#v", selected.Identity)
 	}
 	writeMultimodalEmbeddingReceipt(t, "runtime-installation.json", map[string]any{

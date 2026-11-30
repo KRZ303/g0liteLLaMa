@@ -268,7 +268,7 @@ func (s *Supervisor) restoreRegistry(registry RunnerRegistry, keepDefault bool) 
 			continue
 		}
 		s.selectedRoutes[role] = id
-		if isRouteable(record.snapshot.State) {
+		if runnerCanRoute(record.snapshot) {
 			s.routes[role] = id
 		}
 	}

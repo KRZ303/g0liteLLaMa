@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+
+	"g0litellama/internal/proxyroute"
 )
 
 type RunnerRoute string
@@ -12,14 +14,16 @@ type RunnerRoute string
 type runnerTargetContextKey struct{}
 
 type runnerTargetMetadata struct {
-	stream bool
-	route  RunnerRoute
+	stream          bool
+	route           RunnerRoute
+	decisionGateway bool
 }
 
 const (
 	RunnerRouteChat       RunnerRoute = "chat"
 	RunnerRouteEmbeddings RunnerRoute = "embeddings"
 	RunnerRouteRerank     RunnerRoute = "rerank"
+	RunnerRouteDecision   RunnerRoute = "decision"
 )
 
 func (route RunnerRoute) path() (string, error) {
@@ -30,6 +34,8 @@ func (route RunnerRoute) path() (string, error) {
 		return "/v1/embeddings", nil
 	case RunnerRouteRerank:
 		return "/v1/rerank", nil
+	case RunnerRouteDecision:
+		return proxyroute.DecisionPath, nil
 	default:
 		return "", fmt.Errorf("unsupported runner route %q", route)
 	}
@@ -47,13 +53,18 @@ func (p *Proxy) ServeRunnerTarget(w http.ResponseWriter, r *http.Request, target
 		return err
 	}
 	ctx := context.WithValue(r.Context(), targetContextKey{}, targetURL)
-	ctx = context.WithValue(ctx, runnerTargetContextKey{}, runnerTargetMetadata{stream: stream, route: route})
+	ctx = context.WithValue(ctx, runnerTargetContextKey{}, runnerTargetMetadata{
+		stream: stream, route: route, decisionGateway: route == RunnerRouteDecision && r.PathValue("id") == "",
+	})
 	request := r.Clone(ctx)
 	request.URL = cloneRequestURL(r.URL)
 	request.Header = r.Header.Clone()
 	request.Header.Del("Cookie")
 	request.Header.Del("Authorization")
 	request.Header.Del("Proxy-Authorization")
+	if route == RunnerRouteDecision {
+		request.Header.Del("Accept-Encoding")
+	}
 	request.URL.Path = path
 	request.URL.RawPath = ""
 	request.URL.RawQuery = ""
@@ -78,6 +89,11 @@ func runnerTargetStream(ctx context.Context) bool {
 func runnerTargetRoute(ctx context.Context) RunnerRoute {
 	metadata, _ := ctx.Value(runnerTargetContextKey{}).(runnerTargetMetadata)
 	return metadata.route
+}
+
+func isDecisionGatewayTarget(ctx context.Context) bool {
+	metadata, _ := ctx.Value(runnerTargetContextKey{}).(runnerTargetMetadata)
+	return metadata.decisionGateway
 }
 
 func cloneRequestURL(source *url.URL) *url.URL {

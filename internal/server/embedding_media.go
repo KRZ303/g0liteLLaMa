@@ -152,7 +152,7 @@ func validateEmbeddingMediaPart(part embeddingMediaPart, target proxy.Target, de
 		if target.ModelID == "embeddinggemma2-270m-litert" {
 			return badActionRequest("EmbeddingGemma 2 270M does not support images")
 		}
-		mediaType, encoded = embeddingDataURL(part.ImageURL.URL)
+		mediaType, encoded = inlineMediaDataURL(part.ImageURL.URL)
 		if mediaType != "image/png" && mediaType != "image/jpeg" {
 			return badActionRequest("embedding images require inline PNG or JPEG base64 data")
 		}
@@ -168,7 +168,7 @@ func validateEmbeddingMediaPart(part embeddingMediaPart, target proxy.Target, de
 		if target.Runtime == "litert" {
 			return badActionRequest("LiteRT embeddings do not support video")
 		}
-		mediaType, encoded = embeddingDataURL(part.InputVideo.URL)
+		mediaType, encoded = inlineMediaDataURL(part.InputVideo.URL)
 		if mediaType != "video/mp4" {
 			return badActionRequest("embedding video requires inline MP4 base64 data")
 		}
@@ -190,24 +190,27 @@ func validateEmbeddingMediaPart(part embeddingMediaPart, target proxy.Target, de
 	if *decodedBytes > maxEmbeddingMediaBytes {
 		return actionAPIError(http.StatusRequestEntityTooLarge, "embedding content exceeds 20 MiB decoded")
 	}
-	valid := false
-	switch mediaType {
-	case "image/png":
-		valid = bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n"))
-	case "image/jpeg":
-		valid = bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff})
-	case "audio/wav":
-		valid = len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WAVE"
-	case "video/mp4":
-		valid = len(data) >= 12 && string(data[4:8]) == "ftyp" && binary.BigEndian.Uint32(data[:4]) >= 8
-	}
-	if !valid {
+	if !validInlineMediaSignature(mediaType, data) {
 		return badActionRequest("embedding media does not match its declared format")
 	}
 	return nil
 }
 
-func embeddingDataURL(value string) (string, string) {
+func validInlineMediaSignature(mediaType string, data []byte) bool {
+	switch mediaType {
+	case "image/png":
+		return bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n"))
+	case "image/jpeg":
+		return bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff})
+	case "audio/wav":
+		return len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WAVE"
+	case "video/mp4":
+		return len(data) >= 12 && string(data[4:8]) == "ftyp" && binary.BigEndian.Uint32(data[:4]) >= 8
+	}
+	return false
+}
+
+func inlineMediaDataURL(value string) (string, string) {
 	header, data, ok := strings.Cut(value, ",")
 	if !ok || !strings.HasPrefix(header, "data:") || !strings.HasSuffix(header, ";base64") {
 		return "", ""

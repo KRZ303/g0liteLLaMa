@@ -32,7 +32,7 @@ const recommended: RuntimeCandidate = {
 const discovery: LaunchDiscovery = {
   defaultSelection: defaults,
   runtimes: [{
-    id: 'llamacpp', label: 'llama.cpp', installed: true, ready: true, supportedRoles: ['main', 'embedding', 'reranking'],
+    id: 'llamacpp', label: 'llama.cpp', installed: true, ready: true, supportedRoles: ['main', 'embedding', 'reranking', 'decision'],
     backends: ['cpu', 'metal'], error: '',
   }, {
     id: 'litert', label: 'LiteRT-LM', installed: false, ready: false, supportedRoles: ['main'],
@@ -53,6 +53,16 @@ const discovery: LaunchDiscovery = {
 };
 
 afterEach(discardNewRunner);
+
+test('preselects llama.cpp and Julia-1 for a Decision launch', () => {
+  const model = { id: 'julia-1-gguf', filename: 'Julia-1-Q8_0.gguf', runtime: 'llamacpp', role: 'decision' as const,
+    state: 'present', targetPath: 'Julia-1-Q8_0.gguf', required: false };
+  const withDecision = { ...discovery, models: [...discovery.models, model], defaultSelection: { ...defaults, runtime: 'litert' } };
+  const selection = resolveLaunchDraft(withDecision, launchModels(withDecision, [{ ...model, verification: 'verified' }]), [recommended],
+    { preset: { role: 'decision' }, choices: {} });
+  expect(selection).toMatchObject({ role: 'decision', runtime: 'llamacpp', modelId: model.id, port: 0, portAuto: true });
+  expect(canPlanLaunch(withDecision, selection)).toBe(true);
+});
 
 function applyPreset(preset: Parameters<typeof openNewRunner>[0]) {
   openNewRunner(preset);

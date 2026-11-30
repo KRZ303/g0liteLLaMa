@@ -19,14 +19,14 @@ const defaultRerank = { ...onlineModel, id: 'fixture-rerank', filename: 'Fixture
 const defaultModels = [onlineModel.id, defaultEmbedding.id, defaultRerank.id];
 const llamaCPU = {
   key: 'linux-cpu', kind: 'llamacpp', backend: 'cpu', label: 'Linux CPU',
-  platform: 'linux/amd64', version: 'b12359', releaseVersion: 'v1.0.0', installed: true, selected: true, recommended: true,
+  platform: 'linux/amd64', version: 'b12774', releaseVersion: 'v1.1.0', installed: true, selected: true, recommended: true,
   targetFolder: '/fixture/runtimes/linux-cpu',
 };
 const llamaVulkan = { ...llamaCPU, key: 'linux-vulkan', label: 'Linux Vulkan', backend: 'vulkan', selected: false, recommended: false };
 const llamaCUDA = { ...llamaCPU, key: 'linux-cuda', label: 'Linux CUDA', backend: 'cuda', installed: false, selected: false, recommended: false };
 const liteRT = {
   ...llamaCPU, key: 'linux-litert', kind: 'litert', label: 'LiteRT Linux', installed: true, selected: true, recommended: true,
-  version: '0.19.2', releaseVersion: undefined,
+  version: '0.20.0', releaseVersion: undefined,
 };
 const runner = {
   id: 'fixture-model-runner', runtime: 'litert', backend: 'cpu', role: 'main', modelId: onlineModel.id,
@@ -88,6 +88,20 @@ test('keeps both Library addresses and opens the hardware details destination', 
   await expect(page).toHaveURL(`${core.origin}/settings/about`);
 });
 
+test('filters Julia-1 as an optional Decision model', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const julia = { id: 'julia-1-gguf', filename: 'Julia-1-Q8_0.gguf', repo: 'ggml-org/Julia-1-GGUF', runtime: 'llamacpp',
+    role: 'decision', state: 'missing', required: false };
+  await page.route(native(core.origin, '/models'), (route) => route.fulfill({ json: { models: [onlineModel, julia], defaultSetupModelIDs: [onlineModel.id] } }));
+  await page.goto(`${core.origin}/library/models`);
+  await page.getByLabel('Role', { exact: true }).selectOption('decision');
+  const row = modelRow(page, julia.filename);
+  await expect(row.getByRole('cell', { name: 'Decision', exact: true })).toBeVisible();
+  await expect(button(row, 'Download')).toBeEnabled();
+  await expect(modelRow(page, onlineModel.filename)).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Recommended models' })).toHaveCount(0);
+});
+
 test('groups Linux candidates, selects an installed variant, and reports a runtime task in place', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
   const unavailable = { ...liteRT, installed: false, selected: false, unavailableReason: 'Requires glibc 2.27 or later.' };
@@ -109,10 +123,10 @@ test('groups Linux candidates, selects an installed variant, and reports a runti
   const lite = runtime(page, 'LiteRT-LM');
   await expect(llama.getByRole('article', { name: /^Linux / })).toHaveCount(3);
   await expect(candidate(llama, 'Linux CPU')).toContainText('Recommended');
-  await expect(candidate(llama, 'Linux CPU').getByText('linux/amd64 · v1.0.0 (b12359)', { exact: true })).toBeVisible();
+  await expect(candidate(llama, 'Linux CPU').getByText('linux/amd64 · v1.1.0 (b12774)', { exact: true })).toBeVisible();
   await expect(lite.getByText('uv · Downloaded on the first LiteRT-LM install', { exact: true })).toBeVisible();
   const absent = candidate(lite, unavailable.label);
-  await expect(absent.getByText('linux/amd64 · 0.19.2', { exact: true })).toBeVisible();
+  await expect(absent.getByText('linux/amd64 · 0.20.0', { exact: true })).toBeVisible();
   await expect(absent).toContainText('Unavailable');
   await expect(absent).toContainText('Requires glibc 2.27 or later.');
   await expect(button(absent, 'Install')).toHaveCount(0);
@@ -243,7 +257,9 @@ test('opens output for runtime check and backend probe failures', async ({ page,
 
   const gpu = backend(lite, 'GPU');
   await button(gpu, 'Probe').click();
-  await expect(gpu.getByRole('progressbar')).toBeVisible();
+  const progress = gpu.getByRole('progressbar');
+  await expect(progress).toBeVisible();
+  await expect(progress).toHaveAttribute('value', '42');
   const error = 'Fixture GPU probe failed.';
   await action(page, core.origin, 'task:fail', { taskId, error });
   await expect(gpu.getByRole('alert')).toContainText(error);

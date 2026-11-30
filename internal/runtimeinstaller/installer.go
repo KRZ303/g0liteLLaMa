@@ -160,12 +160,12 @@ type liteRTValidation struct {
 
 const (
 	defaultOpenVINOPackageURL = "https://pypi.org/pypi/openvino"
-	managedLlamaVersion       = "v1.0.0"
-	managedLlamaRelease       = "b12359"
+	managedLlamaVersion       = "v1.1.0"
+	managedLlamaRelease       = "b12774"
 	llamaReleaseMarker        = ".g0litellama-llama-release"
-	managedLiteRTVersion      = "0.19.2"
+	managedLiteRTVersion      = "0.20.0"
 	// managedLiteRTCommit identifies the checked Python sources.
-	managedLiteRTCommit     = "7a03724cece417f1724c923b3d527b4319730841"
+	managedLiteRTCommit     = "95df4c2a932b4917ace66fcfef6c154e8d2a6699"
 	managedLiteRTPackage    = "litert-lm==" + managedLiteRTVersion
 	managedLiteRTAPIPackage = "litert-lm-api==" + managedLiteRTVersion
 	managedLiteRTBuilder    = "litert-lm-builder==" + managedLiteRTVersion
@@ -1697,170 +1697,170 @@ func defaultDefinitions() []Definition {
 		{
 			Key: "macos-arm64", Kind: KindLlamaCPP, Backend: "metal", Label: "llama.cpp macOS Apple Silicon",
 			Folder: "llama-macos-arm64", Archive: "tar.gz", PlatformOS: "darwin", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-macos-arm64.tar.gz",
-			SHA256: "82b00abc740160e1b9980e6cc79c117345fa34af058c80e6c0a69aa8ddccde75",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-macos-arm64.tar.gz",
+			SHA256: "70311c4751ed3221e63f47769327dd088d7400f76dcfb81c66ec843db165814d",
 		},
 		{
 			Key: "macos-x64", Kind: KindLlamaCPP, Backend: "metal", Label: "llama.cpp macOS Intel",
 			Folder: "llama-macos-x64", Archive: "tar.gz", PlatformOS: "darwin", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-macos-x64.tar.gz",
-			SHA256: "25320d529077ef5a3d16e7b5da26438f221d88c8c0930a32b0c79457f5eede56",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-macos-x64.tar.gz",
+			SHA256: "0368e3dbdae70065a928c130aa235efc84090bb7817c3267998f00df4e6ed862",
 		},
 		{
 			Key: "win-cpu-x64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Windows x64 CPU",
 			Folder: "llama-win-cpu-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-cpu-x64.zip",
-			SHA256: "837c1655e87df3b66989f4be33a792a1399c785bf259038dc75c900096683e69",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip",
+			SHA256: "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836",
 		},
 		{
 			Key: "win-cpu-arm64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Windows arm64 CPU",
 			Folder: "llama-win-cpu-arm64", Archive: "zip", PlatformOS: "windows", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-cpu-arm64.zip",
-			SHA256: "d27564c754478d2832789dfcebfc5ace018e36a224c41d810b7cbc1ba8243ec0",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-arm64.zip",
+			SHA256: "0ba8524390eee562ce196a5a901ea26cc4af1ea539b932fef0e91f4a5f7c8b3c",
 		},
 		{
 			Key: "win-cuda13-x64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Windows x64 CUDA 13.5",
 			Folder: "llama-win-cuda-13.5-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-cuda-13.5-x64.zip",
-			SHA256: "1de9ca1ff408d6e348ea0007c6880ad2393311a02e7799bcde26dc16daef03dd",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cuda-13.5-x64.zip",
+			SHA256: "28ebbb62c43039b54e3e0b6da9c2cf869c5747ddb5731070684a2c5ec106638f",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-bin-win-cuda-13.5-x64.zip",
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/cudart-llama-bin-win-cuda-13.5-x64.zip",
 				SHA256: "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba", Archive: "zip",
 			}},
 		},
 		{
 			Key: "win-cuda13-arm64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Windows arm64 CUDA 13.5",
 			Folder: "llama-win-cuda-13.5-arm64", Archive: "zip", PlatformOS: "windows", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-cuda-13.5-arm64.zip",
-			SHA256: "f40398808e74b88c3ccee904824667ef9825692843533e7fc22881ab2e4de9da",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cuda-13.5-arm64.zip",
+			SHA256: "54633894c149f45ea051271f117aca9fa960b3e004b618c521570fc9ff0148f3",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-bin-win-cuda-13.5-arm64.zip",
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/cudart-llama-bin-win-cuda-13.5-arm64.zip",
 				SHA256: "f89e7b2457f627d052dd99f42205ddfd01964454809754cdc649cffc74320dca", Archive: "zip",
 			}},
 		},
 		{
 			Key: "win-cuda12-x64", Kind: KindLlamaCPP, Backend: "cuda12", Label: "llama.cpp Windows x64 CUDA 12.4",
 			Folder: "llama-win-cuda-12.4-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-cuda-12.4-x64.zip",
-			SHA256: "e9c0abf442e8339c06728366c1ad2c711332f9939c0c00603fb75d85fd44c914",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cuda-12.4-x64.zip",
+			SHA256: "7c2f8e99f7ffe244e5cba92e6c2b65f1d04fbabe8d4eb304d3fa200778ccf8f3",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-bin-win-cuda-12.4-x64.zip",
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/cudart-llama-bin-win-cuda-12.4-x64.zip",
 				SHA256: "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6", Archive: "zip",
 			}},
 		},
 		{
 			Key: "win-vulkan-x64", Kind: KindLlamaCPP, Backend: "vulkan", Label: "llama.cpp Windows x64 Vulkan",
 			Folder: "llama-win-vulkan-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-vulkan-x64.zip",
-			SHA256: "e8d18c6e4210cca87e7307c2ea78363ac8d158e4e1397358ec96ab70b53a0d5e",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-vulkan-x64.zip",
+			SHA256: "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22",
 		},
 		{
 			Key: "win-openvino-x64", Kind: KindLlamaCPP, Backend: "openvino", Label: "llama.cpp Windows x64 OpenVINO",
 			Folder: "llama-win-openvino-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64", OpenVINORuntime: true,
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-openvino-2026.4.1-x64.zip",
-			SHA256: "80b3b44928f43f95ea0f2b21ab9e6caaa6c719ddff697cb51f5f7f044d712820",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-openvino-2026.4.1-x64.zip",
+			SHA256: "c0329d18109909403690d0e15b930399be05259980176ac6ef7ce69c00849a59",
 		},
 		{
 			Key: "win-sycl-x64", Kind: KindLlamaCPP, Backend: "sycl", Label: "llama.cpp Windows x64 SYCL",
 			Folder: "llama-win-sycl-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-sycl-x64.zip",
-			SHA256: "4c12f53ee6ea14eb95c4fc493f0b8fb819fa1238b469e6b386a4aad33a20b588",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-sycl-x64.zip",
+			SHA256: "a11aac0560df0dc88f4d11d12b4e0da3405e14a3d25bb81e88eecb2e99281631",
 		},
 		{
 			Key: "win-rocm-x64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Windows x64 ROCm 10.0",
 			Folder: "llama-win-rocm-x64", Archive: "zip", PlatformOS: "windows", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-rocm-10.0-x64.zip",
-			SHA256: "d5021cebbd3bd50a7cab3b9f121a887e45df76c360ecfa927940aac3bb64a982",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-rocm-10.0-x64.zip",
+			SHA256: "3c8ed914882c0d1be62ea8174772d61e18deddfc5c316e069e6a05ecd8a9d0f0",
 		},
 		{
 			Key: "win-opencl-adreno-arm64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Windows arm64 OpenCL Adreno",
 			Folder: "llama-win-opencl-adreno-arm64", Archive: "zip", PlatformOS: "windows", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-opencl-adreno-arm64.zip",
-			SHA256: "0bb97f5716d24b5c4257594f1a8f1d75b26beb967eac0d3a9b66caae5fe0bb13",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-opencl-adreno-arm64.zip",
+			SHA256: "af7a4cb04682c5cb9991bb7974eb68fad78dea4ae97447bbf01048963f8568c6",
 		},
 		{
 			Key: "linux-cpu-x64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Linux x64 CPU",
 			Folder: "llama-linux-cpu-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-x64.tar.gz",
-			SHA256: "0bc1f091e8916102b6d8f2cf944233a620e90a0f856c72d0ce41150c65c2e72e",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-x64.tar.gz",
+			SHA256: "ab5837cca2317cfb7ecb5f85b550934e7355cd9df74cdde6e106581457034dbb",
 		},
 		{
 			Key: "linux-cpu-arm64", Kind: KindLlamaCPP, Backend: "cpu", Label: "llama.cpp Linux arm64 CPU",
 			Folder: "llama-linux-cpu-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-arm64.tar.gz",
-			SHA256: "dc7aa17a67884619b7223870aca9fd6addbc01717713b04a714add1c31137359",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-arm64.tar.gz",
+			SHA256: "068e15b27cfaf2733855c313baad26fbce84952cbb770500e806073c41aa4214",
 		},
 		{
 			Key: "linux-vulkan-x64", Kind: KindLlamaCPP, Backend: "vulkan", Label: "llama.cpp Linux x64 Vulkan",
 			Folder: "llama-linux-vulkan-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-vulkan-x64.tar.gz",
-			SHA256: "19b60f00395a3f4954e46a5037695bc1d843404fc9d3124f82a612ecd8fbe9f0",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-vulkan-x64.tar.gz",
+			SHA256: "75b7044df1232bd5bc78ffc753f14a5a44d9f3b5c67228b6103705c57084d02d",
 		},
 		{
 			Key: "linux-vulkan-arm64", Kind: KindLlamaCPP, Backend: "vulkan", Label: "llama.cpp Linux arm64 Vulkan",
 			Folder: "llama-linux-vulkan-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-vulkan-arm64.tar.gz",
-			SHA256: "3f8ae812a58ac92e5a596ca9fbc988f52854d147c5a7fe1264dddc90c1d085b4",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-vulkan-arm64.tar.gz",
+			SHA256: "e5023727501802ee7692396cf2a018790bb2f0acf989d8c8964bb44ea2b25c7b",
 		},
 		{
 			Key: "linux-cuda13-x64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Linux x64 CUDA 13.5",
 			Folder: "llama-linux-cuda-13.5-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-cuda-13.5-x64.tar.gz",
-			SHA256: "9440f417615bed0e191acef03bff0249117d2be74335358265a6d28475a9baf0",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-cuda-13.5-x64.tar.gz",
+			SHA256: "15ffe2e6ab20d9383d22ce96e1376a05966b343c3b23e8b4294a602318b5274f",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-b12359-bin-ubuntu-cuda-13.5-x64.tar.gz",
-				SHA256: "976a9146bb8a487a6ea701224d7fb14b05e494ab3c8f5c1799ffc4e5805d640c", Archive: "tar.gz", Flatten: true,
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/cudart-llama-b12774-bin-ubuntu-cuda-13.5-x64.tar.gz",
+				SHA256: "bf83f2f5c3a0885fd99b3910cf69997d62976fd6b81b9a8e1230d6f698306bf5", Archive: "tar.gz", Flatten: true,
 			}},
 		},
 		{
 			Key: "linux-cuda13-arm64", Kind: KindLlamaCPP, Backend: "cuda13", Label: "llama.cpp Linux arm64 CUDA 13.5",
 			Folder: "llama-linux-cuda-13.5-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-cuda-13.5-arm64.tar.gz",
-			SHA256: "e12fd3ca9a599349cac5ec767825e17f8cab9dc2dab8d8e5b85d50ce21ef6d7d",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+			SHA256: "3f654b5d2043a6706af30a506fe732dd8a13e01dcb006a0ba54bf767df7fcca9",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-b12359-bin-ubuntu-cuda-13.5-arm64.tar.gz",
-				SHA256: "998f62318999710d398dad40821d1d037731f360791e41628d9dfcde207909d1", Archive: "tar.gz", Flatten: true,
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/cudart-llama-b12774-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+				SHA256: "1037bcd9fafa31d1d348cba306af4150da2fdb642fe2535c776a1e89bfac744e", Archive: "tar.gz", Flatten: true,
 			}},
 		},
 		{
 			Key: "linux-cuda12-x64", Kind: KindLlamaCPP, Backend: "cuda12", Label: "llama.cpp Linux x64 CUDA 12.8",
 			Folder: "llama-linux-cuda-12.8-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-cuda-12.8-x64.tar.gz",
-			SHA256: "50c937bec5bbd9f74c99138034f7403283ee21f1943f2429d7b1e4c079eafc11",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-cuda-12.8-x64.tar.gz",
+			SHA256: "0b21de91989e04e7cca05a320b1c075046ce427b59256ba51038df61e52bd5fe",
 			Extras: []Archive{{
-				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-b12359-bin-ubuntu-cuda-12.8-x64.tar.gz",
-				SHA256: "75a12d227f44a391608992329241765343bd143ee9445b90dc62e154ee726e5d", Archive: "tar.gz", Flatten: true,
+				URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/cudart-llama-b12774-bin-ubuntu-cuda-12.8-x64.tar.gz",
+				SHA256: "b8fd3ce0bf1a3f437bcd2b2df81e635828d58f3c9f0606faddbe813d56589590", Archive: "tar.gz", Flatten: true,
 			}},
 		},
 		{
 			Key: "linux-rocm-x64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Linux x64 ROCm 10.0",
 			Folder: "llama-linux-rocm-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-rocm-10.0-x64.tar.gz",
-			SHA256: "2d934c367e613ec67a5f78dffa450ee30bc3a6024f559b70c207896ee4bc9108",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-rocm-10.0-x64.tar.gz",
+			SHA256: "3d77aaa712a3253b0fc4c892bc1a1430d90dc7a103c11c7cb80c2a20cee9921d",
 		},
 		{
 			Key: "linux-sycl-fp16-x64", Kind: KindLlamaCPP, Backend: "sycl", Label: "llama.cpp Linux x64 SYCL FP16",
 			Folder: "llama-linux-sycl-fp16-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-sycl-fp16-x64.tar.gz",
-			SHA256: "d99294800f95a9d65440a067a04ca89fe4eb35966a69243c176b8a4392fef18c",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-sycl-fp16-x64.tar.gz",
+			SHA256: "fe42de4d9359a6f3270f9e09668ee3c51ac47c20f89a9af355b9d0daae9f8478",
 		},
 		{
 			Key: "linux-sycl-fp32-x64", Kind: KindLlamaCPP, Backend: "sycl", Label: "llama.cpp Linux x64 SYCL FP32",
 			Folder: "llama-linux-sycl-fp32-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-sycl-fp32-x64.tar.gz",
-			SHA256: "d5238b1af1314322206048559a6101d07527771d4cdaa78136c851f3e1e840ad",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-sycl-fp32-x64.tar.gz",
+			SHA256: "02d58790bf8ba0cda1c09e0cced8f8826f1f98339b2aa32b75f35bab1e39a208",
 		},
 		{
 			Key: "linux-openvino-x64", Kind: KindLlamaCPP, Backend: "openvino", Label: "llama.cpp Linux x64 OpenVINO",
 			Folder: "llama-linux-openvino-x64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "amd64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-ubuntu-openvino-2026.4.1-x64.tar.gz",
-			SHA256: "1db62f87b293588eb34724e074bd298819ea0a176d96c9af4f5b4e3129cf40e6",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-openvino-2026.4.1-x64.tar.gz",
+			SHA256: "c805e6978981d08e22e06ac290e56cd12e43f70cb7f8e433897d64828bba618e",
 		},
 		{
 			Key: "linux-snapdragon-arm64", Kind: KindLlamaCPP, Backend: "gpu", Label: "llama.cpp Linux arm64 Snapdragon",
 			Folder: "llama-linux-snapdragon-arm64", Archive: "tar.gz", PlatformOS: "linux", PlatformArch: "arm64",
-			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-linux-arm64-snapdragon.tar.gz",
-			SHA256: "25f36ea95af148be0b431285a6a5c7eea61eeef0393154d907eb8abbb3461d0b",
+			URL:    "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-linux-arm64-snapdragon.tar.gz",
+			SHA256: "6c3cdb3003fba448dc1e45a506a36af71dc217420233c61e3fb60b3867b5fb0d",
 		},
 	}
 }

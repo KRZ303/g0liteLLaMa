@@ -544,7 +544,7 @@ func TestStatusMultimodalCapabilityRequiresEligibleRunnerAndLiveBackend(t *testi
 		ManagedRuntime: &runtimeconfig.ManagedRuntimeIdentity{
 			Candidate: candidate, Generation: generation,
 			GenerationReceipt: fileIdentity(receiptPath), PatchedEngine: fileIdentity(enginePath), CompatibilityReceipt: fileIdentity(compatibilityPath),
-			RuntimeVersion: "0.19.2", APIVersion: "0.19.2", BuilderVersion: "0.19.2",
+			RuntimeVersion: "0.20.0", APIVersion: "0.20.0", BuilderVersion: "0.20.0",
 		},
 	}
 	textOnlyProof := proof
@@ -676,9 +676,10 @@ func TestModelsEndpointListsCatalog(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
 		t.Fatalf("decode models: %v", err)
 	}
-	if len(body.Models) != 11 {
-		t.Fatalf("models = %d, want 11", len(body.Models))
+	if len(body.Models) != 12 {
+		t.Fatalf("models = %d, want 12", len(body.Models))
 	}
+	assertOptionalJuliaModel(t, body.Models)
 	if body.Models[0].ID == "" || body.Models[0].TargetPath == "" {
 		t.Fatalf("first model is incomplete: %#v", body.Models[0])
 	}

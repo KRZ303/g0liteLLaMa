@@ -4,16 +4,17 @@ import { createApiClient } from '@/lib/api/client';
 import type { Runner, Task } from '@/lib/workspace';
 import { benchmarkResult, benchmarkRunnerForRole, benchmarkRunnerNotice, benchmarkRunnerSelection, benchmarkTaskId, benchmarkTaskState,
   embeddingInputState, rankDocuments, requestRerank, rerankSubmission, toolRunnerRoles, toolRunnerSelection, toolRunnerState } from './tool-decisions';
-import { clearTools, setBenchmark, setEmbedding, setRerank, useTools } from './tool-store';
+import { clearTools, setBenchmark, setDecisions, setEmbedding, setRerank, useTools } from './tool-store';
 
 const main: Runner = { id: 'main/tool', role: 'main', runtime: 'litert', backend: 'cpu', modelId: 'main-model',
   launch: true, state: 'running', health: 'degraded' };
 const embedding: Runner = { ...main, id: 'embed', role: 'embedding' };
 const reranker: Runner = { ...main, id: 'rank', role: 'reranking' };
+const decision: Runner = { ...main, id: 'judge', role: 'decision', runtime: 'llamacpp', capabilities: { decisions: 'true' } };
 
 test('one picker lists compatible managed usable runners and retains its selection when it cannot use it', () => {
   const stopped = { ...main, id: 'stopped', state: 'stopped', health: 'healthy' };
-  const runners = [main, embedding, reranker, stopped,
+  const runners = [main, embedding, reranker, decision, stopped,
     { ...main, id: 'unhealthy', health: 'failed' },
     { ...main, id: 'external', launch: false },
   ];
@@ -28,8 +29,17 @@ test('one picker lists compatible managed usable runners and retains its selecti
   expect(toolRunnerSelection(runners, toolRunnerRoles('Benchmark', 'reranking').roles, '').candidates).toEqual([main, reranker]);
   expect(toolRunnerRoles('Embeddings').launchRole).toBe('embedding');
   expect(toolRunnerRoles('Rerank').launchRole).toBe('reranking');
+  expect(toolRunnerSelection(runners, toolRunnerRoles('Decisions').roles, '')).toMatchObject({ candidates: [decision], selected: decision });
   expect(toolRunnerRoles('Benchmark', 'embedding').launchRole).toBe('embedding');
   expect(toolRunnerSelection([], ['main'], '')).toMatchObject({ candidates: [], retained: '' });
+});
+
+test('Decision retains a runner that loses the upstream capability but offers only capable llama.cpp runners', () => {
+  const degraded = { ...decision, capabilities: {} };
+  const liteRT = { ...decision, id: 'lite', runtime: 'litert' };
+  const selected = toolRunnerSelection([degraded, liteRT], toolRunnerRoles('Decisions').roles, decision.id);
+  expect(selected).toEqual({ candidates: [], selected: undefined, retained: decision.id, unavailable: degraded });
+  expect(toolRunnerState(selected.unavailable)).toBe('not ready');
 });
 
 test('embedding readiness suppresses empty-input errors and revalidates on modality changes', () => {
@@ -129,11 +139,14 @@ test('a benchmark chooses a stored receipt and becomes idle when that task is go
 test('a Factory Reset clears Tools and aborts requests from the cleared state', () => {
   const embedding = new AbortController();
   const rerank = new AbortController();
+  const decisions = new AbortController();
   setEmbedding({ text: 'Draft', controller: embedding });
   setRerank({ query: 'Draft', controller: rerank });
+  setDecisions({ state: 'Draft', controller: decisions });
   setBenchmark({ starting: true, taskId: 'benchmark' });
   clearTools();
   expect(embedding.signal.aborted).toBe(true);
   expect(rerank.signal.aborted).toBe(true);
+  expect(decisions.signal.aborted).toBe(true);
   expect(useTools.getState()).toEqual(useTools.getInitialState());
 });

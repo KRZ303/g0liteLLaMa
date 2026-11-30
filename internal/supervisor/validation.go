@@ -91,6 +91,9 @@ func normalizeRunnerSpec(spec RunnerSpec, fallbackID string) (RunnerSpec, error)
 	if !isRole(spec.Role) {
 		return RunnerSpec{}, fmt.Errorf("unsupported runner role %q", spec.Role)
 	}
+	if spec.Role == RoleDecision && (spec.Runtime != RuntimeLlamaCPP || !spec.Launch) {
+		return RunnerSpec{}, errors.New("decision role requires a managed llama.cpp runner")
+	}
 	if spec.Backend == "" {
 		spec.Backend = BackendCPU
 	}
@@ -112,6 +115,9 @@ func normalizeRunnerSpec(spec RunnerSpec, fallbackID string) (RunnerSpec, error)
 	}
 	if spec.Host == "" {
 		spec.Host = litert.DefaultRuntimeHost
+	}
+	if spec.Role == RoleDecision && spec.Port == 0 {
+		spec.Port = 9486
 	}
 	if spec.Port != 0 && !isValidPort(spec.Port) || spec.Port == 0 && (spec.Launch || strings.TrimSpace(spec.Upstream) == "") {
 		return RunnerSpec{}, errors.New("runner port must be between 1 and 65535")
@@ -373,6 +379,14 @@ func isRouteable(state State) bool {
 	return state == StateRunning || state == StateExternal
 }
 
+func runnerCanRoute(snapshot RunnerSnapshot) bool {
+	if snapshot.Role == RoleDecision {
+		return snapshot.Launch && snapshot.Runtime == RuntimeLlamaCPP && snapshot.State == StateRunning &&
+			snapshot.Capabilities["decisions"] == "true"
+	}
+	return isRouteable(snapshot.State)
+}
+
 func isRestartPolicy(value RestartPolicy) bool {
 	return value == RestartNever || value == RestartOnFailure
 }
@@ -390,7 +404,7 @@ func isRuntime(value Runtime) bool {
 }
 
 func isRole(value Role) bool {
-	return value == RoleMain || value == RoleEmbedding || value == RoleReranking
+	return value == RoleMain || value == RoleEmbedding || value == RoleReranking || value == RoleDecision
 }
 
 func initialRuntimeMode(verbose bool) RuntimeMode {

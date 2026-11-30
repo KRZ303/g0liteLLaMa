@@ -1,7 +1,7 @@
 import { ApiError, type ApiClient } from '../../lib/api';
 import { readinessProjection, type BackendReadinessReport } from '../../lib/workspace';
 
-export type LaunchRole = 'main' | 'embedding' | 'reranking';
+export type LaunchRole = 'main' | 'embedding' | 'reranking' | 'decision';
 
 export interface LaunchSelection {
   runtime: string;

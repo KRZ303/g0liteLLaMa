@@ -29,6 +29,7 @@ import (
 	"g0litellama/internal/launchrecovery"
 	"g0litellama/internal/platform"
 	"g0litellama/internal/proxy"
+	"g0litellama/internal/proxyroute"
 	"g0litellama/internal/runtimeconfig"
 	"g0litellama/internal/store"
 )
@@ -450,10 +451,16 @@ type openAIModelsResponse struct {
 }
 
 type openAIModelRecord struct {
-	ID      string `json:"id"`
-	Object  string `json:"object"`
-	Created int64  `json:"created"`
-	OwnedBy string `json:"owned_by"`
+	ID           string                   `json:"id"`
+	Object       string                   `json:"object"`
+	Created      int64                    `json:"created"`
+	OwnedBy      string                   `json:"owned_by"`
+	Architecture *openAIModelArchitecture `json:"architecture,omitempty"`
+}
+
+type openAIModelArchitecture struct {
+	InputModalities  []string `json:"input_modalities"`
+	OutputModalities []string `json:"output_modalities"`
 }
 
 type openAIErrorResponse struct {
@@ -750,6 +757,7 @@ func (s *Server) openAIModelsAPIResponse(method string) rawAPIResponse {
 			OwnedBy: "g0litellama",
 		})
 	}
+	models = appendDecisionModels(models, snapshot.Runners)
 	return jsonAPIResponse(http.StatusOK, openAIModelsResponse{
 		Object: "list",
 		Data:   models,
@@ -792,8 +800,8 @@ func (s *Server) statusResponse(ctx context.Context) StatusResponse {
 
 	if s.fileRunners != nil && s.runnerController != nil {
 		snapshot := s.runnerController.Snapshot()
-		serviceRoutes = make(map[string]serviceRouteStatus, 3)
-		for _, role := range []string{"main", "embedding", "reranking"} {
+		serviceRoutes = make(map[string]serviceRouteStatus, 4)
+		for _, role := range []string{"main", "embedding", "reranking", proxyroute.RoleDecision} {
 			serviceRoutes[role] = serviceRouteStatus{Selected: snapshot.SelectedRoutes[role], Active: snapshot.Routes[role]}
 		}
 		if len(snapshot.Routes) == 0 {
@@ -863,8 +871,13 @@ func (s *Server) runtimeStatus() (control.RuntimeStatus, bool) {
 }
 
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
-	if !isOpenAIPath(path.Clean(r.URL.Path)) {
+	cleanPath := path.Clean(r.URL.Path)
+	if !isOpenAIPath(cleanPath) {
 		http.Error(w, "invalid OpenAI proxy path", http.StatusBadRequest)
+		return
+	}
+	if cleanPath == proxyroute.DecisionPath {
+		s.handleDecision(w, r, false)
 		return
 	}
 	if r.URL.Path == "/v1/models" && (s.runnerController != nil || s.proxy == nil) {

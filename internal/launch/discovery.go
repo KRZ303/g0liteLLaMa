@@ -149,7 +149,7 @@ func DiscoverWith(input DiscoveryInput) Discovery {
 			Label:          "llama.cpp",
 			Installed:      llamaInstalled,
 			Ready:          llamaInstalled && hasRuntimeModel(models, RuntimeLlamaCPP),
-			SupportedRoles: []string{RoleMain, RoleEmbedding, RoleReranking},
+			SupportedRoles: []string{RoleMain, RoleEmbedding, RoleReranking, RoleDecision},
 			Backends:       AvailableLlamaBackends(variants, input.BackendStatus),
 		},
 	}

@@ -27,6 +27,7 @@ I tested the result on Windows on November 20. Claude reviewed WU-28 to WU-31 th
 | `/chat` | Chat |  |
 | `/tools/embeddings` | Tools, Embeddings | /tools opens this tab |
 | `/tools/rerank` | Tools, Rerank |  |
+| `/tools/decisions` | Tools, Decisions |  |
 | `/tools/benchmark` | Tools, Benchmark |  |
 | `/library/models` | Library, Models | /library opens this tab |
 | `/library/runtimes` | Library, Runtimes |  |
@@ -118,7 +119,7 @@ The home page. It shows what is serving and which runner answers each role.
 Structure:
 
 - **API routes**
-  - Show one cell for each role: Main, Embedding, Reranking.
+  - Show one cell for each role: Main, Embedding, Reranking, and Decision.
   - Cell with a route: a runner picker that lists the runners of that role, and the state of the routed runner.
   - Show Start in the cell when the routed runner is stopped.
   - Cell without a runner: the text "No runner" and a Launch button. Launch opens the New runner panel with the role set.
@@ -231,7 +232,7 @@ Structure:
   - One card for each runtime: llama.cpp and LiteRT-LM.
   - A runtime with several candidates for this host lists each candidate in the card, with its own state and actions.
   - Name, platform, and state: Installed, Not installed, or Unavailable with the reason.
-  - The version beside the platform. llama.cpp shows the stable version and build tag, for example `v1.0.0 (b12359)`.
+  - The version beside the platform. llama.cpp shows the stable version and build tag, for example `v1.1.0 (b12774)`.
   - The recommended mark.
   - Install or Update, and Remove.
   - Select, when more than one candidate of the runtime is installed.
@@ -290,15 +291,15 @@ Notes:
 
 ### Tools
 
-Embeddings, Rerank and Benchmark as sibling tabs.
+Embeddings, Rerank, Decisions, and Benchmark appear as sibling tabs.
 
-- Addresses: `/tools/embeddings`, `/tools/rerank`, `/tools/benchmark`
+- Addresses: `/tools/embeddings`, `/tools/rerank`, `/tools/decisions`, `/tools/benchmark`
 - Replaces: Benchmarks.
 
 Structure:
 
 - **Tabs**
-  - Embeddings, Rerank, Benchmark.
+  - Embeddings, Rerank, Decisions, and Benchmark.
 - **Runner picker, the same in each tab**
   - List the runners of the matching role that are running, and healthy or degraded.
   - No such runner: one sentence and the button Launch one.
@@ -312,6 +313,12 @@ Structure:
   - Document list.
   - Rerank.
   - Result: the documents in rank order with scores.
+- **Decisions**
+  - Select a managed Decision runner.
+  - Enter one state as text or JSON.
+  - Add Choice, Yes/No, and Score questions to the same request.
+  - Show the answer, probabilities, and any supplied confidence for each question.
+  - Offer Cancel while the request runs.
 - **Benchmark**
   - Role, Runner, Run benchmark, Cancel.
   - Progress, metrics, and ranks for each query, as today.
@@ -321,7 +328,7 @@ Structure:
 
 Notes:
 
-- `T-1` (moved) Three tools, each with its own URL and palette entry. Embeddings leaves its hiding place inside Benchmarks. Rerank is new; the core already has the route for it.
+- `T-1` (moved) Give each tool its own URL and palette entry.
 - `T-2` (merged) One runner picker and one rule for a usable runner in Chat and in every tool: running, and healthy or degraded. "Launch one" opens the New runner panel here with the role set.
 - `T-3` (new) Each tool keeps its input and result while the app is open.
 - `T-4` (kept) Benchmark keeps progress, metrics, and ranks. Embedding results record the format and model family.

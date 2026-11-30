@@ -111,7 +111,11 @@ func New(target string) (*Proxy, error) {
 			proxy.recordError(ErrRunnerTargetUnavailable)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
-			_, _ = io.WriteString(w, `{"error":"runner upstream unavailable","code":"runner_upstream_error"}`+"\n")
+			body := `{"error":"runner upstream unavailable","code":"runner_upstream_error"}`
+			if isDecisionGatewayTarget(request.Context()) {
+				body = `{"error":{"message":"runner upstream unavailable","type":"api_error","param":null,"code":"runner_upstream_error"}}`
+			}
+			_, _ = io.WriteString(w, body+"\n")
 			return
 		}
 		proxy.recordError(err)
@@ -124,14 +128,16 @@ func New(target string) (*Proxy, error) {
 			}
 		}
 		if IsRunnerTargeted(response.Request.Context()) {
+			route := runnerTargetRoute(response.Request.Context())
 			if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
 				return ErrRunnerTargetRedirect
 			}
-			if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+			if route == RunnerRouteDecision && response.StatusCode == http.StatusBadRequest {
+				setDecisionRejection(response)
+			} else if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 				return ErrRunnerTargetUpstreamStatus
-			}
-			if !runnerTargetStream(response.Request.Context()) {
-				if err := validateRunnerTargetResponse(response, runnerTargetRoute(response.Request.Context())); err != nil {
+			} else if !runnerTargetStream(response.Request.Context()) {
+				if err := validateRunnerTargetResponse(response, route); err != nil {
 					return err
 				}
 			}
@@ -142,6 +148,21 @@ func New(target string) (*Proxy, error) {
 	proxy.reverse = reverse
 
 	return proxy, nil
+}
+
+func setDecisionRejection(response *http.Response) {
+	if response.Body != nil {
+		_ = response.Body.Close()
+	}
+	body := `{"error":"runner rejected the decision request","code":"bad_request"}`
+	if isDecisionGatewayTarget(response.Request.Context()) {
+		body = `{"error":{"message":"runner rejected the decision request","type":"invalid_request_error","param":null,"code":"bad_request"}}`
+	}
+	response.Body = io.NopCloser(strings.NewReader(body))
+	response.ContentLength = int64(len(body))
+	response.Header.Set("Content-Type", "application/json")
+	response.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	response.Header.Del("Content-Encoding")
 }
 
 func validateRunnerTargetResponse(response *http.Response, route RunnerRoute) error {
@@ -162,6 +183,14 @@ func validateRunnerTargetResponse(response *http.Response, route RunnerRoute) er
 	}
 	if route == RunnerRouteRerank && !validRunnerRerankResponse(trimmed) {
 		return ErrRunnerTargetMalformedResponse
+	}
+	if route == RunnerRouteDecision {
+		var decision struct {
+			Answers map[string]json.RawMessage `json:"answers"`
+		}
+		if json.Unmarshal(trimmed, &decision) != nil || len(decision.Answers) == 0 {
+			return ErrRunnerTargetMalformedResponse
+		}
 	}
 	response.Body = io.NopCloser(bytes.NewReader(body))
 	response.ContentLength = int64(len(body))

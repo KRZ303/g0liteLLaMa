@@ -52,6 +52,7 @@ const (
 	RoleMain      Role = "main"
 	RoleEmbedding Role = "embedding"
 	RoleReranking Role = "reranking"
+	RoleDecision  Role = "decision"
 )
 
 type Backend = runnerbackend.Backend
@@ -646,6 +647,9 @@ func (s *Supervisor) UpdateRunner(id string, patch RunnerPatch) error {
 	record.snapshot.State = initialState(normalized.Launch)
 	record.snapshot.Detail = initialDetail(normalized.Launch)
 	record.snapshot.LastError = ""
+	if oldRole == RoleDecision {
+		record.snapshot.Capabilities = nil
+	}
 	record.snapshot.Command = runnerCommandPreview(record)
 	if oldRole != normalized.Role {
 		s.removeRouteForRoleLocked(oldRole, record.snapshot.ID)
@@ -790,7 +794,7 @@ func (s *Supervisor) RoutedRunnerForPath(path string) (RunnerSnapshot, bool) {
 	defer s.mu.RUnlock()
 
 	record := s.runners[s.routes[role]]
-	if record == nil || !isRouteable(record.snapshot.State) || record.snapshot.Upstream == "" {
+	if record == nil || !runnerCanRoute(record.snapshot) || record.snapshot.Upstream == "" {
 		return RunnerSnapshot{}, false
 	}
 	return cloneRunnerSnapshot(record.snapshot), true
@@ -1153,11 +1157,12 @@ func (s *Supervisor) startLlamaRunner(
 	}
 
 	go s.wait(processCtx, snapshot.ID, cmd, done)
-	if err := s.waitForRunnerReady(ctx, upstream, done); err != nil {
+	capabilities, err := s.waitForRunnerReady(ctx, upstream, done, decisionModelID(snapshot))
+	if err != nil {
 		s.handleStartupFailure(record, startSeq, done, err)
 		return err
 	}
-	if !s.markStartHealthy(record, startSeq, "llama.cpp server process is serving.") {
+	if !s.markStartHealthy(record, startSeq, "llama.cpp server process is serving.", capabilities) {
 		return s.startStoppedError(snapshot.ID)
 	}
 	s.startHealthMonitor(record)
@@ -1273,11 +1278,11 @@ func (s *Supervisor) startLiteRTRunner(
 	}
 
 	go s.wait(processCtx, snapshot.ID, cmd, done)
-	if err := s.waitForRunnerReady(ctx, upstream, done); err != nil {
+	if _, err := s.waitForRunnerReady(ctx, upstream, done, ""); err != nil {
 		s.handleStartupFailure(record, startSeq, done, err)
 		return err
 	}
-	if !s.markStartHealthy(record, startSeq, "LiteRT-LM server process is serving.") {
+	if !s.markStartHealthy(record, startSeq, "LiteRT-LM server process is serving.", nil) {
 		return s.startStoppedError(snapshot.ID)
 	}
 	s.startHealthMonitor(record)
@@ -1334,7 +1339,7 @@ func (s *Supervisor) prepareRecordStartLocked(
 		return 0, false, fmt.Errorf("runner %q is starting", id)
 	}
 	snapshot := s.runnerSnapshot(record)
-	if errors.Is(record.availabilityError, ErrRunnerEndpointConflict) {
+	if record.availabilityError != nil && (snapshot.Role == RoleDecision || errors.Is(record.availabilityError, ErrRunnerEndpointConflict)) {
 		return 0, false, record.availabilityError
 	}
 	if snapshot.SourcePath != "" {
@@ -1479,6 +1484,9 @@ func (s *Supervisor) beginRecordStart(record *runnerRecord) uint64 {
 	record.snapshot.State = StateStarting
 	record.snapshot.Detail = "Runner startup requested."
 	record.snapshot.LastError = ""
+	if record.snapshot.Role == RoleDecision {
+		record.snapshot.Capabilities = nil
+	}
 	s.mu.Unlock()
 	s.publishStatusChange()
 	return startSeq
@@ -1823,6 +1831,9 @@ func (s *Supervisor) nextRunnerIDLocked(spec RunnerSpec) string {
 	for {
 		s.nextID++
 		candidate := string(role) + "-" + string(runtimeName) + "-" + strconv.Itoa(s.nextID)
+		if role == RoleDecision {
+			candidate = "LM-D-" + strconv.Itoa(s.nextID)
+		}
 		if _, exists := s.runners[candidate]; !exists {
 			return candidate
 		}

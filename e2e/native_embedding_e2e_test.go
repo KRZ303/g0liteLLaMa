@@ -39,7 +39,7 @@ func TestRealNativeLiteRTEmbeddingLifecycle(t *testing.T) {
 		t.Fatal("LITERT_EMBEDDING_MODEL is required")
 	}
 	version, err := exec.Command(executable, "--version").CombinedOutput()
-	if err != nil || strings.TrimSpace(string(version)) != "litert-lm, version 0.19.2" {
+	if err != nil || strings.TrimSpace(string(version)) != "litert-lm, version 0.20.0" {
 		t.Fatalf("native embedding runtime version: %s (%v)", version, err)
 	}
 	modelHash := nativeEmbeddingFileHash(t, model)

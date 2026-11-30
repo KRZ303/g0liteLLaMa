@@ -324,8 +324,8 @@ export function Frame(props: FrameProps) {
             runnerQueryError={props.runnersError} actions={runnerActions} fromSetup={location.state?.fromSetup === true} />
         ) : page === 'Library' && (section === 'Models' || section === 'Runtimes') ? (
           <Library api={props.api} tasks={props.tasks} runners={props.runners?.runners} section={section} />
-        ) : page === 'Tools' && (section === 'Embeddings' || section === 'Rerank' || section === 'Benchmark') ? (
-          <Tools api={props.api} section={section} ready={props.snapshotReady} />
+        ) : page === 'Tools' && destination?.page === 'Tools' ? (
+          <Tools api={props.api} section={destination.section} ready={props.snapshotReady} />
         ) : page === 'Settings' && section ? (
           <SettingsPage section={section} api={props.api} apiAddress={props.apiAddress} bridge={props.nativeBridge}
             onSignOut={props.onSignOut} onPasswordChanged={props.onPasswordChanged} runners={props.runners?.runners} />

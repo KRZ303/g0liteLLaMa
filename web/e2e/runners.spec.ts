@@ -100,6 +100,14 @@ test('shows the Runners home and routes, edits, and removes runners through the 
     await expect(page.getByRole('heading', { name: /This machine|Hardware|Runtimes/ })).toHaveCount(0);
     const apiRoutes = routesPanel(page);
     await expect(apiRoutes).toContainText('/v1');
+    await expect(apiRoutes.getByRole('article')).toHaveCount(4);
+    const decision = apiRoutes.getByRole('article', { name: 'Decision', exact: true });
+    await expect(decision).toContainText('No runner');
+    await decision.getByRole('button', { name: 'Launch', exact: true }).click();
+    await expect(drawer(page).getByRole('combobox', { name: 'Role', exact: true })).toHaveText('Decision');
+    await page.keyboard.press('Escape');
+    await expect(drawer(page)).toBeHidden();
+    await capture(page, 'runners-decision-slot.png');
     const embedding = apiRoutes.getByRole('article', { name: 'Embedding', exact: true });
     await expect(embedding).toContainText('No runner');
     await embedding.getByRole('button', { name: 'Launch', exact: true }).click();
@@ -787,7 +795,7 @@ test('shows no runners on a fresh home, then includes the implicit runner when h
   await page.goto(`${core.origin}/`);
   await expect(setup).toBeVisible();
   await runnersLink.click();
-  await expect(routesPanel(page).getByText('No runner', { exact: true })).toHaveCount(3);
+  await expect(routesPanel(page).getByText('No runner', { exact: true })).toHaveCount(4);
   await expect(page.getByRole('table', { name: 'Runners', exact: true })).toHaveCount(0);
 
   const implicit = { ...active, id: 'main-litert', launch: false, runtime: 'litert', implicit: true, health: 'healthy', state: 'external' };

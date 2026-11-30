@@ -63,7 +63,7 @@ export function setupLaunchTask(tasks: readonly Task[], runners: readonly Runner
 }
 
 export function activeMainStart(tasks: readonly Task[], runners: readonly Runner[]) {
-  const otherPaths = new Set(runners.filter(({ role }) => role === 'embedding' || role === 'reranking')
+  const otherPaths = new Set(runners.filter(({ role }) => role !== 'main')
     .map(({ id }) => `runners.${id}.start`));
   // The start task can reach the UI before the runner projection identifies its role.
   return runnerStartTasks(tasks).some((task) => resourceTaskActive(task) && !otherPaths.has(task.statePath ?? ''));

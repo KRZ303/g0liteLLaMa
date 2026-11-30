@@ -155,9 +155,9 @@ func TestApplicationArtifactsStayUnderReleaseRootFromUnrelatedCWD(t *testing.T) 
 		LiteRTCompatibility: compatibility,
 		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.19.2\n", nil
+				return "litert-lm, version 0.20.0\n", nil
 			}
-			return "litert-lm-api=0.19.2\nlitert-lm-builder=0.19.2\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
+			return "litert-lm-api=0.20.0\nlitert-lm-builder=0.20.0\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 	if err != nil {
@@ -533,9 +533,9 @@ func TestRootedDefaultsReachCreatedLiteRTRunnerFromUnrelatedCWD(t *testing.T) {
 
 func validLiteRTInspectCommand(_ context.Context, _ string, args []string, _ []string) (string, error) {
 	if len(args) == 1 && args[0] == "--version" {
-		return "litert-lm, version 0.19.2\n", nil
+		return "litert-lm, version 0.20.0\n", nil
 	}
-	return "litert-lm-api=0.19.2\nlitert-lm-builder=0.19.2\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
+	return "litert-lm-api=0.20.0\nlitert-lm-builder=0.20.0\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 }
 
 func writeLiteRTGenerationFixture(t *testing.T, root, candidate, generation string) string {
@@ -547,7 +547,7 @@ func writeLiteRTGenerationFixture(t *testing.T, root, candidate, generation stri
 	receipt, err := json.Marshal(map[string]any{
 		"schemaVersion": 1,
 		"candidate":     candidate,
-		"version":       "0.19.2",
+		"version":       "0.20.0",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -582,7 +582,7 @@ func testLiteRTCompatibility(t *testing.T) []byte {
 	for index, path := range paths {
 		modules[index] = map[string]any{"sourcePath": "python/" + path, "installedModulePath": path, "sha256": hex.EncodeToString(digest[:])}
 	}
-	data, err := json.Marshal(map[string]any{"schemaVersion": 3, "packageVersion": "0.19.2", "upstreamCommit": "7a03724cece417f1724c923b3d527b4319730841", "modules": modules})
+	data, err := json.Marshal(map[string]any{"schemaVersion": 3, "packageVersion": "0.20.0", "upstreamCommit": "95df4c2a932b4917ace66fcfef6c154e8d2a6699", "modules": modules})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -58,7 +58,7 @@ unset G0LITELLAMA_INFERENCE_KEY
 | `listen.allowedClients` | Required array of IP addresses or CIDR ranges. An empty array denies every peer. |
 | `listen.trustedOperators` | Optional exact addresses. Each address must also be admitted. |
 | `runners` | Required array of managed runner definitions. Use an empty array for zero declarations. |
-| `routes` | Initial role selections keyed by `main`, `embedding`, or `reranking`. Each value names a declared runner of the same role. Use an empty object for no initial pins. |
+| `routes` | Initial role selections keyed by `main`, `embedding`, `reranking`, or `decision`. Each value names a declared runner of the same role. Use an empty object for no initial pins. |
 | `settings` | Optional initial settings in the shape of `PATCH /g0litellama/v1/settings`. Existing saved settings take precedence. |
 
 Each runner requires `id`, `role`, `runtime`, `backend`, and a distinct
@@ -112,6 +112,33 @@ runner. When a selected runner is unavailable or stopped, its global route
 stays unavailable. Starting a test runner leaves an existing pin in place.
 Use **API routes** to switch the pin explicitly. Use a runner-specific endpoint
 to test another running model without switching the pin.
+
+### Serve System One decisions
+
+Download `julia-1-gguf` in **Library → Models** or place the verified catalog file
+under `<model folder>/llamacpp/decision/Julia-1-Q8_0.gguf`.
+Append this example to `runners`. Ensure its port is available on the service host.
+
+```json
+{
+  "id": "LM-D-1",
+  "role": "decision",
+  "runtime": "llamacpp",
+  "backend": "cpu",
+  "modelId": "julia-1-gguf",
+  "port": 9486,
+  "autostart": true
+}
+```
+
+Add `"decision": "LM-D-1"` to `routes` to seed a new database.
+On an existing installation, select the runner under **Runners → API routes**.
+The runtime must advertise `decisions` for the configured model ID before the runner can serve requests.
+To use a different GGUF, supply `modelPath` and its `projector` if the model needs one.
+Video input requires FFmpeg and FFprobe in the runner's environment.
+
+Call `POST /v1/systemone` with the inference key and `model: "julia-1-gguf"` in the request body.
+Omit `model` to use the Decision route. [System One request and media contract](../API.md#system-one-decisions)
 
 ## File ownership and editing
 

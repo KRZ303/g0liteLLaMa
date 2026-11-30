@@ -10,7 +10,7 @@ llama-linux-cpu-x64/
 llama-macos-arm64/
 ```
 
-Every runtime comes from the llama.cpp stable release `v1.0.0`, which references build `b12359`. CUDA runtime
+Every runtime comes from the llama.cpp stable release `v1.1.0`, which references build `b12774`. CUDA runtime
 folders also receive the matching `cudart` archive contents next to
 `llama-server`.
 The launch scripts add the selected runtime folder to `PATH` before starting the

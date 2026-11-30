@@ -5,16 +5,18 @@ import { runnerUsable } from '@/features/runners/runners';
 import type { ApiClient } from '@/lib/api/client';
 import type { InputModality, Runner, Task } from '@/lib/workspace';
 
-export const toolTabs = ['Embeddings', 'Rerank', 'Benchmark'] as const;
+export const toolTabs = ['Embeddings', 'Rerank', 'Decisions', 'Benchmark'] as const;
 export type ToolTab = (typeof toolTabs)[number];
 
 export function toolRunnerRoles(tab: ToolTab, benchmarkRole: BenchmarkRole = 'main') {
-  const launchRole = tab === 'Embeddings' ? 'embedding' : tab === 'Rerank' ? 'reranking' : benchmarkRole;
+  const toolRoles = { Embeddings: 'embedding', Rerank: 'reranking', Decisions: 'decision', Benchmark: benchmarkRole } as const;
+  const launchRole = toolRoles[tab];
   return { launchRole, roles: launchRole === 'reranking' ? ['reranking', 'main'] : [launchRole] };
 }
 
 export function toolRunnerSelection(runners: readonly Runner[], roles: readonly string[], selectedId: string) {
-  const candidates = runners.filter((runner) => runnerUsable(runner) && roles.includes(runner.role));
+  const candidates = runners.filter((runner) => runnerUsable(runner) && roles.includes(runner.role) &&
+    (runner.role !== 'decision' || (runner.runtime === 'llamacpp' && runner.capabilities?.decisions === 'true')));
   const selected = selectedId ? candidates.find(({ id }) => id === selectedId) : candidates[0];
   return { candidates, selected, retained: selectedId && !selected ? selectedId : '',
     unavailable: selectedId && !selected ? runners.find(({ id }) => id === selectedId) : undefined };

@@ -13,7 +13,7 @@ import {
   modelFailureReason, modelMatches, modelNoteDeadline, modelRunners, modelStates, modelTaskPath, modelVerificationWarning,
   resourceTask, type TaskMutation,
 } from '@/features/resources/resources';
-import { runnerRoleLabel } from '@/features/runners/runners';
+import { runnerRoleLabel, runnerRoles } from '@/features/runners/runners';
 import type { ApiClient } from '@/lib/api/client';
 import type { Model, Runner, Task } from '@/lib/workspace';
 import { ConfirmDialog, feedbackError, InlineError, TaskProgress, trackTaskNotice, useFeedbackMutation } from './feedback';
@@ -163,7 +163,8 @@ export function LibraryModels({ api, models, missing, tasks, runners, nextcloudU
       <div className="grid grid-cols-[minmax(12rem,2fr)_repeat(3,minmax(7rem,1fr))] gap-3" aria-label="Model filters">
         <Field><FieldLabel htmlFor="model-find">Find</FieldLabel><Input id="model-find" value={find} onChange={(event) => setFind(event.currentTarget.value)} placeholder="Model, repo, variant" /></Field>
         <Field><FieldLabel htmlFor="model-role">Role</FieldLabel><NativeSelect className="w-full" id="model-role" value={role} onChange={(event) => setRole(event.currentTarget.value)}>
-          <option value="all">All roles</option><option value="main">Main</option><option value="embedding">Embedding</option><option value="reranking">Reranking</option>
+          <option value="all">All roles</option>
+          {runnerRoles.map((value) => <option key={value} value={value}>{runnerRoleLabel(value)}</option>)}
         </NativeSelect></Field>
         <Field><FieldLabel htmlFor="model-runtime">Runtime</FieldLabel><NativeSelect className="w-full" id="model-runtime" value={runtime} onChange={(event) => setRuntime(event.currentTarget.value)}>
           <option value="all">All runtimes</option><option value="llamacpp">llama.cpp</option><option value="litert">LiteRT-LM</option>

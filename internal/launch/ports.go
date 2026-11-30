@@ -15,6 +15,8 @@ func DefaultPort(role string) int {
 		return 9483
 	case RoleReranking:
 		return 9484
+	case RoleDecision:
+		return 9486
 	default:
 		return 9482
 	}
@@ -81,6 +83,8 @@ func NextRunnerID(runtimeName, role string, existing []control.RunnerSnapshot) s
 		roleCode = "E"
 	} else if role == RoleReranking {
 		roleCode = "R"
+	} else if role == RoleDecision {
+		roleCode = "D"
 	}
 	next := 1
 	for _, runner := range existing {

@@ -392,7 +392,7 @@ Detach the inspector. Record the display, usable area, viewport, and scale.
 1. Open Library. Confirm that Models shows the missing default count and one action per row.
 2. Capture the catalog. Enter `reranker` in Find and confirm that only the reranker remains.
 3. Open Download source. Capture the empty Nextcloud field and Clear source.
-4. Open Runtimes. Confirm that the llama.cpp candidate shows `v1.0.0 (b12359)`.
+4. Open Runtimes. Confirm that the llama.cpp candidate shows `v1.1.0 (b12774)`.
    Capture the hardware line, candidates, and backend states.
 5. Expand Evidence and recovery on LiteRT-LM CPU. Capture the reason, sources, and probe result.
 6. Select Force off on the disposable CPU backend. Confirm Blocked and Override active.
@@ -460,6 +460,27 @@ The registration request emits a runner event so that the picker refreshes. Relo
 })();
 ```
 
+### Verify Decision runners and Tools
+
+Use the [background Wails development procedure](#verify-wu-34) with a disposable account and database.
+Use the installed llama.cpp `b12774` runtime and the verified Julia-1 Q8_0 model file.
+Run Vite on 5173 and point it at the fixed loopback core port.
+Size the hidden view to fit the logical work area of the display.
+
+1. Open Runners and launch Julia-1 with the Decision role.
+2. Wait for the runner to become healthy. Confirm its ID in the Decision card and its model in the runner list.
+3. Export the route cards as `wails-decision-runner.png` with `WKWebView.takeSnapshot`.
+4. Open Tools, then Decisions. Select the Julia-1 runner.
+5. Enter `Order 42 was charged twice. The customer asks for a refund of the duplicate payment.` in State.
+6. Add a Choice question asking which team should handle the request. Enter `billing` and `shipping` as the options.
+   Describe the options as `Duplicate charges, payment errors, and refund requests` and `Missing packages, delivery delays, and tracking`.
+7. Add a Yes/No question asking whether the order was charged twice.
+8. Add a Score question asking how directly the request concerns billing. Enter `Unrelated` and `Directly related` in order.
+9. Select Run decisions. Confirm that all three answers appear with their probabilities.
+10. Export the form and the result as `wails-decision-result.png`.
+11. Record the display, usable area, viewport, scale, theme, visibility, and activation state.
+12. Stop the test shell and Vite. Confirm that the test runner listener has closed.
+
 ### Verify React Settings and Setup
 
 Use a disposable user home, application home, and runtime folder.
@@ -475,7 +496,7 @@ Put `LITERT_LM_DIR` on a separate disposable filesystem from the model source.
 On macOS, use a disposable APFS disk image if both paths share a device.
 Allow space for one model copy and its caches.
 Compare their device numbers with `stat -f %d`.
-LiteRT-LM 0.19.2 links files on one filesystem and copies files across filesystems.
+LiteRT-LM 0.20.0 links files on one filesystem and copies files across filesystems.
 The Wails shell imports the managed model into this registry and writes its caches there.
 Remove `HF_TOKEN` and `HUGGING_FACE_HUB_TOKEN` from the shell environment.
 Keep `uv` off PATH to verify the managed installation.

@@ -7,6 +7,7 @@ describe('workspace addresses', () => {
     ['/chat', 'Chat', undefined],
     ['/tools/embeddings', 'Tools', 'Embeddings'],
     ['/tools/rerank', 'Tools', 'Rerank'],
+    ['/tools/decisions', 'Tools', 'Decisions'],
     ['/tools/benchmark', 'Tools', 'Benchmark'],
     ['/library/models', 'Library', 'Models'],
     ['/library/runtimes', 'Library', 'Runtimes'],

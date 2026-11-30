@@ -58,7 +58,7 @@ func TestReportBackendsUsesCompleteLiveProbeEvidence(t *testing.T) {
 		ManagedRuntime: &runtimeconfig.ManagedRuntimeIdentity{
 			Candidate: candidate, Generation: generation,
 			GenerationReceipt: fileIdentity(receipt), PatchedEngine: fileIdentity(engine), CompatibilityReceipt: fileIdentity(compatibility),
-			RuntimeVersion: "0.19.2", APIVersion: "0.19.2", BuilderVersion: "0.19.2",
+			RuntimeVersion: "0.20.0", APIVersion: "0.20.0", BuilderVersion: "0.20.0",
 		},
 	})
 	if err != nil {

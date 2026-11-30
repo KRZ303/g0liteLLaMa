@@ -767,7 +767,7 @@ func validateSelection(selection Selection) error {
 	if !ValidRole(selection.Role) {
 		return fmt.Errorf("unsupported role %q", selection.Role)
 	}
-	if selection.Runtime == RuntimeLiteRT && selection.Role == RoleReranking {
+	if selection.Runtime == RuntimeLiteRT && (selection.Role == RoleReranking || selection.Role == RoleDecision) {
 		return fmt.Errorf("LiteRT-LM does not support %s runners", selection.Role)
 	}
 	if selection.Backend == "" {

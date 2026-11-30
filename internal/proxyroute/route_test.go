@@ -19,6 +19,7 @@ func TestRoleForPath(t *testing.T) {
 		{"/v1/embeddings/foo", "embedding"},
 		{"/v1/rerank", "reranking"},
 		{"/v1/rerank/bar", "reranking"},
+		{"/v1/systemone", "decision"},
 		{"/v1/embeddingsx", "main"},
 		{"/v1/rerankx", "main"},
 	}

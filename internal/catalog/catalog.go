@@ -261,6 +261,18 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		SHA256:     "c04f5f5657c52e04538c455e8c62817db3d3b795b39e9f547f8581510445f075",
 	})
 	catalog.add(Entry{
+		ID:              "julia-1-gguf",
+		Repo:            "ggml-org/Julia-1-GGUF",
+		Revision:        "28ada03933a77bd332c197dc86fc2cb24e43b8f9",
+		Filename:        "Julia-1-Q8_0.gguf",
+		TargetPath:      filepath.Join(modelRoot, "llamacpp", "decision", "Julia-1-Q8_0.gguf"),
+		Runtime:         "llamacpp",
+		Role:            "decision",
+		Variant:         "Q8_0",
+		InputModalities: []string{"text"},
+		SHA256:          "ff6cbbe856f1810a8b171528ea908d3b43b5742e73f0698689467559078f347d",
+	})
+	catalog.add(Entry{
 		ID:         "gemma4-litert",
 		Repo:       "litert-community/gemma-4-E2B-it-litert-lm",
 		Revision:   "2e12bfd869b2962984f97a1f2a26807316d534cc",

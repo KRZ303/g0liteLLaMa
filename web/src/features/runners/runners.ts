@@ -2,9 +2,9 @@ import type { LaunchRole } from '../launch/launch';
 import type { ApiClient } from '../../lib/api/client';
 import { redactCommandForDisplay, type Runner } from '../../lib/workspace';
 
-export const runnerRoles = ['main', 'embedding', 'reranking'] as const satisfies readonly LaunchRole[];
+export const runnerRoles = ['main', 'embedding', 'reranking', 'decision'] as const satisfies readonly LaunchRole[];
 const roleLabels: Record<LaunchRole, string> = {
-  main: 'Main', embedding: 'Embedding', reranking: 'Reranking',
+  main: 'Main', embedding: 'Embedding', reranking: 'Reranking', decision: 'Decision',
 };
 
 export function runnerRoleLabel(role: string): string {

@@ -146,7 +146,7 @@ func CloneProfiles(profiles []Profile) []Profile {
 }
 
 func ValidRole(role string) bool {
-	return role == RoleMain || role == RoleEmbedding || role == RoleReranking
+	return role == RoleMain || role == RoleEmbedding || role == RoleReranking || role == RoleDecision
 }
 
 func normalizedRemovedDefaults(values []string) []string {

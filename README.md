@@ -29,7 +29,7 @@ Independent review accepted its recorded macOS arm64 scope after physical and na
 WU-19 is accepted and archived after the explicit November 7 follow-up request.
 The [media ingestion receipt](docs/multimodal-embeddings-20261107.md) records its design, decisions, and verification status.
 The [installed runtime upgrade](docs/desktop-runtime-upgrade-20261107.md) records the November 7 LiteRT-LM upgrade, dependency updates, and preservation checks.
-The [November 18 runtime receipt](docs/runtime-upgrade-20261118.md) records the current managed pins and isolated macOS verification.
+The [November 26 runtime receipt](docs/runtime-upgrade-20261126.md) records the current managed pins and macOS verification.
 [WU-20](factory/specs/archive/2026-11-18-122-single-web-ui.md) is accepted and archived.
 [WU-21](factory/specs/archive/2026-11-18-123-account-and-api-key.md) is accepted and archived after independent security review.
 
@@ -99,7 +99,7 @@ No binary release is currently published in
 an authenticated source checkout, or copy a trusted host artifact from another
 builder. A local `dist/` directory does not prove remote publication.
 
-Source builds need Git, Go 1.27.4 or newer, and Bun 1.4.4. On Linux,
+Source builds need Git, Go 1.27.4 or newer, and Bun 1.4.5. On Linux,
 `install.sh` builds the core release artifacts under `dist/`. On macOS, it also
 stages the Wails app. On Windows, `install.ps1` stages the Wails app.
 
@@ -139,29 +139,29 @@ The LiteRT-LM installer uses `uv` from `PATH` first, then reuses or downloads a 
 
 Runtime availability differs by host:
 
-| Host | Managed LiteRT-LM 0.19.2 | Managed llama.cpp | First main-model choice |
+| Host | Managed LiteRT-LM 0.20.0 | Managed llama.cpp | First main-model choice |
 | --- | --- | --- | --- |
 | Linux amd64 or arm64 with glibc 2.27+ | Yes | Yes | Use LiteRT or a GGUF model with llama.cpp. |
 | Windows amd64 | Yes | Yes | Use LiteRT or a GGUF model with llama.cpp. |
 | Windows arm64 | No | Yes | Use a GGUF model with the Windows arm64 llama.cpp runtime. |
 
 The default embedding and reranking models use llama.cpp. Managed llama.cpp
-pins build `b12359` from stable llama.cpp v1.0.0 on every host.
+pins build `b12774` from stable llama.cpp v1.1.0 on every host.
 The official Ubuntu builds need compatible glibc and GPU drivers.
 LiteRT can also serve the optional EmbeddingGemma model on every managed LiteRT
 platform; see the Benchmark section.
 
-The LiteRT-LM 0.19.2 API publishes `manylinux_2_27` wheels, but no musl wheel.
+The LiteRT-LM 0.20.0 API publishes `manylinux_2_27` wheels, but no musl wheel.
 Managed LiteRT therefore does not support Alpine or another musl-based Linux.
 The pure-Go core can run independently of that runtime. See the
-[0.19.2 release files](https://pypi.org/project/litert-lm-api/0.19.2/#files).
+[0.20.0 release files](https://pypi.org/project/litert-lm-api/0.20.0/#files).
 
 Open Setup to install the recommended runtimes and models. Open System to run
 the application-managed backend probe before you launch a runner.
 
 ## Developer Quickstart
 
-Run these commands from the repository root. Build the web UI with Bun 1.4.4
+Run these commands from the repository root. Build the web UI with Bun 1.4.5
 and compile the core with Go 1.27.4 or newer. The Wails app needs Xcode command
 line tools on macOS and the WebView2 runtime on Windows.
 
@@ -186,7 +186,7 @@ rm "${GO_VERSION}.linux-${GO_ARCH}.tar.gz"
 export PATH="/usr/local/go/bin:$PATH"
 
 curl -fsSL https://bun.com/install |
-  bash -s "bun-v1.4.4"
+  bash -s "bun-v1.4.5"
 export PATH="$HOME/.bun/bin:$PATH"
 
 bun install --frozen-lockfile
@@ -228,7 +228,7 @@ bun run web:e2e
 
 ```powershell
 winget install --exact --id GoLang.Go
-iex "& {$(irm https://bun.com/install.ps1)} -Version 1.4.4"
+iex "& {$(irm https://bun.com/install.ps1)} -Version 1.4.5"
 ```
 
 Restart PowerShell so the new tools are on `PATH`, then run:
@@ -295,7 +295,7 @@ xcode-select --install
 brew install go
 
 curl -fsSL https://bun.com/install |
-  bash -s "bun-v1.4.4"
+  bash -s "bun-v1.4.5"
 export PATH="$HOME/.bun/bin:$PATH"
 
 bun install --frozen-lockfile
@@ -648,7 +648,7 @@ query's relevant-document rank. Embedding runs offer plain text and family-speci
 retrieval formatting. Results record the format and model family. Main runners
 use the `/v1/rerank` chat adapter.
 The default embedding model remains Qwen3 Embedding IQ4 on llama.cpp.
-LiteRT-LM 0.19.2 serves three optional EmbeddingGemma 2 models.
+LiteRT-LM 0.20.0 serves three optional EmbeddingGemma 2 models.
 Use 270M for text, 440M for text and images, or 740M for text, images, and WAV audio.
 Each has a separate model ID. Re-embed existing indexes before switching models.
 GPU embedding launches also use GPU for the media encoders included in the model.
@@ -658,7 +658,7 @@ CPU embedding launches run the backbone and media encoders on CPU.
 Native embedding token usage is currently reported as zero by upstream.
 Treat that value as unavailable, not a measurement.
 
-The optional `embeddinggemma2-gguf` model uses llama.cpp b12359 with a verified Q8 projector and mean pooling.
+The optional `embeddinggemma2-gguf` model uses llama.cpp b12774 with a verified Q8 projector and mean pooling.
 The GGUF entry supports text, PNG/JPEG, WAV, and MP4 through installed FFmpeg and FFprobe for video.
 The macOS bundle exposes standard Homebrew tool locations through its app-scoped PATH.
 Video embeddings represent sampled visual frames; they do not automatically include the soundtrack.
@@ -684,7 +684,7 @@ The catalog retires the first-generation EmbeddingGemma 300M model.
 Saved runners that reference its existing files can still use the legacy core LiteRT server.
 Dedicated reranking uses llama.cpp.
 
-Managed LiteRT-LM 0.19.2 installs select Python 3.14.10 and preserve official source bytes.
+Managed LiteRT-LM 0.20.0 installs select Python 3.14.10 and preserve official source bytes.
 The installer verifies pinned module hashes and component versions before
 atomically selecting an immutable generation. Failure preserves the previous
 runtime and selection. No upstream files are patched.
@@ -693,6 +693,20 @@ cache folder. Cache modes remain available. GPU decode synchronization tuning
 is no longer exposed because the unmodified runtime does not forward that override.
 Benchmark results survive navigation, reload, and reconnect for the life of
 the core. Restarting the core clears the results.
+
+### Run local decisions
+
+1. Download **Julia-1** in **Library → Models**.
+2. Open **New runner** and launch Julia-1 with the **Decision** role.
+3. Open **Tools → Decisions** and select the running Decision runner.
+4. Enter a text or JSON state.
+5. Add Choice, Yes/No, or Score questions and run the request.
+
+Julia-1 is an optional 168 MB Q8 GGUF for managed llama.cpp b12774.
+The Decision slot runs independently of the Main, Embedding, and Reranking slots.
+Use `POST /v1/systemone` to call the selected Decision slot from an API client.
+Set `model` to `julia-1-gguf` to request Julia-1 by name.
+[System One API](API.md#system-one-decisions) · [Julia-1 weights](https://huggingface.co/ggml-org/Julia-1-GGUF/tree/main)
 
 ## Storage
 
@@ -724,7 +738,7 @@ The saved path choices stay at the default application home path when you change
 The app loads llama.cpp catalog models by path. Launch uses the download cache for `--spec-draft-hf`.
 With neither an app setting nor `LLAMA_CACHE`, llama.cpp checks `HF_HUB_CACHE`,
 `HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, and `XDG_CACHE_HOME/huggingface/hub` in order.
-[llama.cpp cache resolution](https://github.com/ggml-org/llama.cpp/blob/b12359/common/hf-cache.cpp#L31-L55)
+[llama.cpp cache resolution](https://github.com/ggml-org/llama.cpp/blob/b12774/common/hf-cache.cpp#L31-L55)
 
 ## Verification
 
@@ -843,6 +857,7 @@ models/litert/main/gemma-4-E2B-it.litertlm
 models/llamacpp/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf
 models/llamacpp/embedding/Qwen3-Embedding-0.6B-q8_0.gguf
 models/llamacpp/reranking/Qwen3-Reranker-0.6B-Q4_K_M.gguf
+models/llamacpp/decision/Julia-1-Q8_0.gguf
 ```
 
 Install can download catalog models from Hugging Face or a configured Nextcloud

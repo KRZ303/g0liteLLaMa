@@ -109,6 +109,7 @@ test('disables Setup Launch during any Main start and reports the launch failure
   expect(activeMainStart([{ ...launch, status: 'failed' }], [runner])).toBe(false);
   expect(activeMainStart([launch], [{ ...runner, role: 'embedding' }])).toBe(false);
   expect(activeMainStart([launch], [{ ...runner, role: 'reranking' }])).toBe(false);
+  expect(activeMainStart([launch], [{ ...runner, role: 'decision' }])).toBe(false);
   expect(activeMainStart([launch], [])).toBe(true);
   expect(activeMainStart([launch], [{ ...runner, id: 'another-runner', role: 'embedding' }])).toBe(true);
   expect(activeMainStart([{ ...launch, statePath: undefined }], [])).toBe(true);

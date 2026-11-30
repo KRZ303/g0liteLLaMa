@@ -269,7 +269,7 @@ func TestVersionProbeRemainsDiagnosticWithoutCreatingEvidence(t *testing.T) {
 	prober := New(Config{
 		BackendConfigPath: path,
 		RunCommand: func(context.Context, string, []string) (string, error) {
-			return "litert-lm 0.19.2", nil
+			return "litert-lm 0.20.0", nil
 		},
 	})
 
@@ -286,7 +286,7 @@ func TestVersionProbeRemainsDiagnosticWithoutCreatingEvidence(t *testing.T) {
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if result, ok := status.Result("litert", "gpu"); !ok || result.Output != "litert-lm 0.19.2" {
+	if result, ok := status.Result("litert", "gpu"); !ok || result.Output != "litert-lm 0.20.0" {
 		t.Fatalf("version diagnostic = %#v ok=%v", result, ok)
 	}
 	if _, ok := status.AuthoritativeResult("litert", "gpu"); ok {
@@ -502,7 +502,7 @@ func managedRuntimeFixture(t *testing.T, root, modelID string) ManagedRuntime {
 		Identity: runtimeinstaller.ManagedLiteRTIdentity{
 			Candidate: candidate, Generation: generation,
 			GenerationReceipt: identity(receipt), PatchedEngine: identity(engine), CompatibilityReceipt: identity(compatibility),
-			RuntimeVersion: "0.19.2", APIVersion: "0.19.2", BuilderVersion: "0.19.2",
+			RuntimeVersion: "0.20.0", APIVersion: "0.20.0", BuilderVersion: "0.20.0",
 		},
 	}
 }

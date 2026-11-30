@@ -11,7 +11,7 @@ import {
   type LaunchRole,
   type LaunchSelection,
 } from '@/features/launch/launch';
-import { runnerUsable, visibleRunners } from '@/features/runners/runners';
+import { runnerRoles, runnerUsable, visibleRunners } from '@/features/runners/runners';
 import type { RuntimeCandidate } from '@/features/resources/resources';
 import type { Model, WorkspaceSnapshot } from '@/lib/workspace';
 
@@ -52,8 +52,9 @@ export function launchModels(discovery: LaunchDiscovery, models: readonly Model[
   const byID = new Map(discovery.models.map((model) => [model.id, model]));
   const catalog = new Map<string, LaunchModelListItem>(byID);
   for (const { role, ...model } of models) {
-    if (role === 'main' || role === 'embedding' || role === 'reranking') {
-      catalog.set(model.id, { ...byID.get(model.id), ...model, role });
+    const catalogRole = runnerRoles.find((value) => value === role);
+    if (catalogRole) {
+      catalog.set(model.id, { ...byID.get(model.id), ...model, role: catalogRole });
     }
   }
   return [...catalog.values()];

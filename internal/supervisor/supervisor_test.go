@@ -1065,7 +1065,7 @@ func TestSupervisorWaitForRunnerReadyChecksProcessExitAfterProbe(t *testing.T) {
 	defer server.Close()
 
 	supervisor := New(Config{DisableDefaultLiteRT: true})
-	err := supervisor.waitForRunnerReady(context.Background(), server.URL, done)
+	_, err := supervisor.waitForRunnerReady(context.Background(), server.URL, done, "")
 	if err == nil {
 		t.Fatal("ready error = nil, want process exit after probe")
 	}

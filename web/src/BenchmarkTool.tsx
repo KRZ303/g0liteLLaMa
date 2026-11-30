@@ -7,10 +7,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { benchmarkSortChoice, filterAndSortCases, formatMilliseconds, startBenchmark,
+import { benchmarkRoles, benchmarkSortChoice, filterAndSortCases, formatMilliseconds, startBenchmark,
   type BenchmarkReport, type BenchmarkRole, type BenchmarkSort, type EmbeddingBenchmarkFamily,
   type EmbeddingBenchmarkFormat, type EmbeddingBenchmarkOptions } from '@/features/benchmarks/benchmarks';
-import { runnerRoleLabel, runnerRoles } from '@/features/runners/runners';
+import { runnerRoleLabel } from '@/features/runners/runners';
 import type { ApiClient } from '@/lib/api/client';
 import type { Runner } from '@/lib/workspace';
 import { SectionHeading } from './SectionHeading';
@@ -91,7 +91,7 @@ export function BenchmarkTool({ api, runners }: { api: ApiClient; runners: reado
               const runnerId = benchmarkRunnerForRole(runners, selected?.id ?? preferred, role);
               setBenchmark({ role, runnerId, modelFamily: undefined, error: undefined });
             }}>
-            {runnerRoles.map((value) => <NativeSelectOption key={value} value={value}>{runnerRoleLabel(value)}</NativeSelectOption>)}
+            {benchmarkRoles.map((value) => <NativeSelectOption key={value} value={value}>{runnerRoleLabel(value)}</NativeSelectOption>)}
           </NativeSelect>
         </div>
         <ToolRunnerPicker {...selection} launchRole={launchRole} disabled={busy}

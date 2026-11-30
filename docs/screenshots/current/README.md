@@ -17,6 +17,28 @@ were captured through the removed Tauri debug bridge. Treat those files as histo
 Use screenshots from Playwright and the release-built core for the browser target.
 Use live Wails captures for the macOS and Windows app.
 
+## November 30 Decision runners and Tools
+
+- [Decision runner](wails-decision-runner.png). The Decision card routes to `LM-D-1`. The runner list shows Julia-1 running and healthy.
+- [Decisions result](wails-decision-result.png). Julia-1 answers one Choice, one Yes/No, and one Score question about a duplicate charge.
+
+The dark-theme macOS arm64 Wails development shell used Vite on 5173 and a disposable in-process core on 19379.
+The session-authenticated runner API started the verified Julia-1 Q8_0 GGUF with the installed llama.cpp `b12774` and Metal.
+The Decisions form submitted the three questions from the native webview.
+The built-in display measured 1512×982 logical pixels and 3024×1964 physical pixels.
+The usable bounds were (58, 0, 1454, 949). WebKit rendered at 1441×867 CSS pixels and 2× scale.
+`WKWebView.takeSnapshot` exported both PNGs at 2882×1734 without window chrome.
+The window stayed hidden. The application stayed inactive with prohibited activation.
+[Native reproduction steps](../../desktop-debugging.md#verify-decision-runners-and-tools)
+
+## November 26 runtime versions
+
+The hidden macOS arm64 Wails development shell displayed LiteRT-LM 0.20.0 and llama.cpp v1.1.0 (b12774) under Library, Runtimes.
+The disposable home had no installed runtimes. Vite ran on port 5173 and the in-process core on port 9379.
+The logical display measured 1512×982. The usable area measured 1456×949 and the WebKit viewport measured 1440×866 at 2×.
+`WKWebView.takeSnapshot` exported `library-runtimes-macos-wails.png` at 2880×1732. The window stayed hidden and the app stayed inactive.
+Follow [Verify React Library](../../desktop-debugging.md#verify-react-library) to reproduce this state.
+
 ## November 20 service configuration and embedding benchmark
 
 A hidden macOS arm64 Wails development shell used Vite on 5173 and its

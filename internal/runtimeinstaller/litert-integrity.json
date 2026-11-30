@@ -1,27 +1,27 @@
 {
   "schemaVersion": 3,
-  "packageVersion": "0.19.2",
-  "upstreamCommit": "7a03724cece417f1724c923b3d527b4319730841",
+  "packageVersion": "0.20.0",
+  "upstreamCommit": "95df4c2a932b4917ace66fcfef6c154e8d2a6699",
   "modules": [
     {
       "sourcePath": "python/litert_lm/engine.py",
       "installedModulePath": "litert_lm/engine.py",
-      "sha256": "292e8744faf15deb7fb318599238c02d82390bd0d8836a66b6094b14ecee9289"
+      "sha256": "81e7b80ce847218d873f6d6f20499900d5a42ab2402b1c18d53a0b43c540bdf6"
     },
     {
       "sourcePath": "python/litert_lm_cli/config_schema.json",
       "installedModulePath": "litert_lm_cli/config_schema.json",
-      "sha256": "4ccf7f213831fef4c37bbf33ff62d9020435d18790a0fd01fae8219b05509672"
+      "sha256": "dcf1a2869b8e85fa27856f95f52e931fdf226993bb9ac72a7976239e7854a480"
     },
     {
       "sourcePath": "python/litert_lm_cli/config.py",
       "installedModulePath": "litert_lm_cli/config.py",
-      "sha256": "8b8c48086e173a3b29fca68d794a432e886bcf37ed6e168d87d04db577d8b107"
+      "sha256": "571054c380c4bf653b0de06b074ffed02b6c2b819fc52ffe4705bc91804619e6"
     },
     {
       "sourcePath": "python/litert_lm_cli/commands/serve/util.py",
       "installedModulePath": "litert_lm_cli/commands/serve/util.py",
-      "sha256": "6b54b5ee275072e4b14f6b4c84e51ab0b05dded29991f2663ec78e4258b5d04c"
+      "sha256": "711770b86d48df11cf63e1d9b3ce3b50eea75b20b47aa82a25b4375ad164d1da"
     },
     {
       "sourcePath": "python/litert_lm/embedding_engine.py",
@@ -31,7 +31,7 @@
     {
       "sourcePath": "python/litert_lm_cli/commands/serve/openai_embeddings.py",
       "installedModulePath": "litert_lm_cli/commands/serve/openai_embeddings.py",
-      "sha256": "3a7c49133df6cba0e5eeda92774a3f6bb5798eb487693cd610affc862776f33c"
+      "sha256": "591ed148e02b36fdb792d5da2b57cdfeada1db781c318805c15203ae806e7209"
     }
   ]
 }

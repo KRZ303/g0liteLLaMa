@@ -214,7 +214,7 @@ func fixtureManagedIdentity(t *testing.T, executable string) *runtimeconfig.Mana
 		Candidate: candidate, Generation: filepath.ToSlash(generation),
 		GenerationReceipt: identity(filepath.Join(target, ".complete.json")), PatchedEngine: identity(engines[0]),
 		CompatibilityReceipt: identity(filepath.Join(target, ".g0litellama-litert-compat.json")),
-		RuntimeVersion:       "0.19.2", APIVersion: "0.19.2", BuilderVersion: "0.19.2",
+		RuntimeVersion:       "0.20.0", APIVersion: "0.20.0", BuilderVersion: "0.20.0",
 	}
 }
 
@@ -407,8 +407,8 @@ func newLiteRTFixtureInstaller(t *testing.T, root string) *runtimeinstaller.Inst
 		}
 	}
 	contract, err := json.Marshal(map[string]any{
-		"schemaVersion": 3, "packageVersion": "0.19.2",
-		"upstreamCommit": "7a03724cece417f1724c923b3d527b4319730841",
+		"schemaVersion": 3, "packageVersion": "0.20.0",
+		"upstreamCommit": "95df4c2a932b4917ace66fcfef6c154e8d2a6699",
 		"modules":        modules,
 	})
 	if err != nil {
@@ -446,9 +446,9 @@ func newLiteRTFixtureInstaller(t *testing.T, root string) *runtimeinstaller.Inst
 		},
 		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.19.2\n", nil
+				return "litert-lm, version 0.20.0\n", nil
 			}
-			return "litert-lm-api=0.19.2\nlitert-lm-builder=0.19.2\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
+			return "litert-lm-api=0.20.0\nlitert-lm-builder=0.20.0\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 }
@@ -602,7 +602,7 @@ func TestConfiguredRuntimeExecutableValidatesRuntimePathAndVersion(t *testing.T)
 		}
 	}
 	validIdentity := runtimeconfig.ManagedRuntimeIdentity{
-		RuntimeVersion: "0.19.2", APIVersion: "0.19.2", BuilderVersion: "0.19.2",
+		RuntimeVersion: "0.20.0", APIVersion: "0.20.0", BuilderVersion: "0.20.0",
 	}
 	validResult := func(path string) runtimeconfig.BackendResult {
 		identity := validIdentity
@@ -676,14 +676,14 @@ func TestConfiguredRuntimeExecutableValidatesRuntimePathAndVersion(t *testing.T)
 
 	versionTests := map[string]runtimeconfig.ManagedRuntimeIdentity{
 		"previous release": {RuntimeVersion: "0.18.1", APIVersion: "0.18.1", BuilderVersion: "0.18.1"},
-		"runtime":          {RuntimeVersion: "0.14.0", APIVersion: "0.19.2", BuilderVersion: "0.19.2"},
-		"api":              {RuntimeVersion: "0.19.2", APIVersion: "0.14.0", BuilderVersion: "0.19.2"},
-		"builder":          {RuntimeVersion: "0.19.2", APIVersion: "0.19.2", BuilderVersion: "0.14.0"},
+		"runtime":          {RuntimeVersion: "0.14.0", APIVersion: "0.20.0", BuilderVersion: "0.20.0"},
+		"api":              {RuntimeVersion: "0.20.0", APIVersion: "0.14.0", BuilderVersion: "0.20.0"},
+		"builder":          {RuntimeVersion: "0.20.0", APIVersion: "0.20.0", BuilderVersion: "0.14.0"},
 	}
 	for name, identity := range versionTests {
 		t.Run(name+" version", func(t *testing.T) {
 			result := runtimeconfig.BackendResult{RuntimeExecutable: litertExecutable, ManagedRuntime: &identity}
-			if _, reason, configured := configuredRuntimeExecutable("litert", result); !configured || !strings.Contains(reason, "validated 0.19.2") {
+			if _, reason, configured := configuredRuntimeExecutable("litert", result); !configured || !strings.Contains(reason, "validated 0.20.0") {
 				t.Fatalf("version validation = %q, %t", reason, configured)
 			}
 		})

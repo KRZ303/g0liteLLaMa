@@ -177,6 +177,7 @@ carries them under the `x-g0litellama-desktop-native-routes` extension.
 the active runner by path, forwards the original request body upstream, and
 returns the upstream status, headers, and body without rewriting them. The
 main-model rerank adapter and canonical media embedding adapter described below rewrite requests.
+System One requests use the dedicated decision handler described below.
 Proxy observation records `proxy:*` actions only; it does not mutate traffic.
 If a selected runner upstream includes a base path, proxied `/v1/*` paths are
 appended under that base path without duplicate boundary slashes.
@@ -191,20 +192,98 @@ A resolved target that is this server returns `508` instead of proxying.
 | `/v1/responses` | `main` | Proxied to the active main runner when the upstream supports it. |
 | `/v1/embeddings` | `embedding` | Proxied to the active embedding runner; canonical media inputs use the adapter below. |
 | `/v1/rerank` | `reranking` or selected `main` | Proxied to a dedicated reranking runner. If `model` names a main runner/model, or no reranking runner is routed, the main-model rerank adapter calls that runner's `/v1/chat/completions`. |
-| `/v1/models` | `main` or local aggregation | With a runner controller, returns a local OpenAI-shaped `{ "object": "list", "data": [...] }` model list for active role routes. Local aggregation errors use an OpenAI-compatible error envelope. Otherwise it proxies like any other `/v1/*` path. |
+| `/v1/systemone` | `decision` | Run a System One request against the selected Decision slot or an eligible decision runner named by `model`. |
+| `/v1/models` | `main` or local aggregation | With a runner controller, lists active main, embedding, and reranking models and individually callable decision models. Local aggregation errors use an OpenAI-compatible error envelope. Otherwise it proxies like any other `/v1/*` path. |
 | Other `/v1/*` | `main` | Proxied to the active main runner; no native REST shim is added under `/v1/*`. |
 
-Upstream error responses preserve the upstream status, headers, and body.
+Transparent proxy routes preserve upstream error status, headers, and body.
 Connection failures, invalid selected runner targets, and missing proxy
 configuration return `502`; paths without a routed runner return `501`.
 A target that resolves back to this server returns `508`.
 Each request resolves its runner once. A route change affects later requests,
 not a request already being forwarded.
 
+### System One decisions
+
+Use `POST /v1/systemone` with an inference API key or an operator session.
+Omit `model` to use the selected Decision slot. Supply an exact model ID to
+target an eligible decision runner without changing the slot selection.
+Use `GET /v1/models` to discover individually callable model IDs with
+`architecture.output_modalities` containing `decisions`.
+To migrate a previous System One setup, register its GGUF under the Decision role.
+Select that runner in **API routes** to make it the default for requests without `model`.
+
+Use `POST /g0litellama/v1/runners/{id}/systemone` with an operator session to
+call one exact decision runner. If the body includes `model`, match its model ID.
+Both routes also work through WebSocket `api.request` with an authenticated session.
+
+Send one `application/json` object. Use `state` for text, structured JSON, or
+media-capable message content. Use `questions` to map question IDs to typed questions.
+`choice` uses an object of option names and optional descriptions as `criteria`.
+`noul` is a yes/no question. `score` uses an ordered array of rubric levels as `criteria`.
+
+```json
+{
+  "model": "julia-1-gguf",
+  "state": "The customer reports a duplicate charge.",
+  "questions": {
+    "team": {
+      "type": "choice",
+      "instructions": "Which team should handle this?",
+      "criteria": { "billing": "Payments and refunds", "technical": "Application issues" }
+    },
+    "refund": { "type": "noul", "instructions": "Did the customer ask for a refund?" },
+    "urgency": {
+      "type": "score",
+      "instructions": "How urgent is this?",
+      "criteria": ["Can wait", "Today", "Immediate"]
+    }
+  }
+}
+```
+
+The response preserves llama.cpp's `model`, `answers`, and `usage`.
+Each answer uses the submitted question ID. Choice returns the winning option
+and its distribution. Yes/no returns the probability of yes as `noul`.
+Score returns a probability-weighted rubric index, which can be fractional.
+Choice and score answers can include `confidence`. A native decision returns zero output tokens.
+[Pinned llama.cpp System One contract](https://github.com/ggml-org/llama.cpp/blob/b12774/tools/server/README.md#post-v1systemone-typesafe-compatible-system-one-api)
+
+Use inline base64 PNG, JPEG, WAV, or MP4 for a runner that advertises the input modality.
+Use data URLs for attachments that accept a URL.
+Top-level `files` and `images` accept data URLs and contribute to the same eight-attachment limit.
+For typed content, set `state` to a message array or an object with a `messages` array.
+`image_url` and `video_url` accept a data URL string or an object with `url`.
+`input_audio` accepts an object with base64 `data` or a data URL in `data` or `url`.
+Compatible audio models also accept an `input_audio` part in question `instructions`.
+Use `null` for `state` only with inline media on a compatible model.
+Julia-1 accepts text and structured JSON.
+For MP4, load a compatible projector and make FFmpeg and FFprobe available to the runner.
+HTTP requests have a 32 MiB JSON limit and a 20 MiB decoded media limit.
+The WebSocket frame limit is 16 MiB, including its envelope and base64 overhead.
+Use direct HTTP when a request exceeds that frame limit.
+
+| Condition | Status | Code |
+| --- | --- | --- |
+| Invalid request, streaming requested, invalid media, unsupported input modality, or runtime request rejection | `400` | `bad_request` |
+| Missing or invalid credential | `401` | `unauthorized` |
+| Public request names an unknown decision model | `404` | `model_not_found` |
+| Method other than `POST` | `405` | `method_not_allowed` |
+| Public model ID has multiple eligible runners | `409` | `model_ambiguous` |
+| Concrete runner and request model IDs differ | `409` | `model_mismatch` |
+| Decision target resolves to this core | `409` | `runner_self_route` |
+| Request or media exceeds a limit | `413` | `request_too_large` |
+| Content type differs from `application/json` | `415` | `unsupported_media_type` |
+| Upstream decision request fails, redirects, or returns an invalid or oversized response | `502` | `runner_upstream_error` |
+| Public decision target or its routing service is unavailable | `503` | `runner_unavailable` |
+
+Public route errors use the OpenAI-shaped error envelope. The exact-runner
+route also uses the resolution errors and response limits in [Concrete Runner Inference](#concrete-runner-inference).
+
 ### LiteRT embedding runner
 
 The optional EmbeddingGemma 2 LiteRT catalog entries use native LiteRT-LM
-0.19.2 serving on CPU or GPU. They use the managed CLI, supervisor-owned configuration, and ordinary model
+0.20.0 serving on CPU or GPU. They use the managed CLI, supervisor-owned configuration, and ordinary model
 import lifecycle. `/v1/embeddings` preserves upstream responses, including
 `dimensions`, `encoding_format`, and upstream errors. Upstream currently
 reports zero token usage; this represents unavailable accounting.
@@ -242,7 +321,7 @@ rejected. The default embedding runner remains llama.cpp.
 
 ### EmbeddingGemma 2 media inputs
 
-The optional `embeddinggemma2-gguf` model uses llama.cpp b12359 with its Q8 projector and mean pooling.
+The optional `embeddinggemma2-gguf` model uses llama.cpp b12774 with its Q8 projector and mean pooling.
 Catalog installation downloads and verifies both files.
 The planner owns `--mmproj`, `--pooling mean`, and `--video-fps 1`.
 An explicit CPU plan disables text and projector GPU offload.
@@ -460,6 +539,7 @@ Response:
 | `POST` | `/g0litellama/v1/runners/{id}/chat/completions` | Run chat against one exact managed runner without changing global routes. |
 | `POST` | `/g0litellama/v1/runners/{id}/embeddings` | Run embeddings against one exact managed embedding runner. |
 | `POST` | `/g0litellama/v1/runners/{id}/rerank` | Run rerank against one exact managed reranking or main runner. |
+| `POST` | `/g0litellama/v1/runners/{id}/systemone` | Run System One decisions against one exact managed decision runner. |
 | `POST` | `/g0litellama/v1/multimodal` | Run a native multimodal prompt. |
 | `POST` | `/g0litellama/v1/actions` | Dispatch one action to the shared command bus. |
 | `GET` | `/g0litellama/v1/events` | Read persisted bus events after a revision. |
@@ -480,6 +560,8 @@ Response:
 | `PATCH` | `/g0litellama/v1/settings` | Update persisted app settings through the action bus. |
 | `GET` | `/g0litellama/v1/ws` | WebSocket control and API tunnel. |
 | `ANY` | `/v1` | OpenAI-compatible proxy. |
+| `GET` | `/v1/models` | List active model IDs and discover callable decision models. |
+| `POST` | `/v1/systemone` | Run System One decisions against the default Decision slot or a named decision model. |
 | `ANY` | `/v1/*` | OpenAI-compatible proxy. |
 
 ## Native HTTP API
@@ -488,14 +570,14 @@ Bounded native control/admin request bodies are capped at 1 MiB. Oversized
 native control/admin requests return `413`. Runner collection and action routes
 require `application/json` when a non-GET method is used; other media types
 return `415`. This cap does not apply to `/v1/*`
-proxy traffic, native multimodal requests, embedding requests, SSE, raw WebSocket frames, or
+proxy traffic, native multimodal requests, embedding and decision requests, SSE, raw WebSocket frames, or
 streaming upstream responses. The in-process
 main-model rerank adapter buffers its request body and uses the same
 1 MiB cap. A rerank request larger than 1 MiB is proxied, not rejected, when a
 dedicated reranking route is selected. Supported native routes tunneled through
 WebSocket `api.request` use the same per-route body caps as direct native HTTP
 requests.
-Embedding routes use the separate 32 MiB JSON cap described above.
+Embedding and decision routes use the separate 32 MiB JSON cap described above.
 
 ### `GET /g0litellama/v1/health`
 
@@ -584,6 +666,7 @@ LiteRT-LM plans for main and embedding runners freeze `backend`, `maxNumTokens`,
 `cpuThreadCount`, `gpuDecodeStepsPerSync`, `speculativeDecoding`, `activationDataType`,
 `visionBackend`, `audioBackend`, `thinking`, and `thinkingBudget`.
 `upstreamDefaults` explicitly names settings left to LiteRT-LM.
+`maxNumTokens` limits the context for main runners and the input length for native embedding runners.
 GPU embedding plans accept the `vision-on-cpu` and `audio-on-cpu` profile options.
 These options affect only the corresponding encoders present in the selected catalog model.
 LiteRT-LM stores disk caches in its registry under the effective LiteRT-LM cache folder.
@@ -1042,6 +1125,8 @@ Without a saved cache folder or an override, the app uses the runtime's own defa
 
 Returns the live Go-owned catalog when configured. A command-bus-only process
 falls back to `/g0litellama/v1/state/models`.
+The optional `julia-1-gguf` entry uses the `decision` role and the managed
+llama.cpp runtime. It is available for individual download.
 
 Returns:
 
@@ -1187,12 +1272,12 @@ llama.cpp candidates:
       "kind": "llamacpp",
       "backend": "metal",
       "platform": "darwin/arm64",
-      "version": "b12359",
-      "releaseVersion": "v1.0.0",
+      "version": "b12774",
+      "releaseVersion": "v1.1.0",
       "updateState": "not-installed",
       "label": "llama.cpp macOS Apple Silicon",
       "targetFolder": "llama-runtimes/llama-macos-arm64",
-      "sourceUrl": "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-macos-arm64.tar.gz",
+      "sourceUrl": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-macos-arm64.tar.gz",
       "sha256": "<pinned release asset digest>",
       "installed": false,
       "selected": false,
@@ -1203,9 +1288,9 @@ llama.cpp candidates:
 }
 ```
 
-LiteRT-LM candidates use `sourcePackage`, currently `litert-lm==0.19.2`.
+LiteRT-LM candidates use `sourcePackage`, currently `litert-lm==0.20.0`.
 Installation pins `litert-lm`, `litert-lm-api`, and `litert-lm-builder` to
-`0.19.2`. The `uv` invocation selects Python `3.14.10` for compatible wheels.
+`0.20.0`. The `uv` invocation selects Python `3.14.10` for compatible wheels.
 Candidates exist only where the API wheel exists: macOS arm64,
 Linux amd64/arm64, and Windows amd64. Each install creates one immutable
 generation under `litert-runtimes/.generations/<candidate>/`. `uv` creates its
@@ -1215,7 +1300,7 @@ One atomic `.selected` replacement activates the generation. Failure or
 pre-activation cancellation preserves the previous generation and selection.
 Cancellation after activation returns success.
 
-The install uses `uv` on `PATH`, then a managed copy under `<runtime folder>/uv/0.13.9`.
+The install uses `uv` on `PATH`, then a managed copy under `<runtime folder>/uv/0.13.10`.
 If neither exists, it verifies and extracts the pinned Astral release before running it.
 The `uvState` values are `path`, `managed`, and `first-install`, in that lookup order.
 `first-install` means the next LiteRT-LM install downloads `uv`.
@@ -1233,7 +1318,7 @@ Its failure does not prevent listing unrelated runtime candidates or discovering
 Listing preserves the selection marker; selection and execution retain strict generation validation.
 Filesystem errors, cancellation, and invalid selection markers still fail listing.
 
-The managed 0.19.2 installer validates pinned official module hashes and
+The managed 0.20.0 installer validates pinned official module hashes and
 writes an integrity receipt for the unchanged files.
 The receipt binds the normal engine, embedding engine, CLI configuration,
 server lifecycle, and embedding handler to their verified upstream source revision.
@@ -1251,7 +1336,7 @@ For llama.cpp, `releaseVersion` gives the stable version associated with the bui
 llama.cpp runtime without the current release marker reports `update-needed`
 and stays usable until it is reinstalled.
 
-Every llama.cpp candidate pins the same upstream build, currently `b12359`. Each
+Every llama.cpp candidate pins the same upstream build, currently `b12774`. Each
 candidate records the exact asset URL and the GitHub SHA-256 asset digest.
 Installs run no release lookup. They download the pinned archives, verify each
 digest, extract through a temporary directory, write the
@@ -1329,7 +1414,9 @@ them first.
 
 ### Runner Endpoints
 
-Runner roles: `main`, `embedding`, `reranking`.
+Runner roles are `main`, `embedding`, `reranking`, and `decision`.
+Decision runners require managed llama.cpp with a GGUF that reports `decisions`
+under `architecture.output_modalities` for the configured model ID.
 
 Runner runtimes currently used by the supervisor: `litert`, `llamacpp`.
 
@@ -1383,7 +1470,8 @@ may omit its metadata port.
   "routes": {
     "main": "LM-M-1",
     "embedding": "LM-E-1",
-    "reranking": "LM-R-1"
+    "reranking": "LM-R-1",
+    "decision": "LM-D-1"
   }
 }
 ```
@@ -1396,6 +1484,10 @@ role pinned while stopped. A different runner can still serve its targeted
 endpoint. A file-sourced runner includes `sourcePath` and reports `autostart`
 when enabled. Its environment is private to the definition endpoint and
 the child process.
+
+A ready Decision runner reports `capabilities.decisions` as the string `"true"`.
+The capability map uses `input:text`, `input:image`, `input:audio`, and `input:video`
+for advertised inputs and `output:text` for an additional advertised text output.
 
 Public runner snapshots omit the internal `upstream` URL. Their `command`
 array is a diagnostic preview only: every HTTP(S) argument or flag value and
@@ -1562,9 +1654,10 @@ with `[REDACTED]`; internal diagnostics remain unchanged.
 POST /g0litellama/v1/runners/{id}/chat/completions
 POST /g0litellama/v1/runners/{id}/embeddings
 POST /g0litellama/v1/runners/{id}/rerank
+POST /g0litellama/v1/runners/{id}/systemone
 ```
 
-These typed routes send an OpenAI-compatible JSON request to one exact runner.
+These typed routes send inference JSON to one exact runner.
 They do not read or change `runners.routes`, and renderer input cannot override
 the upstream URL, executable, host, port, query string, or fixed upstream path.
 The server removes `Authorization`, `Proxy-Authorization`, and `Cookie` before
@@ -1574,7 +1667,8 @@ Only registered, launch-managed (`launch: true`), `running` runners with
 `healthy` or transiently `degraded` health and a valid upstream are eligible.
 The supervisor keeps transiently degraded runners running until the configured
 failure threshold makes them unavailable. Chat requires role `main`; embeddings
-requires `embedding`; rerank accepts `reranking` or `main`. A main runner uses
+requires `embedding`; rerank accepts `reranking` or `main`. System One requires
+role `decision` and an advertised decision capability. A main runner uses
 the existing chat-based rerank adapter, including its retrieval/ranking
 semantics. Resolution errors are structured JSON:
 
@@ -1589,7 +1683,7 @@ semantics. Resolution errors are structured JSON:
 
 Requests are one JSON object, must include the `application/json` media type
 (optional media parameters are accepted).
-Chat and rerank requests are capped at 1 MiB; embedding requests permit 32 MiB.
+Chat and rerank requests are capped at 1 MiB. Embedding and decision requests permit 32 MiB.
 Missing or
 different media types return `415`. Redirects are rejected. Non-stream
 responses are capped at 1 MiB and must be a JSON object or array. Targeted
@@ -1599,7 +1693,7 @@ two-minute response-header and whole-generation deadline. Upstream transport, re
 malformed-response, and oversized-response failures return structured `502`
 with code `runner_upstream_error` without exposing the target or upstream
 response body. This mapping applies before a streaming response is exposed.
-Global `/v1/*` proxy requests retain their prior transport. The global
+Transparent `/v1/*` routes retain their prior transport. The global
 main-model rerank adapter shares this bounded client, its two-minute
 response-header and whole-generation deadlines, and its 1 MiB response cap, but keeps
 OpenAI-shaped error bodies.
@@ -1607,7 +1701,7 @@ OpenAI-shaped error bodies.
 Only chat honors `"stream": true`. It preserves the upstream
 OpenAI-compatible SSE chunks and backpressure, and request cancellation closes
 the upstream request. Embeddings and rerank remain bounded non-stream JSON even
-if their input contains a `stream` field.
+if their input contains a `stream` field. System One rejects a request to stream.
 
 For a concrete LiteRT runner, chat maps the interactive compatibility fields
 before forwarding. It maps `thinking` to `reasoning_effort`, and it maps
@@ -2246,8 +2340,9 @@ miss events after a detectable gap or disconnect.
 
 ## OpenAI-Compatible Proxy
 
-`/v1` and `/v1/*` are transparent proxy routes to the selected upstream runner,
-except `GET /v1/models` is served locally when a runner controller is present.
+`/v1` and `/v1/*` normally proxy to the selected upstream runner.
+`POST /v1/systemone` resolves the Decision target and validates the request locally.
+`GET /v1/models` is served locally when a runner controller is present.
 If no proxy or runner controller is configured, `/v1/models` returns a local
 OpenAI-compatible error envelope. Runner upstream base paths are preserved when
 forwarding proxy requests.
@@ -2263,6 +2358,13 @@ Local `GET /v1/models` response:
       "object": "model",
       "created": 0,
       "owned_by": "g0litellama"
+    },
+    {
+      "id": "julia-1-gguf",
+      "object": "model",
+      "created": 0,
+      "owned_by": "g0litellama",
+      "architecture": { "input_modalities": ["text"], "output_modalities": ["decisions"] }
     }
   ]
 }
@@ -2288,6 +2390,7 @@ Proxy role routing:
 | `/v1/embeddings` and `/v1/embeddings/*` | `embedding` |
 | `POST /v1/rerank` | `reranking`, or selected `main` through the adapter above |
 | `/v1/rerank/*` | `reranking` |
+| `POST /v1/systemone` | `decision` |
 | Everything else under `/v1` | `main` |
 
 The proxy observes `/v1/*` traffic and dispatches `proxy:*` actions to the

@@ -34,7 +34,7 @@ const (
 	timeoutEnv                  = "G0LITELLAMA_E2E_TIMEOUT_SECONDS"
 	liteRTBackendProbeSentinel  = "G0LITELLAMA_PROBE_OK"
 	liteRTOpenVINONPUDeviceLog  = "Using Intel OpenVINO device: NPU"
-	managedLiteRTRerankBoundary = "unsupported-upstream: LiteRT-LM 0.19.2 exposes no /v1/rerank"
+	managedLiteRTRerankBoundary = "unsupported-upstream: LiteRT-LM 0.20.0 exposes no /v1/rerank"
 )
 
 type RuntimeBackendResult struct {

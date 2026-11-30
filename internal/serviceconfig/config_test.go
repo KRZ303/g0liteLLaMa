@@ -47,6 +47,20 @@ func TestServiceConfigurationRejectsMalformedFields(t *testing.T) {
 	}
 }
 
+func TestServiceConfigurationSupportsManagedDecisionRunners(t *testing.T) {
+	const valid = `{"listen":{"address":"127.0.0.1:9379","allowedClients":[]},"runners":[{"id":"LM-D-1","runtime":"llamacpp","role":"decision","backend":"cpu","port":9486,"modelPath":"decision.gguf","projector":"vision.gguf"}],"routes":{"decision":"LM-D-1"}}`
+	config, err := parse([]byte(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Routes["decision"] != "LM-D-1" || config.Runners[0].Projector != "vision.gguf" {
+		t.Fatalf("decision definition = %#v", config)
+	}
+	if _, err := parse([]byte(strings.Replace(valid, "llamacpp", "litert", 1))); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "llamacpp for decision") {
+		t.Fatalf("LiteRT decision configuration error = %v", err)
+	}
+}
+
 func TestServiceRunnerEditRevisionAndUnrelatedBytes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	const prefix = `{"listen":{"address":"127.0.0.1:9379","allowedClients":[]},"runners":[`

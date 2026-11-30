@@ -221,7 +221,7 @@ export function Runners({ api, projection, selectedRoutes, queryError, actions }
           <SectionHeading id="runner-api-heading">API routes</SectionHeading>
           <p>Which runner answers each role on <code>/v1</code>.</p>
         </header>
-        {projection ? <div className="grid grid-cols-3 gap-2.5">
+        {projection ? <div className="grid grid-cols-4 gap-2.5">
           {runnerRoles.map((role) => <RoleRoute key={role} api={api} role={role} runners={rows}
             selection={selections?.[role]} serving={projection.routes[role]} actions={actions} />)}
         </div> : queryError ? <InlineError message={feedbackError(queryError, 'The runners could not be loaded.')} />

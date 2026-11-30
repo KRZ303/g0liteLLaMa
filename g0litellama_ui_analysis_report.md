@@ -29,8 +29,9 @@ independently.
 
 ## Runners and New runner
 
-API routes show the selected runner and serving state for Main, Embedding, and
-Reranking. The runner list exposes state-dependent actions and inline results.
+API routes show the selected runner and serving state for Main, Embedding,
+Reranking, and Decision. The runner list exposes state-dependent actions and
+inline results.
 The selected runner opens detail beside the list. Overview shows local times
 and the restart policy. Configuration has an Edit form. Logs offers filtering
 and Pause. Capabilities appears when the runner reports them.
@@ -59,27 +60,39 @@ progress in the banner. Launch another opens New runner over Chat.
 The Message field has a solid focus outline. The closed Thinking disclosure
 uses a chevron and occupies only its trigger row.
 
-Tools has Embeddings, Rerank, and Benchmark tabs with distinct addresses.
+Tools has Embeddings, Rerank, Decisions, and Benchmark tabs with distinct addresses.
 Embeddings supports text and files accepted by the selected runner. It shows
 dimensions, a vector preview, and Copy JSON. Rerank shows the documents in rank
-order with scores. Benchmark keeps running progress, metrics, and query ranks.
+order with scores. Decisions submits multiple Choice, Yes/No, and Score
+questions over one text or JSON state. The result shows each answer and its
+probabilities. Benchmark keeps running progress, metrics, and query ranks.
 Embedding benchmarks offer plain text and retrieval formatting. The retrieval
 control can detect the model family or use an explicit Qwen or Gemma choice.
 The result lists the effective format and model family.
 Tool input and results survive navigation during the session.
 The tools retain their runner selection when its state changes and disable
-requests while it is unavailable. Embeddings and Rerank report the outcome in a
-toast. Rerank offers Cancel and names its result runner beside three-decimal
-scores. Benchmark returns to idle when its task disappears or after Factory Reset.
+requests while it is unavailable. Embeddings, Rerank, and Decisions report the
+outcome in a toast. Rerank offers Cancel and names its result runner beside
+three-decimal scores. Decisions offers Cancel and keeps each result paired with
+the questions submitted for that run. Benchmark returns to idle when its task
+disappears or after Factory Reset.
+
+The November 30 macOS Wails check captured the Decision route and a Julia-1 result.
+The [capture record](docs/screenshots/current/README.md#november-30-decision-runners-and-tools)
+identifies the runtime, viewport, and hidden webview used for the exports.
 
 ## Library, Settings, and Setup
 
 Library Models shows the catalog, filters, recommendation counts, and download
-state. A model row shows which runner uses it. Library Runtimes shows installed
+state. The Decision filter shows the optional Julia-1 model. A model row shows
+which runner uses it. Library Runtimes shows installed
 candidates alongside backend state, evidence, Probe, and Override. A runtime
 removal asks for confirmation.
 The llama.cpp row shows the stable version and build tag together, such as
-`v1.0.0 (b12359)`. LiteRT-LM shows its package version.
+`v1.1.0 (b12774)`. LiteRT-LM shows its package version.
+
+On November 26, the hidden macOS Wails development shell displayed both updated versions in a disposable home.
+The [capture record](docs/screenshots/current/README.md#november-26-runtime-versions) identifies the exported PNG and viewport.
 
 The November 20 version check exported a PNG with `WKWebView.takeSnapshot`
 from the hidden, inactive macOS arm64 Wails development shell. Vite ran on

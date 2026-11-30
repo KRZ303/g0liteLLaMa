@@ -116,7 +116,7 @@ func (s *Supervisor) isHealthMonitorEligibleLocked(record *runnerRecord) bool {
 	return isRouteable(record.snapshot.State) || record.healthUnavailable
 }
 
-func (s *Supervisor) markStartHealthy(record *runnerRecord, startSeq uint64, detail string) bool {
+func (s *Supervisor) markStartHealthy(record *runnerRecord, startSeq uint64, detail string, capabilities map[string]string) bool {
 	if !s.updateStartingRecord(record, startSeq, func(next *RunnerSnapshot) {
 		next.State = StateRunning
 		next.Detail = detail
@@ -124,6 +124,9 @@ func (s *Supervisor) markStartHealthy(record *runnerRecord, startSeq uint64, det
 		next.Health = HealthHealthy
 		next.LastHealthCheck = s.now().UTC()
 		next.HealthFailures = 0
+		if capabilities != nil {
+			next.Capabilities = capabilities
+		}
 		if next.FirstHealthyAt.IsZero() {
 			next.FirstHealthyAt = next.LastHealthCheck
 			record.firstHealthPending = s.persistFirstHealthy != nil
@@ -172,24 +175,42 @@ func (s *Supervisor) checkRunnerHealth(parent context.Context, record *runnerRec
 		return
 	}
 	upstream := record.snapshot.Upstream
+	modelID := decisionModelID(record.snapshot)
+	startSeq := record.startSeq
 	s.mu.RUnlock()
 
 	ctx, cancel := context.WithTimeout(parent, s.healthTimeout)
-	err := s.healthProbe(ctx, upstream)
+	var capabilities map[string]string
+	var err error
+	if modelID == "" {
+		err = s.healthProbe(ctx, upstream)
+	} else {
+		client := &http.Client{Timeout: s.healthTimeout}
+		capabilities, err = probeRunnerModels(ctx, client, upstream, modelID)
+	}
 	cancel()
 
 	var restart bool
 	var restartErr error
 	s.mu.Lock()
-	if parent.Err() != nil || !s.isHealthMonitorEligibleLocked(record) {
+	if parent.Err() != nil || !s.isHealthMonitorEligibleLocked(record) || record.startSeq != startSeq {
 		s.mu.Unlock()
 		return
 	}
 	record.snapshot.LastHealthCheck = s.now().UTC()
 	if err == nil {
+		wasDegraded := record.snapshot.Health == HealthDegraded
 		record.snapshot.Health = HealthHealthy
 		record.snapshot.HealthFailures = 0
 		s.creditSustainedHealthLocked(record)
+		if capabilities != nil {
+			record.snapshot.Capabilities = capabilities
+			if wasDegraded {
+				record.snapshot.LastError = ""
+				record.snapshot.Detail = "Runner health recovered."
+			}
+		}
+		recovered := record.healthUnavailable
 		if record.healthUnavailable {
 			record.healthUnavailable = false
 			if record.launch && record.cmd != nil {
@@ -199,6 +220,8 @@ func (s *Supervisor) checkRunnerHealth(parent context.Context, record *runnerRec
 			}
 			record.snapshot.LastError = ""
 			record.snapshot.Detail = "Runner health recovered."
+		}
+		if recovered || capabilities != nil {
 			s.applyRouteForRecordLocked(record)
 		}
 		s.mu.Unlock()
@@ -212,6 +235,12 @@ func (s *Supervisor) checkRunnerHealth(parent context.Context, record *runnerRec
 	record.snapshot.LastError = err.Error()
 	record.snapshot.Detail = fmt.Sprintf("Runner health probe failed: %v", err)
 	record.snapshot.Health = HealthDegraded
+	// An incompatible model response revokes the route immediately. Network
+	// failures still use the standard health threshold.
+	if errors.Is(err, errDecisionCapability) {
+		record.snapshot.Capabilities = nil
+		s.applyRouteForRecordLocked(record)
+	}
 	if record.snapshot.HealthFailures >= s.healthFailures {
 		record.snapshot.Health = HealthFailed
 		record.snapshot.State = StateUnavailable

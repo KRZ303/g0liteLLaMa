@@ -76,7 +76,7 @@ attached to the main window and accepts directories only.
 
 | Host | Requirements |
 | --- | --- |
-| macOS and Windows | Go 1.27.4 or newer, and Bun 1.4.4 for the frontend build |
+| macOS and Windows | Go 1.27.4 or newer, and Bun 1.4.5 for the frontend build |
 | macOS | Xcode command line tools (`xcode-select --install`) for cgo and the Cocoa/WebKit frameworks |
 | Windows | WebView2 runtime, normally present on Windows 10 1803 and newer |
 

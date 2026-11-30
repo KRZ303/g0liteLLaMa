@@ -5,6 +5,7 @@ export const destinations = {
   '/chat': { page: 'Chat', unit: 'WU-27' },
   '/tools/embeddings': { page: 'Tools', section: 'Embeddings', unit: 'WU-29' },
   '/tools/rerank': { page: 'Tools', section: 'Rerank', unit: 'WU-29' },
+  '/tools/decisions': { page: 'Tools', section: 'Decisions', unit: 'WU-29' },
   '/tools/benchmark': { page: 'Tools', section: 'Benchmark', unit: 'WU-29' },
   '/library/models': { page: 'Library', section: 'Models', unit: 'WU-28' },
   '/library/runtimes': { page: 'Library', section: 'Runtimes', unit: 'WU-28' },

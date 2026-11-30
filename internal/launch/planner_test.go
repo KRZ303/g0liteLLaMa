@@ -199,6 +199,34 @@ func TestBuildPlanRoleCompatibilityAndDefaults(t *testing.T) {
 	}
 }
 
+func TestBuildPlanDecisionUsesDedicatedRoleDefaults(t *testing.T) {
+	t.Parallel()
+	input := llamaPlanInput("cpu", "")
+	input.Selection.Role = RoleDecision
+	input.Selection.ModelID = "julia-1-gguf"
+	input.Selection.Port = 0
+	input.Models = append(input.Models, catalog.Entry{
+		ID: "julia-1-gguf", Runtime: RuntimeLlamaCPP, Role: RoleDecision,
+		State: catalog.StatePresent, TargetPath: "/models/Julia-1-Q8_0.gguf",
+	})
+	input.BusyPorts = map[int]bool{9486: true}
+	plan, err := BuildPlan(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Spec.ID != "LM-D-1" || plan.Spec.Role != RoleDecision || plan.Spec.Port != 9487 || plan.RequestedPort != 9486 {
+		t.Fatalf("decision plan = %#v", plan)
+	}
+	command := strings.Join(plan.Argv, " ")
+	if !strings.Contains(command, "--alias julia-1-gguf") || strings.Contains(command, "--embedding") || strings.Contains(command, "--reranking") {
+		t.Fatalf("decision command = %q", command)
+	}
+	input.Selection.Runtime = RuntimeLiteRT
+	if _, err := BuildPlan(input); err == nil || !strings.Contains(err.Error(), "does not support decision") {
+		t.Fatalf("LiteRT decision error = %v", err)
+	}
+}
+
 func TestBuildPlanCreatesNativeLiteRTEmbeddingServer(t *testing.T) {
 	t.Parallel()
 	input := litertPlanInput()

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"g0litellama/internal/control"
+	"g0litellama/internal/proxyroute"
 	"g0litellama/internal/runnerbackend"
 	"g0litellama/internal/store"
 )
@@ -123,8 +124,8 @@ func validatePublicAction(env store.ActionEnvelope) error {
 		if !strings.HasPrefix(payload.Path, "/") {
 			return badActionRequest("path must be absolute")
 		}
-		if !validSettingsRole(payload.Role) {
-			return badActionRequest("role must be main, embedding, or reranking")
+		if !validRunnerRole(payload.Role) {
+			return badActionRequest("role must be main, embedding, reranking, or decision")
 		}
 		return nil
 	case store.ActionTypeProxyResponseChunk:
@@ -391,8 +392,8 @@ func validateWizardState(payload store.WizardStatePayload) error {
 	if payload.Backend != "" && !validSettingsBackend(payload.Backend) {
 		return badActionRequest("backend is not supported")
 	}
-	if payload.Role != "" && !validSettingsRole(payload.Role) {
-		return badActionRequest("role must be main, embedding, or reranking")
+	if payload.Role != "" && !validRunnerRole(payload.Role) {
+		return badActionRequest("role must be main, embedding, reranking, or decision")
 	}
 	for key := range payload.OptionOverrides {
 		if strings.TrimSpace(key) == "" {
@@ -409,8 +410,8 @@ func validateWizardProfile(profile store.WizardState, field string) error {
 	if profile.Backend != "" && !validSettingsBackend(profile.Backend) {
 		return badActionRequest(field + ".backend is not supported")
 	}
-	if profile.Role != "" && !validSettingsRole(profile.Role) {
-		return badActionRequest(field + ".role must be main, embedding, or reranking")
+	if profile.Role != "" && !validRunnerRole(profile.Role) {
+		return badActionRequest(field + ".role must be main, embedding, reranking, or decision")
 	}
 	for key := range profile.OptionOverrides {
 		if strings.TrimSpace(key) == "" {
@@ -479,8 +480,11 @@ func validateRunnerRegistry(registry store.RunnerRegistry) error {
 		if runner.Runtime != "litert" && runner.Runtime != "llamacpp" {
 			return badActionRequest("registry.runners.runtime is not supported")
 		}
-		if !validSettingsRole(runner.Role) {
+		if !validRunnerRole(runner.Role) {
 			return badActionRequest("registry.runners.role is not supported")
+		}
+		if runner.Role == proxyroute.RoleDecision && (runner.Runtime != "llamacpp" || !runner.Launch) {
+			return badActionRequest("registry decision runners require managed llama.cpp")
 		}
 		if !validSettingsBackend(runner.Backend) {
 			return badActionRequest("registry.runners.backend is not supported")
@@ -499,7 +503,7 @@ func validateRunnerRegistry(registry store.RunnerRegistry) error {
 		}
 	}
 	for role, runnerID := range registry.Routes {
-		if !validSettingsRole(role) {
+		if !validRunnerRole(role) {
 			return badActionRequest("registry.routes role is not supported")
 		}
 		if _, exists := runnerIDs[runnerID]; !exists {
@@ -800,8 +804,8 @@ func ValidateSettingsSeed(raw json.RawMessage) error {
 		return &ActionAPIError{Status: http.StatusBadRequest, Message: "chatDefaults.targetRole must be main, embedding, or reranking", Code: ErrCodeBadRequest}
 	}
 	if p.WizardDefaults != nil {
-		if p.WizardDefaults.Role != "" && !validSettingsRole(p.WizardDefaults.Role) {
-			return &ActionAPIError{Status: http.StatusBadRequest, Message: "wizardDefaults.role must be main, embedding, or reranking", Code: ErrCodeBadRequest}
+		if p.WizardDefaults.Role != "" && !validRunnerRole(p.WizardDefaults.Role) {
+			return badActionRequest("wizardDefaults.role must be main, embedding, reranking, or decision")
 		}
 		if p.WizardDefaults.Runtime != "" && p.WizardDefaults.Runtime != "litert" && p.WizardDefaults.Runtime != "llamacpp" {
 			return &ActionAPIError{Status: http.StatusBadRequest, Message: "wizardDefaults.runtime must be litert or llamacpp", Code: ErrCodeBadRequest}
@@ -825,6 +829,10 @@ func ValidateSettingsSeed(raw json.RawMessage) error {
 
 func validSettingsRole(role string) bool {
 	return role == "main" || role == "embedding" || role == "reranking"
+}
+
+func validRunnerRole(role string) bool {
+	return validSettingsRole(role) || role == proxyroute.RoleDecision
 }
 
 func validSettingsBackend(backend string) bool {

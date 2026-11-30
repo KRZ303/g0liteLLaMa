@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { ApiClient } from '@/lib/api/client';
 import { BenchmarkTool } from './BenchmarkTool';
+import { DecisionsTool } from './DecisionsTool';
 import { EmbeddingsTool } from './EmbeddingsTool';
 import { RerankTool } from './RerankTool';
 import { createQueries } from './queries';
@@ -24,6 +25,7 @@ export function Tools({ api, section, ready }: { api: ApiClient; section: ToolTa
         : <p role="status">Loading runners…</p>)}
       <TabsContent value="Embeddings">{items && <EmbeddingsTool api={api} runners={items} />}</TabsContent>
       <TabsContent value="Rerank">{items && <RerankTool api={api} runners={items} />}</TabsContent>
+      <TabsContent value="Decisions">{items && <DecisionsTool api={api} runners={items} />}</TabsContent>
       <TabsContent value="Benchmark">{items && <BenchmarkTool api={api} runners={items} />}</TabsContent>
     </Tabs>
   );

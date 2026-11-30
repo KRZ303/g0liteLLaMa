@@ -17,16 +17,16 @@ import (
 )
 
 const (
-	managedUVVersion = "0.13.9"
+	managedUVVersion = "0.13.10"
 	managedUVRelease = "https://github.com/astral-sh/uv/releases/download/" + managedUVVersion + "/"
 )
 
-// The asset checksums come from the official uv 0.13.9 release.
+// The asset checksums come from the official uv 0.13.10 release.
 var managedUVAssets = map[string]struct{ name, checksum string }{
-	"darwin/arm64":  {"uv-aarch64-apple-darwin.tar.gz", "5aeca67f2283f75235de40d0bd9c0a5bbc5fce23b6d48b3bf9fa1b2db08382ca"},
-	"linux/arm64":   {"uv-aarch64-unknown-linux-gnu.tar.gz", "0797542018e541a9288855df555c8077eed06f7a47d206362030480e8ecc9f3d"},
-	"linux/amd64":   {"uv-x86_64-unknown-linux-gnu.tar.gz", "a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5"},
-	"windows/amd64": {"uv-x86_64-pc-windows-msvc.zip", "edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb"},
+	"darwin/arm64":  {"uv-aarch64-apple-darwin.tar.gz", "e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d"},
+	"linux/arm64":   {"uv-aarch64-unknown-linux-gnu.tar.gz", "14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2"},
+	"linux/amd64":   {"uv-x86_64-unknown-linux-gnu.tar.gz", "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"},
+	"windows/amd64": {"uv-x86_64-pc-windows-msvc.zip", "297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683"},
 }
 
 // UVState reports how the next LiteRT install will find uv.

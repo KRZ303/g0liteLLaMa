@@ -9,6 +9,8 @@ const (
 	RoleMain      = "main"
 	RoleEmbedding = "embedding"
 	RoleReranking = "reranking"
+	RoleDecision  = "decision"
+	DecisionPath  = "/v1/systemone"
 )
 
 func RoleForPath(path string) string {
@@ -17,6 +19,8 @@ func RoleForPath(path string) string {
 		return RoleEmbedding
 	case path == "/v1/rerank" || strings.HasPrefix(path, "/v1/rerank/"):
 		return RoleReranking
+	case path == DecisionPath:
+		return RoleDecision
 	default:
 		return RoleMain
 	}

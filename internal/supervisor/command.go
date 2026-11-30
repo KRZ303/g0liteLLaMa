@@ -209,17 +209,19 @@ func buildLlamaServerCommand(ctx context.Context, exe string, snapshot RunnerSna
 	return platform.CommandContext(ctx, exe, llamaServerArgs(snapshot, arguments)...)
 }
 
-func llamaServerArgs(snapshot RunnerSnapshot, arguments []string) []string {
-	modelID := snapshot.ModelID
-	if modelID == "" {
-		modelID = snapshot.ID
+func llamaRunnerModelID(snapshot RunnerSnapshot) string {
+	if snapshot.ModelID != "" {
+		return snapshot.ModelID
 	}
+	return snapshot.ID
+}
 
+func llamaServerArgs(snapshot RunnerSnapshot, arguments []string) []string {
 	args := []string{
 		"-m",
 		snapshot.ModelPath,
 		"--alias",
-		modelID,
+		llamaRunnerModelID(snapshot),
 		"--host",
 		snapshot.Host,
 		"--port",

@@ -98,8 +98,8 @@ func TestLiteRTCandidatesMatchPublishedAPIWheels(t *testing.T) {
 				}
 				return
 			}
-			if len(got) != 1 || got[0].Key != test.key || got[0].SourcePackage != "litert-lm==0.19.2" {
-				t.Fatalf("LiteRT candidates = %#v, want %q at 0.19.2", got, test.key)
+			if len(got) != 1 || got[0].Key != test.key || got[0].SourcePackage != "litert-lm==0.20.0" {
+				t.Fatalf("LiteRT candidates = %#v, want %q at 0.20.0", got, test.key)
 			}
 		})
 	}
@@ -602,7 +602,7 @@ func TestInstallLiteRTPinsUVToolDirsToRuntimeFolder(t *testing.T) {
 					binDir = strings.TrimPrefix(item, "UV_TOOL_BIN_DIR=")
 				}
 			}
-			if path != "/bin/uv" || strings.Join(args, " ") != "tool install --force --python 3.14.10 --with litert-lm-api==0.19.2 --with litert-lm-builder==0.19.2 --with ai-edge-litert==2.2.0 --with sentencepiece==0.2.2 litert-lm==0.19.2" {
+			if path != "/bin/uv" || strings.Join(args, " ") != "tool install --force --python 3.14.10 --with litert-lm-api==0.20.0 --with litert-lm-builder==0.20.0 --with ai-edge-litert==2.2.0 --with sentencepiece==0.2.2 litert-lm==0.20.0" {
 				t.Fatalf("command = %s %v", path, args)
 			}
 			if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -616,9 +616,9 @@ func TestInstallLiteRTPinsUVToolDirsToRuntimeFolder(t *testing.T) {
 		},
 		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.19.2\n", nil
+				return "litert-lm, version 0.20.0\n", nil
 			}
-			return "litert-lm-api=0.19.2\nlitert-lm-builder=0.19.2\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
+			return "litert-lm-api=0.20.0\nlitert-lm-builder=0.20.0\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 
@@ -654,12 +654,12 @@ func TestValidateLiteRTAllowsColdStartBeyondThreeSeconds(t *testing.T) {
 				defer timer.Stop()
 				select {
 				case <-timer.C:
-					return "litert-lm, version 0.19.2\n", nil
+					return "litert-lm, version 0.20.0\n", nil
 				case <-ctx.Done():
 					return "", ctx.Err()
 				}
 			}
-			return "litert-lm-api=0.19.2\nlitert-lm-builder=0.19.2\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
+			return "litert-lm-api=0.20.0\nlitert-lm-builder=0.20.0\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 	if err := installer.validateLiteRT(context.Background(), target, false, liteRTInstallValidationTimeout); err != nil {
@@ -870,8 +870,8 @@ func TestManagedLiteRTSelectionResolvesOneCompleteGeneration(t *testing.T) {
 		receiptErr != nil || expectedReceiptErr != nil || !os.SameFile(receiptInfo, expectedReceiptInfo) ||
 		selected.Identity.PatchedEngine.Path == "" || selected.Identity.CompatibilityReceipt.Path == "" ||
 		selected.Identity.GenerationReceipt.SHA256 == "" || selected.Identity.PatchedEngine.SHA256 == "" ||
-		selected.Identity.CompatibilityReceipt.SHA256 == "" || selected.Identity.RuntimeVersion != "0.19.2" ||
-		selected.Identity.APIVersion != "0.19.2" || selected.Identity.BuilderVersion != "0.19.2" {
+		selected.Identity.CompatibilityReceipt.SHA256 == "" || selected.Identity.RuntimeVersion != "0.20.0" ||
+		selected.Identity.APIVersion != "0.20.0" || selected.Identity.BuilderVersion != "0.20.0" {
 		t.Fatalf("selected immutable identity = %#v", selected.Identity)
 	}
 	if generation == candidate.TargetFolder || filepath.Dir(generation) != filepath.Join(root, "litert-runtimes", liteRTGenerationRoot, candidate.Key) {
@@ -1265,59 +1265,67 @@ func TestInstallLiteRTSelectionFailureRestoresRuntime(t *testing.T) {
 
 func TestInstallLiteRTValidatesPinnedComponentsBeforeAtomicUpgrade(t *testing.T) {
 	root := t.TempDir()
-	target := filepath.Join(root, "litert-runtimes", "litert-macos-arm64")
-	if err := os.MkdirAll(target, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(target, "previous"), []byte("0.14.0"), 0o644); err != nil {
+	const key = "litert-macos-arm64"
+	oldTarget := writeLiteRTGenerationSelectionFixture(t, root, key)
+	oldReceipt := filepath.Join(oldTarget, liteRTCompleteMarker)
+	previous := `{"schemaVersion":1,"candidate":"litert-macos-arm64","version":"0.19.2"}` + "\n"
+	if err := os.WriteFile(oldReceipt, []byte(previous), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	selected := filepath.Join(root, "litert-runtimes", ".selected")
-	if err := os.WriteFile(selected, []byte("litert-macos-arm64\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	oldSelection := readFile(t, selected)
+	contract, source, _ := testLiteRTCompatibilityContract(t)
+	invalidComponents := true
 
 	installer := New(Config{
-		Root:       root,
-		GOOS:       "darwin",
-		GOARCH:     "arm64",
+		Root: root, GOOS: "darwin", GOARCH: "arm64", LiteRTCompatibility: contract,
 		LookupPath: func(string) (string, error) { return "/bin/uv", nil },
 		RunCommand: func(_ context.Context, _ string, args []string, env []string) error {
 			got := strings.Join(args, " ")
-			want := "tool install --force --python 3.14.10 --with litert-lm-api==0.19.2 --with litert-lm-builder==0.19.2 --with ai-edge-litert==2.2.0 --with sentencepiece==0.2.2 litert-lm==0.19.2"
+			want := "tool install --force --python 3.14.10 --with litert-lm-api==0.20.0 --with litert-lm-builder==0.20.0 --with ai-edge-litert==2.2.0 --with sentencepiece==0.2.2 litert-lm==0.20.0"
 			if got != want {
 				t.Fatalf("install arguments = %q, want %q", got, want)
 			}
-			for _, item := range env {
-				if strings.HasPrefix(item, "UV_TOOL_BIN_DIR=") {
-					binDir := strings.TrimPrefix(item, "UV_TOOL_BIN_DIR=")
-					if binDir == filepath.Join(target, "bin") || !strings.Contains(binDir, liteRTGenerationRoot) {
-						t.Fatalf("UV_TOOL_BIN_DIR = %q, want immutable generation", binDir)
-					}
-					if err := os.MkdirAll(binDir, 0o755); err != nil {
-						return err
-					}
-					return os.WriteFile(filepath.Join(binDir, "litert-lm"), []byte("bin"), 0o755)
-				}
+			target, binDir := liteRTFixturePaths(t, env)
+			if target == oldTarget || filepath.Dir(target) != filepath.Dir(oldTarget) {
+				t.Fatalf("UV_TOOL_BIN_DIR = %q, want new immutable generation", binDir)
 			}
-			return errors.New("UV_TOOL_BIN_DIR missing")
+			if err := os.MkdirAll(binDir, 0o755); err != nil {
+				return err
+			}
+			writeLiteRTEngineFixture(t, target, source)
+			return os.WriteFile(filepath.Join(binDir, "litert-lm"), []byte("bin"), 0o755)
 		},
-		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
-			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.19.2\n", nil
+		InspectCommand: func(ctx context.Context, path string, args []string, env []string) (string, error) {
+			if invalidComponents && args[0] == "-c" {
+				return "litert-lm-api=0.16.1\nlitert-lm-builder=0.20.0\n", nil
 			}
-			return "litert-lm-api=0.16.1\nlitert-lm-builder=0.19.2\n", nil
+			return validLiteRTInspectCommand(ctx, path, args, env)
 		},
 	})
 
-	if _, err := installer.Install(context.Background(), "litert-macos-arm64"); err == nil || !strings.Contains(err.Error(), "litert-lm-api") {
+	if _, err := installer.Install(t.Context(), key); err == nil || !strings.Contains(err.Error(), "litert-lm-api") {
 		t.Fatalf("install error = %v, want mismatched litert-lm-api version", err)
 	}
-	if got := readFile(t, filepath.Join(target, "previous")); got != "0.14.0" {
-		t.Fatalf("previous runtime = %q, want preserved 0.14.0", got)
+	if readFile(t, oldReceipt) != previous || readFile(t, selected) != oldSelection {
+		t.Fatal("failed upgrade changed the previous generation or selection")
 	}
-	if got := readFile(t, selected); got != "litert-macos-arm64\n" {
-		t.Fatalf("selected marker = %q, want preserved legacy selection", got)
+	candidates, err := installer.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidate := findCandidate(t, candidates, key); candidate.UpdateState != "update-needed" {
+		t.Fatalf("candidate = %#v, want pending upgrade", candidate)
+	}
+
+	invalidComponents = false
+	candidate, err := installer.Install(t.Context(), key)
+	if err != nil || !candidate.Installed || !candidate.Selected || candidate.UpdateState != "current" {
+		t.Fatalf("retry candidate = %#v, %v, want current selection", candidate, err)
+	}
+	runtime, err := installer.SelectedLiteRT(t.Context())
+	if err != nil || runtime.Identity.RuntimeVersion != "0.20.0" || readFile(t, selected) == oldSelection {
+		t.Fatalf("selected runtime = %#v, %v, want new 0.20.0 generation", runtime, err)
 	}
 }
 
@@ -1344,7 +1352,7 @@ func TestInstallLiteRTInspectsEachPinnedComponentOnce(t *testing.T) {
 		InspectCommand: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if len(args) == 1 && args[0] == "--version" {
 				counts["litert-lm"]++
-				return "litert-lm, version 0.19.2\n", nil
+				return "litert-lm, version 0.20.0\n", nil
 			}
 			script := strings.Join(args, " ")
 			versions := []string{}
@@ -1352,7 +1360,7 @@ func TestInstallLiteRTInspectsEachPinnedComponentOnce(t *testing.T) {
 				if strings.Contains(script, "'"+component+"'") {
 					counts[component]++
 					version := map[string]string{"ai-edge-litert": "2.2.0", "sentencepiece": "0.2.2"}[component]
-					versions = append(versions, component+"="+firstNonEmpty(version, "0.19.2"))
+					versions = append(versions, component+"="+firstNonEmpty(version, "0.20.0"))
 				}
 			}
 			return strings.Join(versions, "\n") + "\n", nil
@@ -1394,9 +1402,9 @@ func TestListCachesBoundedLiteRTComponentValidation(t *testing.T) {
 			}
 			inspections++
 			if len(args) == 1 && args[0] == "--version" {
-				return "litert-lm, version 0.19.2\n", nil
+				return "litert-lm, version 0.20.0\n", nil
 			}
-			return "litert-lm-api=0.19.2\nlitert-lm-builder=0.19.2\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
+			return "litert-lm-api=0.20.0\nlitert-lm-builder=0.20.0\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 	if _, err := installer.Install(context.Background(), "litert-macos-arm64"); err != nil {
@@ -1517,7 +1525,7 @@ func TestListAndSelectRejectStaleLiteRTRuntime(t *testing.T) {
 			if len(args) == 1 && args[0] == "--version" {
 				return "litert-lm, version 0.14.0\n", nil
 			}
-			return "litert-lm-api=0.19.2\nlitert-lm-builder=0.19.2\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
+			return "litert-lm-api=0.20.0\nlitert-lm-builder=0.20.0\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 		},
 	})
 
@@ -1894,9 +1902,9 @@ func readFile(t *testing.T, path string) string {
 
 func validLiteRTInspectCommand(_ context.Context, _ string, args []string, _ []string) (string, error) {
 	if len(args) == 1 && args[0] == "--version" {
-		return "litert-lm, version 0.19.2\n", nil
+		return "litert-lm, version 0.20.0\n", nil
 	}
-	return "litert-lm-api=0.19.2\nlitert-lm-builder=0.19.2\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
+	return "litert-lm-api=0.20.0\nlitert-lm-builder=0.20.0\nai-edge-litert=2.2.0\nsentencepiece=0.2.2\n", nil
 }
 
 func llamaTarGz(t *testing.T) []byte {

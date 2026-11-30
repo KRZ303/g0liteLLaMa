@@ -20,6 +20,7 @@ const (
 	RoleMain      = "main"
 	RoleEmbedding = "embedding"
 	RoleReranking = "reranking"
+	RoleDecision  = "decision"
 
 	OffloadFit = "fit-to-memory"
 	OffloadAll = "offload-all"

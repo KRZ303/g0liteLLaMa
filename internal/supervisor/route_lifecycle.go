@@ -10,7 +10,7 @@ func (s *Supervisor) applyRouteForRecordLocked(record *runnerRecord) {
 	}
 	role := record.snapshot.Role
 	id := record.snapshot.ID
-	if !isRouteable(record.snapshot.State) {
+	if !runnerCanRoute(record.snapshot) {
 		if s.routes[role] == id {
 			delete(s.routes, role)
 		}
@@ -32,7 +32,7 @@ func (s *Supervisor) applyRouteForRecordLocked(record *runnerRecord) {
 // caller-owned operation such as creating an external runner.
 // Caller must hold s.mu.
 func (s *Supervisor) replaceRouteForRecordLocked(record *runnerRecord) {
-	if record == nil || !isRouteable(record.snapshot.State) {
+	if record == nil || !runnerCanRoute(record.snapshot) {
 		return
 	}
 	s.selectedRoutes[record.snapshot.Role] = record.snapshot.ID
@@ -50,9 +50,9 @@ func (s *Supervisor) routeRecordLocked(role Role, id string) (RunnerSnapshot, er
 		return RunnerSnapshot{}, errRouteRoleMismatch(id, record.snapshot.Role, role)
 	}
 	s.selectedRoutes[role] = id
-	if isRouteable(record.snapshot.State) {
+	if runnerCanRoute(record.snapshot) {
 		s.routes[role] = id
-	} else if s.serviceMode {
+	} else if s.serviceMode || role == RoleDecision {
 		delete(s.routes, role)
 	}
 	return cloneRunnerSnapshot(record.snapshot), nil

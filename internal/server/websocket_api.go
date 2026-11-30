@@ -165,7 +165,7 @@ func (s *Server) handleWebSocketAPIRequest(
 	}
 
 	switch {
-	case strings.HasPrefix(requestPath.Path, "/g0litellama/v1/") || requestPath.Path == "/v1/rerank":
+	case strings.HasPrefix(requestPath.Path, "/g0litellama/v1/") || requestPath.Path == "/v1/rerank" || path.Clean(requestPath.Path) == proxyroute.DecisionPath:
 		response := s.nativeWebSocketAPIResponse(ctx, method, requestPath, message.Headers, body)
 		// Multimodal cancellation historically reports a WebSocket api.error
 		// instead of the HTTP error body produced by the native handler.

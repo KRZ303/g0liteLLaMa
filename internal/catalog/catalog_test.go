@@ -32,6 +32,7 @@ func TestDefaultCatalogContainsRequiredArtifacts(t *testing.T) {
 	assertEntry(t, entries, "qwen3-embedding-q8-mungert", filepath.Join(root, "llamacpp", "embedding", "Qwen3-Embedding-0.6B-q8_0.gguf"))
 	assertEntry(t, entries, "qwen3-embedding-iq4-mungert", filepath.Join(root, "llamacpp", "embedding", "Qwen3-Embedding-0.6B-iq4_nl.gguf"))
 	assertEntry(t, entries, "qwen3-reranker-q4km", filepath.Join(root, "llamacpp", "reranking", "Qwen3-Reranker-0.6B-Q4_K_M.gguf"))
+	assertEntry(t, entries, "julia-1-gguf", filepath.Join(root, "llamacpp", "decision", "Julia-1-Q8_0.gguf"))
 	assertEntry(t, entries, "gemma4-litert", filepath.Join(root, "litert", "main", "gemma-4-E2B-it.litertlm"))
 	assertEntry(t, entries, "embeddinggemma2-270m-litert", filepath.Join(root, "litert", "embedding", "embeddinggemma-2-text-270m.litertlm"))
 	assertEntry(t, entries, "embeddinggemma2-440m-litert", filepath.Join(root, "litert", "embedding", "embeddinggemma-2-text-vision-440m.litertlm"))
@@ -40,12 +41,13 @@ func TestDefaultCatalogContainsRequiredArtifacts(t *testing.T) {
 	if native.SHA256 != "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c" || len(native.Companions) != 0 {
 		t.Fatalf("native embedding model = %#v", native)
 	}
-	if len(entries) != 11 {
-		t.Fatalf("entry count = %d, want 11", len(entries))
+	if len(entries) != 12 {
+		t.Fatalf("entry count = %d, want 12", len(entries))
 	}
 
 	for _, entry := range entries {
-		if entry.Required != !strings.HasPrefix(entry.ID, "embeddinggemma2-") {
+		optional := entry.ID == "julia-1-gguf" || strings.HasPrefix(entry.ID, "embeddinggemma2-")
+		if entry.Required == optional {
 			t.Fatalf("entry %q required = %v", entry.ID, entry.Required)
 		}
 		if entry.State != StateMissing {
@@ -75,6 +77,7 @@ func TestDefaultCatalogUsesRequestedHuggingFaceRepositories(t *testing.T) {
 	t.Parallel()
 
 	entries := NewDefault(t.TempDir()).Entries()
+	assertRepoFilenameRole(t, entries, "julia-1-gguf", "ggml-org/Julia-1-GGUF", "Julia-1-Q8_0.gguf", "llamacpp", "decision")
 
 	assertRepoFilenameRole(
 		t,
@@ -126,6 +129,24 @@ func TestDefaultCatalogUsesRequestedHuggingFaceRepositories(t *testing.T) {
 		if entry.ID == "qwen3-embedding-gguf" {
 			t.Fatalf("removed legacy catalog entry qwen3-embedding-gguf is still present")
 		}
+	}
+}
+
+func TestCatalogFindsVerifiedJuliaFile(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	path := filepath.Join(root, "llamacpp", "decision", "Julia-1-Q8_0.gguf")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("local decision model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checksum := testSHA256("local decision model")
+	entry := findEntry(t, NewDefault(root, WithEntrySHA256("julia-1-gguf", checksum)).Entries(), "julia-1-gguf")
+	if entry.State != StatePresent || entry.Verification != "verified" || entry.Required {
+		t.Fatalf("local Julia entry = %#v", entry)
 	}
 }
 

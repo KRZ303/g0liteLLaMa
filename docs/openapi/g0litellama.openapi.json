@@ -3,7 +3,7 @@
   "info": {
     "title": "g0liteLLaMa API",
     "version": "0.3.0",
-    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic is transparent except for the documented main-model rerank and canonical media embedding adapters. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, embeddings, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. A browser Origin must match the request Host or an explicitly configured origin. A headless core without embedded UI assets or a service file uses the two loopback Vite origins on port 5173 when no origins are configured. The desktop shell allows its configured Vite origin only in development mode. Other origins return 403 before route handling. When a service file is loaded, direct TCP peer admission covers the entire listener before origin or credential checks. Service-file policies deny IPv6 link-local peers. Static UI, account login, and health are public. All other native control routes require a session and return 401 if it is missing or invalid. The /v1 proxy accepts an API key bearer or a session and strips credentials before forwarding. The HTTP and WebSocket proxy handlers return 400 before contacting a runner if the cleaned, decoded path falls outside /v1. Both modes refuse to serve if the resolved database cannot be locked, opened, or replayed. The desktop shell mints its in-process handoff token and exchanges it for an HttpOnly session cookie. A WebSocket handshake accepts the session cookie or a desktop session subprotocol."
+    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic normally uses a transparent proxy. Main-model rerank, canonical media embeddings, System One decisions, and local model discovery have dedicated handlers. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, embeddings, decisions, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. A browser Origin must match the request Host or an explicitly configured origin. A headless core without embedded UI assets or a service file uses the two loopback Vite origins on port 5173 when no origins are configured. The desktop shell allows its configured Vite origin only in development mode. Other origins return 403 before route handling. When a service file is loaded, direct TCP peer admission covers the entire listener before origin or credential checks. Service-file policies deny IPv6 link-local peers. Static UI, account login, and health are public. All other native control routes require a session and return 401 if it is missing or invalid. The /v1 proxy accepts an API key bearer or a session and strips credentials before forwarding. The HTTP and WebSocket proxy handlers return 400 before contacting a runner if the cleaned, decoded path falls outside /v1. Both modes refuse to serve if the resolved database cannot be locked, opened, or replayed. The desktop shell mints its in-process handoff token and exchanges it for an HttpOnly session cookie. A WebSocket handshake accepts the session cookie or a desktop session subprotocol."
   },
   "servers": [
     {
@@ -22,7 +22,7 @@
     "websocket": "The upgrade accepts a session cookie or a desktop handoff token as the g0session.<token> subprotocol. Account routes are available over HTTP only."
   },
   "x-g0litellama-litert-embedding": {
-    "runtime": "Native LiteRT-LM 0.19.2 serves the 270M, 440M, and 740M EmbeddingGemma 2 catalog models. Existing runners with direct .tflite paths retain the supervisor-owned legacy Core LiteRT server.",
+    "runtime": "Native LiteRT-LM 0.20.0 serves the 270M, 440M, and 740M EmbeddingGemma 2 catalog models. Existing runners with direct .tflite paths retain the supervisor-owned legacy Core LiteRT server.",
     "route": "POST /v1/embeddings is proxied to the active embedding runner. Native EmbeddingGemma 2 preserves upstream request/response behavior, including zero usage counts meaning unavailable token accounting. Legacy seq512 inputs get BOS/EOS, truncation and padding.",
     "model": "embeddinggemma2-270m-litert, embeddinggemma2-440m-litert, and embeddinggemma2-litert (740M) are distinct .litertlm model identities. Re-embed existing indexes before switching models. The 300M embeddinggemma-litert model is retired from the catalog.",
     "backends": "GPU embedding plans use GPU for the backbone and the vision/audio encoders present in the model. Set vision-on-cpu or audio-on-cpu in optionOverrides to true to keep that encoder on CPU. CPU plans use CPU throughout. The legacy Core LiteRT path forces FP32 on GPU.",
@@ -166,9 +166,14 @@
       "behavior": "Proxied to a dedicated reranking runner. If model names a main runner/model, or no reranking runner is routed, the prompt-backed adapter resolves that runner through targeted rerank eligibility, rejects self-routes before dialing, then calls /v1/chat/completions with a two-minute deadline and returns positional relevance scores."
     },
     {
+      "path": "/v1/systemone",
+      "role": "decision",
+      "behavior": "Uses the selected Decision slot when model is omitted. An exact model ID can select any eligible managed decision runner. Requests never fall through to main."
+    },
+    {
       "path": "/v1/models",
       "role": "main or local aggregation",
-      "behavior": "Returns a local OpenAI-shaped model list when a runner controller is present; local aggregation errors use an OpenAI-compatible error envelope. Otherwise proxied."
+      "behavior": "Returns a local OpenAI-shaped model list when a runner controller is present. Discover callable decision models using architecture.output_modalities. Local aggregation errors use an OpenAI-compatible error envelope. Otherwise proxied."
     }
   ],
   "paths": {
@@ -1313,6 +1318,26 @@
         }
       }
     },
+    "/g0litellama/v1/runners/{id}/systemone": {
+      "parameters": [{ "$ref": "#/components/parameters/RunnerID" }],
+      "post": {
+        "summary": "Run a System One decision against one exact managed decision runner",
+        "description": "Requires an operator session and a managed, running decision runner whose health is healthy or transiently degraded. Uses the fixed upstream /v1/systemone path. If model is present, it must match this runner's model ID. Available over direct HTTP and the authenticated WebSocket tunnel.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SystemOneRequest" } } } },
+        "responses": {
+          "200": { "description": "Decision answers and token usage", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SystemOneResponse" } } } },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/StructuredError" },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "409": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "415": { "$ref": "#/components/responses/StructuredError" },
+          "502": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
     "/g0litellama/v1/runners/{id}/start": {
       "parameters": [
         {
@@ -1989,7 +2014,29 @@
       "x-security": [ { "SessionCookie": [] }, { "DesktopSessionBearer": [] }, { "OpenAIAPIKeyBearer": [] } ],
       "x-unauthorized-response": { "$ref": "#/components/responses/OpenAIUnauthorized" },
       "summary": "Transparent OpenAI-compatible proxy root",
-      "description": "Selected runner receives the original request body. Each request resolves its runner once; route changes affect later requests. Upstream status, headers, and body are preserved except local GET /v1/models and the main-model /v1/rerank adapter when a runner controller is present. Local adapter errors use OpenAIError. Runner upstream base paths are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output."
+      "description": "Selected runner receives the original request body. Each request resolves its runner once; route changes affect later requests. Transparent routes preserve upstream status, headers, and body. See the dedicated contracts for GET /v1/models, POST /v1/systemone, and the main-model rerank adapter. Local adapter errors use OpenAIError. Runner upstream base paths are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output."
+    },
+    "/v1/models": {
+      "get": {
+        "summary": "List active model IDs and discover callable decision models",
+        "security": [ { "SessionCookie": [] }, { "DesktopSessionBearer": [] }, { "OpenAIAPIKeyBearer": [] } ],
+        "description": "Lists models from active main, embedding, and reranking routes and independently callable decision models. Decision model records advertise decisions in architecture.output_modalities and report input_modalities. Multiple eligible decision runners with the same model ID do not advertise it as individually callable.",
+        "responses": {
+          "200": {
+            "description": "OpenAI-shaped model list",
+            "content": { "application/json": { "schema": {
+              "type": "object",
+              "required": ["object", "data"],
+              "properties": {
+                "object": { "const": "list" },
+                "data": { "type": "array", "items": { "$ref": "#/components/schemas/ListModelRecord" } }
+              }
+            } } }
+          },
+          "401": { "$ref": "#/components/responses/OpenAIUnauthorized" },
+          "502": { "$ref": "#/components/responses/OpenAIGatewayError" }
+        }
+      }
     },
     "/v1/rerank": {
       "post": {
@@ -2041,13 +2088,33 @@
         }
       }
     },
+    "/v1/systemone": {
+      "post": {
+        "summary": "Run a System One decision using the selected slot or a named model",
+        "security": [ { "SessionCookie": [] }, { "DesktopSessionBearer": [] }, { "OpenAIAPIKeyBearer": [] } ],
+        "description": "Uses the selected Decision slot when model is omitted. An explicit model must match the model ID of an eligible managed decision runner. Unknown model IDs return 404 model_not_found. Multiple eligible matches return 409 model_ambiguous. An unavailable target returns 503 runner_unavailable. Calls use the same contract through the authenticated WebSocket tunnel.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SystemOneRequest" } } } },
+        "responses": {
+          "200": { "description": "Decision answers and token usage", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SystemOneResponse" } } } },
+          "400": { "$ref": "#/components/responses/OpenAIGatewayError" },
+          "401": { "$ref": "#/components/responses/OpenAIUnauthorized" },
+          "404": { "$ref": "#/components/responses/OpenAIGatewayError" },
+          "405": { "$ref": "#/components/responses/OpenAIGatewayError" },
+          "409": { "$ref": "#/components/responses/OpenAIGatewayError" },
+          "413": { "$ref": "#/components/responses/OpenAIGatewayError" },
+          "415": { "$ref": "#/components/responses/OpenAIGatewayError" },
+          "502": { "$ref": "#/components/responses/OpenAIGatewayError" },
+          "503": { "$ref": "#/components/responses/OpenAIGatewayError" }
+        }
+      }
+    },
     "/v1/{path}": {
       "x-any-method": true,
       "x-security": [ { "SessionCookie": [] }, { "DesktopSessionBearer": [] }, { "OpenAIAPIKeyBearer": [] } ],
       "x-invalid-path-response": { "$ref": "#/components/responses/PlainTextError" },
       "x-unauthorized-response": { "$ref": "#/components/responses/OpenAIUnauthorized" },
       "summary": "Transparent OpenAI-compatible proxy wildcard",
-      "description": "Role routing: embeddings paths use embedding runner, rerank paths use reranking runner unless the documented main-model rerank adapter selects a main runner, and everything else under /v1 uses main. Each request resolves its runner once. Runner upstream base paths are preserved without duplicate boundary slashes. Local /v1/models and rerank-adapter errors return application/json with OpenAIError. Proxied upstream statuses, headers, and bodies are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output; 501 means no routed runner.",
+      "description": "Embeddings paths use the embedding runner. Rerank paths use the reranking runner unless the main-model rerank adapter selects a main runner. The exact /v1/systemone path uses the decision role. Other /v1 paths use main. Each request resolves its runner once. Runner upstream base paths are preserved without duplicate boundary slashes. Local /v1/models, System One, and rerank-adapter errors return application/json with OpenAIError. Transparent proxy routes preserve upstream statuses, headers, and bodies. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output; 501 means no routed runner for a transparent proxy route.",
       "parameters": [
         {
           "name": "path",
@@ -2098,6 +2165,10 @@
       }
     },
     "responses": {
+      "OpenAIGatewayError": {
+        "description": "OpenAI-shaped gateway error",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenAIError" } } }
+      },
       "StructuredError": {
         "description": "Structured JSON API error",
         "content": {
@@ -2195,7 +2266,7 @@
         "properties": {
           "runtime": { "type": "string", "enum": ["litert", "llamacpp"] },
           "backend": { "type": "string" },
-          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] },
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking", "decision"] },
           "variant": { "type": "string" },
           "modelId": { "type": "string" },
           "device": { "type": "string" },
@@ -2214,7 +2285,7 @@
         "properties": {
           "runtime": { "type": "string", "enum": ["litert", "llamacpp"] },
           "backend": { "type": "string" },
-          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] },
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking", "decision"] },
           "device": { "type": "string" },
           "variant": { "type": "string" },
           "modelId": { "type": "string" },
@@ -2233,7 +2304,7 @@
           "runtime": { "type": "string", "enum": ["litert", "llamacpp"] },
           "backend": { "type": "string" },
           "device": { "type": "string" },
-          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] }
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking", "decision"] }
         }
       },
       "LaunchDevice": {
@@ -2257,7 +2328,7 @@
           "executable": { "type": "string" },
           "installed": { "type": "boolean" },
           "ready": { "type": "boolean" },
-          "supportedRoles": { "type": "array", "items": { "type": "string", "enum": ["main", "embedding", "reranking"] } },
+          "supportedRoles": { "type": "array", "items": { "type": "string", "enum": ["main", "embedding", "reranking", "decision"] } },
           "backends": { "type": "array", "items": { "type": "string" } },
           "error": { "type": "string" }
         }
@@ -2283,7 +2354,7 @@
           "id": { "type": "string" },
           "runtime": { "type": "string" },
           "backends": { "type": "array", "items": { "type": "string" } },
-          "roles": { "type": "array", "items": { "type": "string", "enum": ["main", "embedding", "reranking"] } },
+          "roles": { "type": "array", "items": { "type": "string", "enum": ["main", "embedding", "reranking", "decision"] } },
           "short": { "type": "string" },
           "long": { "type": "string" },
           "kind": { "type": "string", "enum": ["bool", "enum", "int", "string"] },
@@ -2316,12 +2387,12 @@
       },
       "LiteRTSettings": {
         "type": "object",
-        "description": "Effective managed LiteRT-LM 0.19.2 model settings for main and embedding runners. Fields named by upstreamDefaults remain owned by LiteRT-LM; their zero values are not overrides. Explicit cache=memory requires the CPU backend; GPU and NPU must use disk, no cache, or the upstream default. Deprecated cachePath and gpuDecodeStepsPerSync remain empty and zero in current plans. Explicit overrides are rejected; restored legacy runner settings use upstream defaults.",
+        "description": "Effective managed LiteRT-LM 0.20.0 model settings for main and embedding runners. Fields named by upstreamDefaults remain owned by LiteRT-LM; their zero values are not overrides. Explicit cache=memory requires the CPU backend; GPU and NPU must use disk, no cache, or the upstream default. Deprecated cachePath and gpuDecodeStepsPerSync remain empty and zero in current plans. Explicit overrides are rejected; restored legacy runner settings use upstream defaults.",
         "additionalProperties": false,
         "required": ["backend", "maxNumTokens", "cache", "cachePath", "cpuThreadCount", "gpuDecodeStepsPerSync", "speculativeDecoding", "activationDataType", "visionBackend", "audioBackend", "thinking", "thinkingBudget", "upstreamDefaults"],
         "properties": {
           "backend": { "type": "string", "enum": ["cpu", "gpu", "npu"] },
-          "maxNumTokens": { "type": "integer", "minimum": 0, "description": "Context and maximum token count. Zero is valid only when upstreamDefaults contains maxNumTokens." },
+          "maxNumTokens": { "type": "integer", "minimum": 0, "description": "Maximum context tokens for main runners or maximum input tokens for native embedding runners. Zero is valid only when upstreamDefaults contains maxNumTokens." },
           "cache": { "type": "string", "enum": ["", "disk", "memory", "no"], "description": "Compiled artifact cache mode. memory is valid only with backend=cpu. Empty is valid when upstreamDefaults contains cache." },
           "cachePath": { "type": "string", "description": "Deprecated compatibility field. Must be empty for new runners. LiteRT-LM stores disk caches in its registry under the effective cache folder. Legacy restored values normalize to empty without deleting old caches." },
           "cpuThreadCount": { "type": "integer", "minimum": 0 },
@@ -2345,7 +2416,7 @@
         "additionalProperties": false,
         "properties": {
           "id": { "type": "string" },
-          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] },
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking", "decision"] },
           "runtime": { "type": "string", "enum": ["litert", "llamacpp"] },
           "backend": { "type": "string" },
           "modelId": { "type": "string" },
@@ -3052,7 +3123,8 @@
             "enum": [
               "main",
               "embedding",
-              "reranking"
+              "reranking",
+              "decision"
             ]
           },
           "variant": {
@@ -3412,7 +3484,7 @@
         "anyOf": [{ "required": ["modelId"] }, { "required": ["modelPath"] }],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$" },
-          "role": { "type": "string", "enum": ["main", "embedding", "reranking"] },
+          "role": { "type": "string", "enum": ["main", "embedding", "reranking", "decision"] },
           "runtime": { "type": "string", "enum": ["litert", "llamacpp"] },
           "backend": { "type": "string" },
           "device": { "type": "string" },
@@ -3604,7 +3676,8 @@
             "enum": [
               "main",
               "embedding",
-              "reranking"
+              "reranking",
+              "decision"
             ]
           }
         },
@@ -4258,6 +4331,85 @@
         "description": "OpenAI-compatible request object. The server fixes the selected runner and upstream path; renderer-supplied target fields have no routing authority.",
         "additionalProperties": true
       },
+      "ListModelRecord": {
+        "type": "object",
+        "required": ["id", "object", "created", "owned_by"],
+        "properties": {
+          "id": { "type": "string" },
+          "object": { "const": "model" },
+          "created": { "type": "integer" },
+          "owned_by": { "type": "string" },
+          "architecture": {
+            "type": "object",
+            "properties": {
+              "input_modalities": { "type": "array", "items": { "enum": ["text", "image", "audio", "video"] } },
+              "output_modalities": { "type": "array", "items": { "enum": ["decisions", "text"] } }
+            }
+          }
+        }
+      },
+      "SystemOneRequest": {
+        "type": "object",
+        "required": ["state", "questions"],
+        "description": "Text or structured state with one or more typed questions. Media uses inline base64 PNG, JPEG, WAV, or MP4. Use files, images, or supported typed parts in state. Compatible audio models also accept input_audio in question instructions. Null state requires inline media and a compatible model. The runner must advertise the requested input modality. The request has a 32 MiB JSON limit, a 20 MiB decoded media limit, and an eight-attachment limit. The 16 MiB WebSocket frame limit includes its envelope and encoding overhead.",
+        "properties": {
+          "model": { "type": "string", "minLength": 1 },
+          "state": { "type": ["string", "object", "array", "null"] },
+          "questions": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/components/schemas/SystemOneQuestion" } },
+          "files": { "$ref": "#/components/schemas/SystemOneDataURLs" },
+          "images": { "$ref": "#/components/schemas/SystemOneDataURLs" },
+          "stream": { "const": false }
+        }
+      },
+      "SystemOneDataURLs": {
+        "type": "array",
+        "maxItems": 8,
+        "items": { "type": "string", "pattern": "^data:(image/png|image/jpeg|audio/wav|video/mp4);base64," }
+      },
+      "SystemOneQuestion": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": { "enum": ["choice", "noul", "score"] },
+          "instructions": { "type": ["string", "object", "array", "null"] },
+          "criteria": {
+            "description": "Choice maps option names to descriptions. Yes/no can describe true and false. Score gives an array of ordered rubric levels.",
+            "oneOf": [
+              { "type": "object", "additionalProperties": { "type": ["string", "null"] } },
+              { "type": "array", "items": { "type": "string" } }
+            ]
+          }
+        }
+      },
+      "SystemOneResponse": {
+        "type": "object",
+        "required": ["model", "answers", "usage"],
+        "properties": {
+          "model": { "type": "string" },
+          "answers": { "type": "object", "additionalProperties": { "$ref": "#/components/schemas/SystemOneAnswer" } },
+          "usage": {
+            "type": "object",
+            "required": ["input_tokens", "output_tokens"],
+            "properties": {
+              "input_tokens": { "type": "integer", "minimum": 0 },
+              "output_tokens": { "const": 0 }
+            }
+          }
+        }
+      },
+      "SystemOneAnswer": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": { "enum": ["choice", "noul", "score"] },
+          "choice": { "type": "string" },
+          "noul": { "type": "number", "minimum": 0, "maximum": 1, "description": "Probability of yes." },
+          "score": { "type": "number", "description": "Probability-weighted rubric index." },
+          "legend": { "type": "object", "additionalProperties": { "type": "string" } },
+          "probabilities": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      },
       "RunnerInferenceJSON": {
         "description": "Bounded valid JSON object or array returned by a non-stream concrete-runner request.",
         "oneOf": [
@@ -4797,7 +4949,7 @@
           }
         }
       },
-      "WizardProfile": { "type": "object", "properties": { "runtime": { "type": "string", "enum": [ "litert", "llamacpp" ] }, "backend": { "type": "string" }, "device": { "type": "string" }, "role": { "type": "string", "enum": [ "main", "embedding", "reranking" ] }, "modelId": { "type": "string" }, "variant": { "type": "string" }, "offloadMode": { "type": "string", "enum": [ "fit-to-memory", "offload-all" ] }, "optionOverrides": { "type": "object", "additionalProperties": { "type": "string" } }, "customArgs": { "type": "array", "items": { "type": "string" } }, "removedDefaults": { "type": "array", "items": { "type": "string" } } } }, "SettingsUpdateRequest": { "type": "object", "properties": { "chatDefaults": { "type": "object", "additionalProperties": true }, "wizardDefaults": { "$ref": "#/components/schemas/WizardProfile" }, "wizardProfiles": { "type": "array", "items": { "$ref": "#/components/schemas/WizardProfile" } }, "ui": { "type": "object", "additionalProperties": true } } }, "Settings": {
+      "WizardProfile": { "type": "object", "properties": { "runtime": { "type": "string", "enum": [ "litert", "llamacpp" ] }, "backend": { "type": "string" }, "device": { "type": "string" }, "role": { "type": "string", "enum": [ "main", "embedding", "reranking", "decision" ] }, "modelId": { "type": "string" }, "variant": { "type": "string" }, "offloadMode": { "type": "string", "enum": [ "fit-to-memory", "offload-all" ] }, "optionOverrides": { "type": "object", "additionalProperties": { "type": "string" } }, "customArgs": { "type": "array", "items": { "type": "string" } }, "removedDefaults": { "type": "array", "items": { "type": "string" } } } }, "SettingsUpdateRequest": { "type": "object", "properties": { "chatDefaults": { "type": "object", "additionalProperties": true }, "wizardDefaults": { "$ref": "#/components/schemas/WizardProfile" }, "wizardProfiles": { "type": "array", "items": { "$ref": "#/components/schemas/WizardProfile" } }, "ui": { "type": "object", "additionalProperties": true } } }, "Settings": {
         "type": "object",
         "properties": {
           "version": {

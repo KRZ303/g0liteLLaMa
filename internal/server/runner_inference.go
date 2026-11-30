@@ -219,6 +219,10 @@ func mapLiteRTChatRequest(body []byte) ([]byte, error) {
 }
 
 func writeRunnerResolutionError(w http.ResponseWriter, err error) {
+	WriteActionAPIError(w, runnerResolutionAPIError(err))
+}
+
+func runnerResolutionAPIError(err error) *ActionAPIError {
 	response := &ActionAPIError{Status: http.StatusServiceUnavailable, Message: err.Error(), Code: "runner_unavailable"}
 	switch {
 	case errors.Is(err, control.ErrRunnerNotFound):
@@ -234,5 +238,5 @@ func writeRunnerResolutionError(w http.ResponseWriter, err error) {
 	case errors.Is(err, control.ErrRunnerUnready):
 		response.Code = "runner_unready"
 	}
-	WriteActionAPIError(w, response)
+	return response
 }

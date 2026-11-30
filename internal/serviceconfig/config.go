@@ -142,11 +142,14 @@ func parse(data []byte) (Config, error) {
 			return field("id", "duplicates another runner ID")
 		}
 		if !validRole(runner.Role) {
-			return field("role", "must be main, embedding, or reranking")
+			return field("role", "must be main, embedding, reranking, or decision")
 		}
 		ids[runner.ID] = runner.Role
 		if runner.Runtime != supervisor.RuntimeLlamaCPP && runner.Runtime != supervisor.RuntimeLiteRT {
 			return field("runtime", "must be llamacpp or litert")
+		}
+		if runner.Role == supervisor.RoleDecision && runner.Runtime != supervisor.RuntimeLlamaCPP {
+			return field("runtime", "must be llamacpp for decision runners")
 		}
 		if !runnerbackend.Valid(runner.Backend) {
 			return field("backend", "must identify a supported backend")
@@ -214,7 +217,7 @@ func parse(data []byte) (Config, error) {
 	}
 	for role, id := range config.Routes {
 		if !validRole(role) {
-			return Config{}, fmt.Errorf("%w: routes keys must be main, embedding, or reranking", ErrInvalid)
+			return Config{}, fmt.Errorf("%w: routes keys must be main, embedding, reranking, or decision", ErrInvalid)
 		}
 		if ids[id] != role {
 			return Config{}, fmt.Errorf("%w: routes.%s must name a declared %s runner", ErrInvalid, role, role)
@@ -224,7 +227,7 @@ func parse(data []byte) (Config, error) {
 }
 
 func validRole(role supervisor.Role) bool {
-	return role == supervisor.RoleMain || role == supervisor.RoleEmbedding || role == supervisor.RoleReranking
+	return role == supervisor.RoleMain || role == supervisor.RoleEmbedding || role == supervisor.RoleReranking || role == supervisor.RoleDecision
 }
 
 func invalidJSON(err error) error {

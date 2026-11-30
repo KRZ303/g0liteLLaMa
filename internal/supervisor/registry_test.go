@@ -276,6 +276,7 @@ func TestRunnerRegistryRestoreRecreatesDesiredRunnersAndExplicitRoutes(t *testin
 		{ID: "embedding", Runtime: RuntimeLlamaCPP, Role: RoleEmbedding, Backend: BackendCPU, Executable: executable, ModelPath: modelPath, Host: "127.0.0.1", Port: 9702, Launch: true},
 		{ID: "reranking", Runtime: RuntimeLlamaCPP, Role: RoleReranking, Backend: BackendCPU, Executable: executable, ModelPath: modelPath, Host: "127.0.0.1", Port: 9703, Launch: true},
 		{ID: "external-main", Runtime: RuntimeLlamaCPP, Role: RoleMain, Backend: BackendCPU, Host: "127.0.0.1", Port: 9704, Launch: false, Upstream: "http://127.0.0.1:9704"},
+		{ID: "LM-D-1", Runtime: RuntimeLlamaCPP, Role: RoleDecision, Backend: BackendCPU, Executable: executable, ModelPath: modelPath, Host: "127.0.0.1", Port: 9486, Launch: true},
 	} {
 		if _, err := s.CreateRunner(spec); err != nil {
 			t.Fatalf("create %q: %v", spec.ID, err)
@@ -283,6 +284,9 @@ func TestRunnerRegistryRestoreRecreatesDesiredRunnersAndExplicitRoutes(t *testin
 	}
 	if _, err := s.RouteRunner(RoleMain, "external-main"); err != nil {
 		t.Fatalf("route external main: %v", err)
+	}
+	if _, err := s.RouteRunner(RoleDecision, "LM-D-1"); err != nil {
+		t.Fatalf("select decision runner: %v", err)
 	}
 
 	registry := s.RunnerRegistry()
@@ -299,7 +303,7 @@ func TestRunnerRegistryRestoreRecreatesDesiredRunnersAndExplicitRoutes(t *testin
 	if issues := s.RestoreRegistry(registry); len(issues) != 0 {
 		t.Fatalf("restore issues: %#v", issues)
 	}
-	for _, id := range []string{"main", "embedding", "reranking"} {
+	for _, id := range []string{"main", "embedding", "reranking", "LM-D-1"} {
 		runner, ok := s.Runner(id)
 		if !ok {
 			t.Fatalf("restored runner %q missing", id)
@@ -317,6 +321,9 @@ func TestRunnerRegistryRestoreRecreatesDesiredRunnersAndExplicitRoutes(t *testin
 	}
 	if got := s.Snapshot().Routes; len(got) != 1 || got[RoleMain] != "external-main" {
 		t.Fatalf("restored routes = %#v", got)
+	}
+	if got := s.Snapshot().SelectedRoutes[RoleDecision]; got != "LM-D-1" {
+		t.Fatalf("restored decision pin = %q", got)
 	}
 }
 

@@ -11,6 +11,7 @@ const png = { name: 'pixel.png', mimeType: 'image/png', buffer: Buffer.from('iVB
 const main: Runner = { id: 'fixture-main', runtime: 'litert', role: 'main', backend: 'cpu', modelId: 'fixture-main-model',
   state: 'running', health: 'degraded', launch: true };
 const ranker: Runner = { ...main, id: 'fixture-ranker', role: 'reranking', runtime: 'llamacpp', modelId: 'fixture-rank-model' };
+const decider: Runner = { ...ranker, id: 'LM-D-1', role: 'decision', modelId: 'julia-1-gguf', capabilities: { decisions: 'true' } };
 const image: Runner = { ...ranker, id: 'fixture-embed-image', role: 'embedding', modelId: 'embeddinggemma2-gguf' };
 const text: Runner = { ...image, id: 'fixture-embed-text', modelId: 'qwen3-embedding-iq4-mungert', health: 'healthy' };
 const runnerLabel = ({ id, modelId }: Runner) => `${id} · ${modelId}`;
@@ -37,13 +38,13 @@ async function capture(page: Page, name: string) {
   }
 }
 
-test('links the three tools and presets New runner without navigating away', async ({ page, core }) => {
+test('links the four tools and presets New runner without navigating away', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
   await routeRunners(page, core.origin, () => []);
   await page.goto(`${core.origin}/tools`);
   await expect(page).toHaveURL(`${core.origin}/tools/embeddings`);
   await expect(tab(page, 'Embeddings')).toHaveAttribute('aria-selected', 'true');
-  for (const [name, role] of [['Embeddings', 'Embedding'], ['Rerank', 'Reranking'], ['Benchmark', 'Main']]) {
+  for (const [name, role] of [['Embeddings', 'Embedding'], ['Rerank', 'Reranking'], ['Decisions', 'Decision'], ['Benchmark', 'Main']]) {
     await button(page, 'Search and run').click();
     const palette = page.getByRole('dialog', { name: 'Command palette', exact: true });
     await palette.getByRole('combobox', { name: 'Search commands', exact: true }).fill(name);
@@ -66,6 +67,96 @@ test('links the three tools and presets New runner without navigating away', asy
     await page.keyboard.press('Escape');
     await expect(sheet).toBeHidden();
   }
+});
+
+test('sends mixed questions to the selected Decision runner and keeps results through editing and cancellation', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const alternate = { ...decider, id: 'LM-D-2' };
+  let runners = [main, decider, alternate];
+  await routeRunners(page, core.origin, () => runners);
+  const path = native(core.origin, `/runners/${alternate.id}/systemone`);
+  await page.route(path, (route) => {
+    expect(route.request().postDataJSON()).toEqual({ model: alternate.modelId, state: { ticket: 'Overcharged' }, questions: {
+      q1: { type: 'choice', instructions: 'Which team?', criteria: { billing: 'Money issues', shipping: null } },
+      q2: { type: 'noul', instructions: 'Is it resolved?' },
+      q3: { type: 'score', instructions: 'How urgent?', criteria: ['Can wait', 'Urgent'] },
+    } });
+    return route.fulfill({ json: { model: alternate.modelId, answers: {
+      q1: { type: 'choice', choice: 'billing', probabilities: { billing: 0.85, shipping: 0.15 }, confidence: 0.72 },
+      q2: { type: 'noul', noul: 0.26 },
+      q3: { type: 'score', score: 0.65, probabilities: { 0: 0.35, 1: 0.65 }, confidence: 0.5 },
+    }, usage: { output_tokens: 0 } } });
+  });
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.goto(`${core.origin}/tools/decisions`);
+  await runnerPicker(page).click();
+  const choices = page.getByRole('listbox');
+  await expect(choices.getByRole('option')).toHaveText([runnerLabel(decider), runnerLabel(alternate)]);
+  await choices.getByRole('option', { name: runnerLabel(alternate), exact: true }).click();
+  await expect(runnerPicker(page)).toHaveText(runnerLabel(alternate));
+  await expect(choices).toBeHidden();
+  const input = page.getByLabel('State', { exact: true });
+  await page.getByLabel('State format', { exact: true }).selectOption('json');
+  await input.fill('{');
+  await expect(page.getByRole('alert')).toContainText('State must be a valid JSON object or array.');
+  await expect(button(page, 'Run decisions')).toBeDisabled();
+  await input.fill('{"ticket":"Overcharged"}');
+  const question = (index: number) => page.getByRole('group', { name: `Question ${index}`, exact: true });
+  await question(1).getByLabel('Instructions', { exact: true }).fill('Which team?');
+  await question(1).getByLabel('Option 1', { exact: true }).fill('billing');
+  await question(1).getByLabel('Option 1 description', { exact: true }).fill('Money issues');
+  await question(1).getByLabel('Option 2', { exact: true }).fill('shipping');
+  await button(page, 'Add question').click();
+  await question(2).getByLabel('Type', { exact: true }).selectOption('noul');
+  await question(2).getByLabel('Instructions', { exact: true }).fill('Is it resolved?');
+  await button(page, 'Add question').click();
+  await question(3).getByLabel('Type', { exact: true }).selectOption('score');
+  await question(3).getByLabel('Instructions', { exact: true }).fill('How urgent?');
+  await question(3).getByLabel('Level 0', { exact: true }).fill('Can wait');
+  await question(3).getByLabel('Level 1', { exact: true }).fill('Urgent');
+  await button(page, 'Run decisions').click();
+  const results = page.getByRole('region', { name: 'Decision results', exact: true });
+  await expect(results.getByRole('heading', { level: 3 })).toHaveText(['Which team?', 'Is it resolved?', 'How urgent?']);
+  for (const text of [`Runner: ${alternate.id}`, 'Choice billing', 'Score 0.65', '85%', '26%', '74%', '0 · Can wait', 'Confidence 72%']) {
+    await expect(results.getByText(text, { exact: true })).toBeVisible();
+  }
+  await page.locator('#main-content').evaluate((element) => { element.scrollTop = 0; });
+  await capture(page, 'tools-decisions-result.png');
+
+  await question(1).getByLabel('Instructions', { exact: true }).fill('Edited instructions');
+  await tab(page, 'Benchmark').click();
+  await expect(page.getByLabel('Role', { exact: true }).getByRole('option', { name: 'Decision', exact: true })).toHaveCount(0);
+  await tab(page, 'Decisions').click();
+  await expect(input).toHaveValue('{"ticket":"Overcharged"}');
+  await expect(question(1).getByLabel('Instructions', { exact: true })).toHaveValue('Edited instructions');
+  await expect(results.getByRole('heading', { name: 'Which team?', exact: true })).toBeVisible();
+
+  await page.route(path, (route) => route.fulfill({ status: 502, json: { error: { message: 'The fixture could not decide.' } } }));
+  await button(page, 'Run decisions').click();
+  await expect(page.getByRole('alert').filter({ hasText: 'The fixture could not decide.' })).toBeVisible();
+  await expect(results.getByRole('heading', { name: 'Which team?', exact: true })).toBeVisible();
+
+  let releaseRequest!: () => void;
+  const waiting = new Promise<void>((resolve) => { releaseRequest = resolve; });
+  await page.route(path, async (route) => { await waiting; await route.abort().catch(() => {}); });
+  try {
+    const started = page.waitForRequest(path, { timeout: 5_000 });
+    await button(page, 'Run decisions').click();
+    await started;
+    await button(page, 'Cancel').click();
+    await expect(page.getByText('Decisions request cancelled.', { exact: true })).toBeVisible();
+  } finally {
+    releaseRequest();
+  }
+  await expect(button(page, 'Run decisions')).toBeEnabled();
+  await expect(results.getByRole('heading', { name: 'Which team?', exact: true })).toBeVisible();
+  runners = [main, decider, { ...alternate, capabilities: {} }];
+  await action(page, core.origin, 'runners:registry-set', { registry: { version: 1, runners: [], routes: {} } });
+  await expect(runnerPicker(page)).toHaveText(runnerLabel(alternate));
+  await expect(page.getByText(`${alternate.id} is not ready.`, { exact: true })).toBeVisible();
+  await expect(button(page, 'Run decisions')).toBeDisabled();
+  expect(pageErrors).toEqual([]);
 });
 
 test('embeds text and an image on a degraded runner, copies JSON, and keeps both draft and result through Chat', async ({ page, context, core }) => {

@@ -1,7 +1,8 @@
 import type { ApiClient } from '../../lib/api';
 import type { Task } from '../../lib/workspace';
 
-export type BenchmarkRole = 'main' | 'embedding' | 'reranking';
+export const benchmarkRoles = ['main', 'embedding', 'reranking'] as const;
+export type BenchmarkRole = (typeof benchmarkRoles)[number];
 export type BenchmarkSort = 'query' | 'rank';
 export type BenchmarkDirection = 'ascending' | 'descending';
 export type EmbeddingBenchmarkFormat = 'plain' | 'retrieval';
@@ -159,4 +160,4 @@ function text(value: unknown): string { return typeof value === 'string' ? value
 function finite(value: unknown): number { return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0; }
 function integer(value: unknown): number { return Number.isInteger(value) && (value as number) >= 0 ? value as number : 0; }
 function ratio(value: unknown): number { return Math.min(1, finite(value)); }
-function isRole(value: string): value is BenchmarkRole { return value === 'main' || value === 'embedding' || value === 'reranking'; }
+function isRole(value: string): value is BenchmarkRole { return benchmarkRoles.some((role) => role === value); }
