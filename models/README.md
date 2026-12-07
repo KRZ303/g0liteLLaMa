@@ -16,7 +16,11 @@ llamacpp/main/Qwen3.5-2B-IQ4_NL.gguf
 llamacpp/main/Qwen3.5-0.8B-UD-Q8_K_XL.gguf
 llamacpp/embedding/Qwen3-Embedding-0.6B-q8_0.gguf
 llamacpp/embedding/Qwen3-Embedding-0.6B-iq4_nl.gguf
+llamacpp/embedding/Qwen3-VL-Embedding-2B-Q4_K_M.gguf
+llamacpp/embedding/mmproj-Qwen3-VL-Embedding-2B-F16.gguf
 llamacpp/reranking/Qwen3-Reranker-0.6B-Q4_K_M.gguf
+llamacpp/reranking/Qwen3-VL-Reranker-2B-Q4_K_M.gguf
+llamacpp/reranking/mmproj-Qwen3-VL-Reranker-2B-F16.gguf
 ```
 
 Actual model binaries, partial downloads, and split model chunks are ignored by
@@ -38,6 +42,13 @@ The catalog no longer offers the legacy 300M model.
 The 270M artifact pins upstream revision `9be6e8b90982095dc05c2bd162e4b954ee4dbac7`.
 The 440M artifact pins upstream revision `538e6574db281b4fe17993a3212f10c73bd678c6`.
 The 740M provenance is upstream revision `24d962e906c7d332c6428e71c9676855024569e2`.
+
+## Qwen3-VL retrieval
+
+The optional 2B Qwen3-VL embedder and reranker use the Gorse Q4_K_M GGUF files.
+Each model uses its matching F16 vision projector.
+The catalog pins the revision and SHA-256 for each file.
+Changing embedding models requires re-embedding the search index.
 
 ## Historical catalog checksum provenance
 

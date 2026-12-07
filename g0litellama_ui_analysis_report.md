@@ -108,7 +108,10 @@ The response view shows the status and returned data. Copied client examples use
 Library has one row of tabs for Models, Suggestions, and Runtimes.
 Models shows files in the active folder, including those without a compatible runtime. Rescan refreshes the list immediately.
 Grouped entries expand in place. Filenames, paths, runner IDs, and diagnostics wrap within their columns as the window changes width.
-Suggestions holds the built-in downloads, including Julia-1. Both model tables keep row actions visible.
+Suggestions offers optional downloads, including Julia-1 and the Qwen3-VL 2B embedding and reranking models.
+Dismiss hides a suggestion across restarts and removes it from recommended downloads. Downloaded files remain in Models.
+An active download continues in Activity when the operator dismisses its suggestion.
+Both model tables keep row actions visible.
 Download from Hugging Face accepts a file or repository link and lets the user choose files.
 Runtimes lists candidates and backends under each runtime heading. Dividers separate rows in the workspace.
 Each backend row shows its state, evidence, and available Probe and Override actions. Removing a runtime requires confirmation.
@@ -163,6 +166,12 @@ and offer Show more for server detail beyond three lines. Progress shows whole
 percentages and sizes use one decimal.
 
 ## Capture provenance
+
+A fresh account showed 14 Library suggestions in a hidden macOS Wails development window at 1440×866 CSS pixels and 2× scale.
+After the operator dismissed the Qwen3-VL embedder, the reranker stayed visible.
+A second dismissal preserved a downloaded fixture in Models. Both dismissals survived a full restart.
+In Tools, the Qwen embedder returned a 2048-dimensional vector for text and a PNG. The Qwen reranker ranked two text candidates.
+[Native Library and Tools captures](docs/screenshots/current/README.md#december-7-library-suggestions-and-dismissal)
 
 The desktop frame captures show the account gate and the New runner model list in a hidden macOS Wails development window.
 The controls changed the native window's zoom state. The scrollbar disappeared at the same scroll position and pane width.

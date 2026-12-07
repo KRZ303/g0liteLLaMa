@@ -25,6 +25,12 @@ import (
 const defaultBaseURL = "https://huggingface.co"
 
 const (
+	embeddingGemma2Projector = "mmproj-embeddinggemma-2-Q8_0.gguf"
+	qwenVLEmbeddingProjector = "mmproj-Qwen3-VL-Embedding-2B-F16.gguf"
+	qwenVLRerankerProjector  = "mmproj-Qwen3-VL-Reranker-2B-F16.gguf"
+)
+
+const (
 	DownloadSourceHuggingFace = "huggingface"
 	DownloadSourceNextcloud   = "nextcloud"
 )
@@ -202,7 +208,6 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		Runtime:    "llamacpp",
 		Role:       "main",
 		Variant:    "UD-Q4_K_XL",
-		Required:   true,
 		SHA256:     "cd4526493dccbfd6791bee8822e37e30340074d1d4d9aada52ce09afefd6a33a",
 	})
 	catalog.add(Entry{
@@ -214,7 +219,6 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		Runtime:    "llamacpp",
 		Role:       "main",
 		Variant:    "IQ4_NL",
-		Required:   true,
 		SHA256:     "e430d87ebc5abbb269c2e2461f1a49b9c5dc79847c13c786dc3615d0b116c4ba",
 	})
 	catalog.add(Entry{
@@ -226,7 +230,6 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		Runtime:    "llamacpp",
 		Role:       "main",
 		Variant:    "UD-Q8_K_XL",
-		Required:   true,
 		SHA256:     "167183aecc0735359970e977c21a88c7d69112be06aa5d2df27c0d2a23662805",
 	})
 	catalog.add(Entry{
@@ -238,7 +241,6 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		Runtime:    "llamacpp",
 		Role:       "embedding",
 		Variant:    "Q8_0",
-		Required:   true,
 		SHA256:     "a0e820fb3f8f448d3582862f9161bfaf58a63f89b46353f061e017597655821c",
 	})
 	catalog.add(Entry{
@@ -250,7 +252,6 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		Runtime:    "llamacpp",
 		Role:       "embedding",
 		Variant:    "IQ4_NL",
-		Required:   true,
 		SHA256:     "2cb2b1feb724fa6feb997133a5577fe9bdc9f1fbaad38f0bd8ac77652507cd7e",
 	})
 	catalog.add(Entry{
@@ -262,8 +263,41 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		Runtime:    "llamacpp",
 		Role:       "reranking",
 		Variant:    "Q4_K_M",
-		Required:   true,
 		SHA256:     "c04f5f5657c52e04538c455e8c62817db3d3b795b39e9f547f8581510445f075",
+	})
+	catalog.add(Entry{
+		ID:              Qwen3VLEmbeddingID,
+		Repo:            "gorse-io/Qwen3-VL-Embedding-2B-GGUF",
+		Revision:        "608fc16365b286124e1f908e2603a981a3759994",
+		Filename:        "Qwen3-VL-Embedding-2B-Q4_K_M.gguf",
+		TargetPath:      filepath.Join(modelRoot, "llamacpp", "embedding", "Qwen3-VL-Embedding-2B-Q4_K_M.gguf"),
+		Runtime:         "llamacpp",
+		Role:            "embedding",
+		Variant:         "Q4_K_M",
+		InputModalities: []string{"text", "image", "video"},
+		SHA256:          "feec6d40b22cacd3860863fb2e2fa2c3d20e4842dd6a65f290a3d501ab44ed1e",
+		Companions: []Companion{{
+			Filename:   qwenVLEmbeddingProjector,
+			TargetPath: filepath.Join(modelRoot, "llamacpp", "embedding", qwenVLEmbeddingProjector),
+			SHA256:     "d35b24beca8f743ed2ebd56fb357881b90457d2509fea5521cd71a28378f790a",
+		}},
+	})
+	catalog.add(Entry{
+		ID:              Qwen3VLRerankerID,
+		Repo:            "gorse-io/Qwen3-VL-Reranker-2B-GGUF",
+		Revision:        "b42939538f4bb30f1529b43261f96dc7aa1303e9",
+		Filename:        "Qwen3-VL-Reranker-2B-Q4_K_M.gguf",
+		TargetPath:      filepath.Join(modelRoot, "llamacpp", "reranking", "Qwen3-VL-Reranker-2B-Q4_K_M.gguf"),
+		Runtime:         "llamacpp",
+		Role:            "reranking",
+		Variant:         "Q4_K_M",
+		InputModalities: []string{"text", "image"},
+		SHA256:          "85c048fb57f2880049630fc056503f7171f9c286467e8c4f3b2246b2730a2234",
+		Companions: []Companion{{
+			Filename:   qwenVLRerankerProjector,
+			TargetPath: filepath.Join(modelRoot, "llamacpp", "reranking", qwenVLRerankerProjector),
+			SHA256:     "c3a81543f73f754bdad60f5d777dbe6bbcfa54009d1517825ed6acf03f4d5e58",
+		}},
 	})
 	catalog.add(Entry{
 		ID:              "julia-1-gguf",
@@ -286,7 +320,6 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		Runtime:    "litert",
 		Role:       "main",
 		Variant:    "E2B",
-		Required:   true,
 		SHA256:     "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
 	})
 	catalog.add(Entry{
@@ -326,8 +359,8 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 		InputModalities: []string{"text", "image", "audio", "video"},
 		SHA256:          "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135",
 		Companions: []Companion{{
-			Filename:   "mmproj-embeddinggemma-2-Q8_0.gguf",
-			TargetPath: filepath.Join(modelRoot, "llamacpp", "embedding", "mmproj-embeddinggemma-2-Q8_0.gguf"),
+			Filename:   embeddingGemma2Projector,
+			TargetPath: filepath.Join(modelRoot, "llamacpp", "embedding", embeddingGemma2Projector),
 			SHA256:     "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8",
 		}},
 	})
@@ -346,6 +379,20 @@ func NewDefault(modelRoot string, options ...Option) *Catalog {
 	})
 	catalog.refresh()
 	return catalog
+}
+
+// GGUFProjectorFilename identifies catalog GGUF models that require a companion projector.
+func GGUFProjectorFilename(modelID string) string {
+	switch modelID {
+	case "embeddinggemma2-gguf":
+		return embeddingGemma2Projector
+	case Qwen3VLEmbeddingID:
+		return qwenVLEmbeddingProjector
+	case Qwen3VLRerankerID:
+		return qwenVLRerankerProjector
+	default:
+		return ""
+	}
 }
 
 func DefaultSetupModelIDs() []string {

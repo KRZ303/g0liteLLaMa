@@ -1296,8 +1296,8 @@ func TestWebSocketAPIRequestListsModelCatalog(t *testing.T) {
 	if err := json.Unmarshal(body, &response); err != nil {
 		t.Fatalf("decode models response: %v", err)
 	}
-	if len(response.Models) != 12 {
-		t.Fatalf("models = %d, want 12", len(response.Models))
+	if len(response.Models) != 14 {
+		t.Fatalf("models = %d, want 14", len(response.Models))
 	}
 	assertOptionalJuliaModel(t, response.Models)
 }

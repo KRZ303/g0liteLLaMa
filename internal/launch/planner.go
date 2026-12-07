@@ -391,12 +391,14 @@ func BuildPlan(input PlanInput) (Plan, error) {
 		spec.Verbose = boolEnabled(value)
 	}
 	argv := BuildArgv(spec, selection, deviceID)
-	if selection.Runtime == RuntimeLlamaCPP && entry.ID == "embeddinggemma2-gguf" {
-		const projector = "mmproj-embeddinggemma-2-Q8_0.gguf"
+	if projector := catalog.GGUFProjectorFilename(entry.ID); selection.Runtime == RuntimeLlamaCPP && projector != "" {
 		if len(entry.Companions) != 1 || entry.Companions[0].Filename != projector || entry.Companions[0].TargetPath != filepath.Join(filepath.Dir(entry.TargetPath), projector) {
-			return Plan{}, fmt.Errorf("EmbeddingGemma 2 model %q has no valid projector", entry.ID)
+			return Plan{}, fmt.Errorf("model %q has no valid projector", entry.ID)
 		}
-		argv = append(argv, "--mmproj", entry.Companions[0].TargetPath, "--video-fps", "1")
+		argv = append(argv, "--mmproj", entry.Companions[0].TargetPath)
+		if selection.Role == RoleEmbedding {
+			argv = append(argv, "--video-fps", "1")
+		}
 		if selection.Backend == "cpu" {
 			argv = append(argv, "--n-gpu-layers", "0", "--no-mmproj-offload")
 		}

@@ -1,4 +1,4 @@
-import { useMutationState } from '@tanstack/react-query';
+import { useMutationState, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import {
-  deleteModel, downloadModel, formatBytes, libraryModelDownloads, libraryModelState, modelDownloadFailure, modelDownloadTaskId,
+  deleteModel, dismissModelSuggestion, downloadModel, formatBytes, libraryModelDownloads, libraryModelState, modelDownloadFailure, modelDownloadTaskId,
   modelFailureReason, modelMatches, modelNoteDeadline, modelRunners, modelStates, modelTaskPath, modelVerificationWarning,
   resourceTask, type TaskMutation,
 } from '@/features/resources/resources';
@@ -20,6 +20,7 @@ import type { Model, Runner, Task } from '@/lib/workspace';
 import { ConfirmDialog, feedbackError, InlineError, TaskProgress, trackTaskNotice, useFeedbackMutation } from './feedback';
 import { LibraryCancel, useLibraryTask } from './LibraryFeedback';
 import { HuggingFaceTransfers } from './LibraryHuggingFace';
+import { refreshAfterLocalChange } from './queries';
 import { SectionHeading } from './SectionHeading';
 
 const downloadKey = ['library-model-download'] as const;
@@ -50,12 +51,14 @@ interface ModelRowState {
   huggingFace: boolean;
 }
 
-function ModelRow({ api, row, runners, start, inventory }: {
+function ModelRow({ api, row, runners, start, inventory, dismissing, dismiss }: {
   api: ApiClient;
   row: ModelRowState;
   runners?: readonly Runner[];
   start: () => void;
   inventory: boolean;
+  dismissing: boolean;
+  dismiss?: (trigger: HTMLButtonElement) => void;
 }) {
   const { model, task, taskId, pending, error, huggingFace } = row;
   const name = model.filename || model.id;
@@ -109,11 +112,15 @@ function ModelRow({ api, row, runners, start, inventory }: {
       {state !== 'downloading' && <FinishedNote task={progress.task} />}
     </TableCell>
     <TableCell className="text-right">
-      {state === 'downloading' ? <LibraryCancel progress={progress} /> : state === 'present' ? managedFile(model) && (
-        <ConfirmDialog open={confirmOpen} onOpenChange={setConfirmOpen} title={`Delete ${name}?`}
-          confirm="Delete model" effect={deleteEffect || 'Delete the managed model artifact.'} onConfirm={() => remove.mutateAsync()}
-          trigger={<Button variant="outline" size="sm" className="text-destructive" disabled={!runners || remove.isPending}>Delete</Button>} />
-      ) : <Button variant="outline" size="sm" onClick={start}>{status.action}</Button>}
+      <div className="flex flex-wrap justify-end gap-1">
+        {state === 'downloading' ? <LibraryCancel progress={progress} /> : state === 'present' ? managedFile(model) && (
+          <ConfirmDialog open={confirmOpen} onOpenChange={setConfirmOpen} title={`Delete ${name}?`}
+            confirm="Delete model" effect={deleteEffect || 'Delete the managed model artifact.'} onConfirm={() => remove.mutateAsync()}
+            trigger={<Button variant="outline" size="sm" className="text-destructive" disabled={!runners || remove.isPending || dismissing}>Delete</Button>} />
+        ) : <Button variant="outline" size="sm" disabled={dismissing} onClick={start}>{status.action}</Button>}
+        {dismiss && <Button variant="ghost" size="sm" aria-label={`Dismiss suggestion for ${name}`}
+          disabled={dismissing || remove.isPending} focusableWhenDisabled onClick={(event) => dismiss(event.currentTarget)}>Dismiss</Button>}
+      </div>
     </TableCell>
   </TableRow>;
 }
@@ -138,6 +145,8 @@ export function LibraryModels({ api, showInventory, inventory, suggestions, mode
   const [runtime, setRuntime] = useState('all');
   const [state, setState] = useState('all');
   const starting = useRef(new Set<string>());
+  const suggestionsSection = useRef<HTMLElement>(null);
+  const queryClient = useQueryClient();
   const transfers = useMutationState({
     filters: { mutationKey: downloadKey, exact: true },
     select: ({ state }) => ({
@@ -151,6 +160,18 @@ export function LibraryModels({ api, showInventory, inventory, suggestions, mode
     request: ({ id }: { id: string; huggingFace: boolean }) => downloadModel(api, id, nextcloudURL),
     object: ({ id }) => suggestions.find((model) => model.id === id)?.filename || id,
     success: 'download accepted.', failure: 'download could not start.', change: 'taskStarted', mutationKey: downloadKey,
+  });
+  const dismiss = useFeedbackMutation({
+    request: async ({ model, trigger }: { model: Model; trigger: HTMLButtonElement }) => {
+      const hadFocus = document.activeElement === trigger;
+      await dismissModelSuggestion(api, model.id);
+      await refreshAfterLocalChange(queryClient, 'modelDismiss');
+      if (hadFocus && (document.activeElement === trigger || document.activeElement === document.body)) {
+        suggestionsSection.current?.focus();
+      }
+    },
+    object: ({ model }) => model.filename || model.id,
+    success: 'suggestion dismissed.', failure: 'suggestion could not be dismissed.',
   });
   const byID = new Map(transfers.flatMap((transfer) => transfer.variables ? [[transfer.variables.id, transfer] as const] : []));
   function modelRow(model: Model): ModelRowState {
@@ -192,11 +213,12 @@ export function LibraryModels({ api, showInventory, inventory, suggestions, mode
           <SectionHeading>Recommended models</SectionHeading>
           <p className="text-secondary-text">{missing.length} {missing.length === 1 ? 'model' : 'models'} missing</p>
         </div>
-        <Button disabled={!recommended.length} onClick={() => recommended.forEach(start)}>Download recommended</Button>
+        <Button disabled={!recommended.length || dismiss.isPending} onClick={() => recommended.forEach(start)}>Download recommended</Button>
       </section>}
       {showInventory && inventoryError && <InlineError message="The models folder could not be fully scanned." detail={inventoryError} />}
-      <section className="grid grid-cols-1 gap-3" aria-label={showInventory ? 'Local models' : 'Suggested models'}>
-        <div className="flex flex-wrap items-end gap-3" aria-label="Model filters">
+      <section className="grid grid-cols-1 gap-3" aria-label={showInventory ? 'Local models' : 'Suggested models'}
+        ref={showInventory ? undefined : suggestionsSection} tabIndex={showInventory ? undefined : -1}>
+        {(showInventory || suggestions.length > 0) && <div className="flex flex-wrap items-end gap-3" aria-label="Model filters">
           <Field className="min-w-48 flex-2"><FieldLabel htmlFor="model-find">Find</FieldLabel><Input id="model-find" value={find} onChange={(event) => setFind(event.currentTarget.value)} placeholder="Model, path, repository" /></Field>
           <Field className="min-w-28 flex-1"><FieldLabel htmlFor="model-role">Role</FieldLabel><NativeSelect className="w-full" id="model-role" value={role} onChange={(event) => setRole(event.currentTarget.value)}>
             <option value="all">All roles</option>
@@ -208,19 +230,21 @@ export function LibraryModels({ api, showInventory, inventory, suggestions, mode
           {!showInventory && <Field className="min-w-28 flex-1"><FieldLabel htmlFor="model-state">State</FieldLabel><NativeSelect className="w-full" id="model-state" value={state} onChange={(event) => setState(event.currentTarget.value)}>
             <option value="all">All states</option>{Object.entries(modelStates).map(([value, { label }]) => <option key={value} value={value}>{label}</option>)}
           </NativeSelect></Field>}
-        </div>
+        </div>}
         {runners === undefined && rows.some(({ model }) => model.state === 'present' && managedFile(model)) &&
           <p role="status" className="text-secondary-text">Delete is unavailable until runner assignments load.</p>}
         {visible.length ? <Table className="table-fixed wrap-anywhere" aria-label={showInventory ? 'Model inventory' : 'Model suggestions'}>
           <TableHeader><TableRow className="border-(--hairline)"><TableHead>Model</TableHead><TableHead className="w-24">Role</TableHead><TableHead className="w-24">Runtime</TableHead>
-            <TableHead className="w-24">Size</TableHead><TableHead className="w-1/4">State</TableHead><TableHead className="w-28 text-right">Action</TableHead></TableRow></TableHeader>
+            <TableHead className="w-24">Size</TableHead><TableHead className="w-1/4">State</TableHead>
+            <TableHead className={showInventory ? 'w-28 text-right' : 'w-44 text-right'}>Actions</TableHead></TableRow></TableHeader>
           <TableBody>{visible.map((row) => <ModelRow key={row.model.id} api={api} row={row} runners={runners}
-            inventory={showInventory} start={() => start(row.model.id)} />)}</TableBody>
+            inventory={showInventory} start={() => start(row.model.id)} dismissing={!showInventory && dismiss.isPending}
+            dismiss={showInventory ? undefined : (trigger) => dismiss.mutate({ model: row.model, trigger })} />)}</TableBody>
         </Table> : !(showInventory && inventoryError && inventory.length === 0) && <p className="text-secondary-text">{showInventory && inventory.length === 0
           ? 'No model files are present in this folder.'
-          : 'No models match these filters.'}</p>}
+          : !showInventory && suggestions.length === 0 ? 'No model suggestions.' : 'No models match these filters.'}</p>}
       </section>
-      {!showInventory && <Collapsible className="grid grid-cols-1 gap-2 border-t border-(--hairline) pt-3">
+      {!showInventory && suggestions.length > 0 && <Collapsible className="grid grid-cols-1 gap-2 border-t border-(--hairline) pt-3">
         <CollapsibleTrigger render={<Button variant="ghost" />} className="w-full justify-between">
           <span>Download source · {nextcloudURL.trim() ? 'Nextcloud public share' : 'Hugging Face'}</span>
           <ChevronDown data-icon="inline-end" aria-hidden="true" />

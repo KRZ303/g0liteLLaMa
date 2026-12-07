@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"g0litellama/internal/catalog"
 )
 
 func TestPerfectRankingForEveryRole(t *testing.T) {
@@ -51,6 +53,8 @@ func TestEmbeddingModesSendExactDocumentsAndQueries(t *testing.T) {
 	}{
 		{name: "Qwen plain", modelID: "qwen3-embedding-q8-mungert", format: "plain", wantFamily: "qwen"},
 		{name: "Gemma plain", modelID: "embeddinggemma2-gguf", format: "plain", wantFamily: "gemma"},
+		{name: "Qwen VL plain", modelID: catalog.Qwen3VLEmbeddingID, format: "plain", wantFamily: "qwen"},
+		{name: "Qwen VL retrieval", modelID: catalog.Qwen3VLEmbeddingID, format: "retrieval", wantFamily: "qwen"},
 		{name: "unknown defaults to plain", modelID: "local-model", wantFamily: "unknown"},
 		{
 			name: "Qwen retrieval", modelID: "qwen3-embedding-q8-mungert", format: "retrieval", wantFamily: "qwen",
@@ -67,6 +71,15 @@ func TestEmbeddingModesSendExactDocumentsAndQueries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var posted [][]string
+			var vector []float64
+			if tc.modelID == catalog.Qwen3VLEmbeddingID {
+				vector = make([]float64, 2048)
+				for i := range vector {
+					vector[i] = -0.0034256055027246475
+				}
+			} else {
+				vector = []float64{1}
+			}
 			client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 				var request struct {
 					Input []string
@@ -77,7 +90,7 @@ func TestEmbeddingModesSendExactDocumentsAndQueries(t *testing.T) {
 				posted = append(posted, request.Input)
 				data := make([]map[string]any, len(request.Input))
 				for i := range data {
-					data[i] = map[string]any{"index": i, "embedding": []float64{1}}
+					data[i] = map[string]any{"index": i, "embedding": vector}
 				}
 				response := httptest.NewRecorder()
 				_ = json.NewEncoder(response).Encode(map[string]any{"data": data})
@@ -98,19 +111,32 @@ func TestEmbeddingModesSendExactDocumentsAndQueries(t *testing.T) {
 			if report.Format != wantFormat || report.ModelFamily != tc.wantFamily {
 				t.Fatalf("report format and model family = %q, %q", report.Format, report.ModelFamily)
 			}
-			if len(posted) != QueryCount+1 {
+			documentBatches := 1
+			if tc.modelID == catalog.Qwen3VLEmbeddingID {
+				documentBatches = 2
+			}
+			if len(posted) != QueryCount+documentBatches {
 				t.Fatalf("request count = %d", len(posted))
 			}
 			wantDocuments := make([]string, len(documents))
-			for i, passage := range documents {
-				wantDocuments[i] = tc.documentPrefix + passage.Text
+			documentPrefix, queryPrefix, suffix := tc.documentPrefix, tc.queryPrefix, ""
+			if tc.modelID == catalog.Qwen3VLEmbeddingID {
+				documentPrefix = "<|im_start|>system\nRepresent the user's input.<|im_end|>\n<|im_start|>user\n"
+				queryPrefix = documentPrefix
+				if tc.format == "retrieval" {
+					queryPrefix = "<|im_start|>system\nGiven a search query, retrieve relevant passages that answer the query<|im_end|>\n<|im_start|>user\n"
+				}
+				suffix = "<|im_end|>\n<|im_start|>assistant\n"
 			}
-			if actual := posted[0]; !slices.Equal(actual, wantDocuments) {
+			for i, passage := range documents {
+				wantDocuments[i] = documentPrefix + passage.Text + suffix
+			}
+			if actual := slices.Concat(posted[:documentBatches]...); !slices.Equal(actual, wantDocuments) {
 				t.Fatalf("document input = %q, want %q", actual, wantDocuments)
 			}
 			for i, query := range queries {
-				want := []string{tc.queryPrefix + query.Text}
-				if actual := posted[i+1]; !slices.Equal(actual, want) {
+				want := []string{queryPrefix + query.Text + suffix}
+				if actual := posted[i+documentBatches]; !slices.Equal(actual, want) {
 					t.Fatalf("query input = %q, want %q", actual, want)
 				}
 			}

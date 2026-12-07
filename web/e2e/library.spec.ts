@@ -12,6 +12,7 @@ const candidate = (card: Locator, name: string) => card.getByRole('article', { n
 const backend = (card: Locator, name: string) => card.getByRole('article', { name: `${name} backend`, exact: true });
 const modelRow = (page: Page, name: string) => page.getByRole('row').filter({ has: page.getByText(name, { exact: true }) });
 const suggestions = (page: Page) => page.getByRole('tab', { name: 'Suggestions', exact: true });
+const dismissSuggestion = (row: Locator, filename: string) => button(row, `Dismiss suggestion for ${filename}`);
 
 const onlineModel = {
   id: 'fixture-main', filename: 'Fixture Main.gguf', repo: 'fixture/main', runtime: 'litert', role: 'main',
@@ -481,7 +482,7 @@ test('downloads only missing defaults and keeps model state, source, and delete 
   await expect(recommended).toContainText('2 models missing');
   for (const [row, state, action] of [[ready, 'Downloaded', 'Delete'], [embedding, 'Not downloaded', 'Download'], [failure, 'Failed', 'Retry']] as const) {
     await expect(row.getByText(state, { exact: true })).toBeVisible();
-    await expect(row.getByRole('button')).toHaveCount(1);
+    await expect(row.getByRole('button', { name: /^Dismiss suggestion for / })).toBeEnabled();
     await expect(button(row, action)).toBeEnabled();
   }
   await expect(ready).toContainText('1.0 GiB');
@@ -512,7 +513,7 @@ test('downloads only missing defaults and keeps model state, source, and delete 
   for (const row of [embedding, reranking]) {
     await expect(row.getByText('Downloading', { exact: true })).toBeVisible();
     await expect(row.getByRole('progressbar')).toHaveAttribute('value', '42');
-    await expect(row.getByRole('button')).toHaveCount(1);
+    await expect(row.getByRole('button', { name: /^Dismiss suggestion for / })).toBeEnabled();
     await expect(button(row, 'Cancel')).toBeEnabled();
   }
   expect(downloads).toHaveLength(2);
@@ -570,6 +571,92 @@ test('downloads only missing defaults and keeps model state, source, and delete 
   await button(failure, 'Cancel').click();
   expect((await cancelled).ok()).toBe(true);
   await expect(button(failure, 'Retry')).toBeEnabled();
+});
+
+test('dismisses a downloading suggestion and keeps its transfer in Activity', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const filename = 'Qwen3.5-0.8B-UD-Q8_K_XL.gguf';
+  const taskId = 'download-during-dismissal';
+  const statePath = 'models.qwen35-08b-gguf.download';
+  const message = 'Downloading the fixture for active dismissal';
+  await task(page, core.origin, taskId, 'modelDownload', statePath, message);
+  try {
+    const mutations: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() !== 'GET' && request.url().startsWith(native(core.origin, '/'))) {
+        mutations.push(new URL(request.url()).pathname);
+      }
+    });
+    await page.goto(`${core.origin}/library/suggestions`);
+    const row = modelRow(page, filename);
+    await expect(row.getByText('Downloading', { exact: true })).toBeVisible();
+    await expect(button(row, 'Cancel')).toBeEnabled();
+    await dismissSuggestion(row, filename).click();
+    await expect(row).toHaveCount(0);
+    await expect(page.getByText(`${filename} suggestion dismissed.`, { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: /^Activity\b/ }).click();
+    const activeTransfer = page.getByRole('article', { name: `modelDownload: ${statePath}`, exact: true });
+    await expect(activeTransfer.getByText('running', { exact: true })).toBeVisible();
+    await expect(activeTransfer.getByText(`42% · ${message}`, { exact: true })).toBeVisible();
+    await expect(button(activeTransfer, 'Cancel')).toBeEnabled();
+    expect(mutations.filter((path) => path.startsWith(`${prefix}/models/`) || path.endsWith('/cancel')))
+      .toEqual([`${prefix}/models/dismiss`]);
+  } finally {
+    await action(page, core.origin, 'task:complete', { taskId, summary: 'Fixture transfer finished' });
+  }
+});
+
+test('dismisses optional Qwen suggestions across a core restart and keeps the model files', async ({ page, core }) => {
+  await page.setViewportSize({ width: 1512, height: 900 });
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const embedding = 'Qwen3-VL-Embedding-2B-Q4_K_M.gguf';
+  const reranker = 'Qwen3-VL-Reranker-2B-Q4_K_M.gguf';
+  const projector = 'mmproj-Qwen3-VL-Reranker-2B-F16.gguf';
+  const folder = join(core.home, '.g0liteLLaMa', 'models', 'llamacpp', 'reranking');
+  await mkdir(folder, { recursive: true });
+  const files = [join(folder, reranker), join(folder, projector)];
+  try {
+    for (const path of files) await writeFile(path, 'fixture model artifact', { flag: 'wx' });
+    await page.goto(`${core.origin}/library/suggestions`);
+    const region = page.getByRole('region', { name: 'Suggested models', exact: true });
+    const embeddingRow = modelRow(page, embedding);
+    const rerankerRow = modelRow(page, reranker);
+    await expect(embeddingRow.getByRole('cell', { name: 'Embedding', exact: true })).toBeVisible();
+    await expect(button(embeddingRow, 'Download')).toBeEnabled();
+    await expect(rerankerRow.getByRole('cell', { name: 'Reranking', exact: true })).toBeVisible();
+    await expect(rerankerRow.getByText('Downloaded', { exact: true })).toBeVisible();
+    await expectNoHorizontalOverflow(page, 'Suggestions with dismissal controls');
+    await page.getByLabel('Find', { exact: true }).fill('qwen3-vl');
+    await capture(page, 'dismiss-model-suggestions.png');
+    await dismissSuggestion(embeddingRow, embedding).focus();
+    await page.keyboard.press('Enter');
+    await expect(embeddingRow).toHaveCount(0);
+    await expect(region).toBeFocused();
+    await expect(page.getByText(`${embedding} suggestion dismissed.`, { exact: true })).toBeVisible();
+    await capture(page, 'dismissed-qwen-embedding.png');
+    await dismissSuggestion(rerankerRow, reranker).click();
+    await expect(rerankerRow).toHaveCount(0);
+    await tab(page, 'Models').click();
+    await expect(rerankerRow.getByText('On disk', { exact: true })).toBeVisible();
+    expect(pageErrors).toEqual([]);
+    await expect(dismissSuggestion(rerankerRow, reranker)).toHaveCount(0);
+    await rerankerRow.getByText('2 files', { exact: true }).click();
+    await expect(rerankerRow.getByText(new RegExp(projector))).toBeVisible();
+
+    await core.restart();
+    await seedBrowserSession(page, core.origin, core.credentials);
+    await page.goto(`${core.origin}/library/suggestions`);
+    await expect(page.getByRole('table', { name: 'Model suggestions', exact: true })).toBeVisible();
+    await expect(embeddingRow).toHaveCount(0);
+    await expect(rerankerRow).toHaveCount(0);
+    await tab(page, 'Models').click();
+    await expect(rerankerRow.getByText('On disk', { exact: true })).toBeVisible();
+  } finally {
+    await Promise.all(files.map((path) => rm(path, { force: true })));
+  }
 });
 
 test('shows inventory error details and marks a complete mismatched model as on disk', async ({ page, core }) => {

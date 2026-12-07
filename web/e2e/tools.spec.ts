@@ -212,18 +212,22 @@ test('embeds text and an image on a degraded runner, copies JSON, and keeps both
   expect(pageErrors).toEqual([]);
 });
 
-test('Embeddings rejects unsupported files, accepts the same file again, and reports a 502 response', async ({ page, core }) => {
+test('Qwen VL Embeddings rejects audio, accepts the same image again, and reports a 502 response', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
-  await routeRunners(page, core.origin, () => [image]);
+  const qwen = { ...image, modelId: 'qwen3-vl-embedding-2b-gguf' };
+  await routeRunners(page, core.origin, () => [qwen]);
   await page.route(native(core.origin, '/models'), (route) => route.fulfill({ json: { models: [
-    { id: image.modelId, runtime: image.runtime, role: image.role, state: 'present', inputModalities: ['text', 'image', 'audio', 'video'] },
+    { id: qwen.modelId, runtime: qwen.runtime, role: qwen.role, state: 'present', inputModalities: ['text', 'image', 'video'] },
   ] } }));
   const error = 'Fixture encoder is unavailable.';
-  const embeddingsPath = native(core.origin, `/runners/${image.id}/embeddings`);
+  const embeddingsPath = native(core.origin, `/runners/${qwen.id}/embeddings`);
   await page.route(embeddingsPath, (route) => route.fulfill({ status: 502, json: { error: { message: error } } }));
   await page.goto(`${core.origin}/tools/embeddings`);
   await expect(button(page, 'Add files')).toBeEnabled();
   const input = page.getByLabel('Embedding files', { exact: true });
+  await expect(input).toHaveAttribute('accept', 'image/png,image/jpeg,video/mp4');
+  await input.setInputFiles({ name: 'unsupported.wav', mimeType: 'audio/wav', buffer: Buffer.from('wav') });
+  await expect(page.getByRole('alert')).toContainText('unsupported.wav: the selected model does not support audio input.');
   await input.setInputFiles({ name: 'unsupported.webp', mimeType: 'image/webp', buffer: Buffer.from('webp') });
   await expect(page.getByRole('alert')).toContainText('unsupported.webp: use PNG, JPEG, WAV, or MP4 files.');
   await expect(input).toHaveValue('');

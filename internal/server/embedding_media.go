@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 
+	"g0litellama/internal/catalog"
 	"g0litellama/internal/proxy"
 )
 
@@ -40,11 +41,19 @@ type embeddingMediaInput struct {
 	Content []embeddingMediaPart `json:"content"`
 }
 
-// Text and token requests keep their existing wire representation.
 func normalizeEmbeddingRequest(body []byte, contentType string, target proxy.Target) ([]byte, *ActionAPIError) {
 	var request map[string]json.RawMessage
 	if json.Unmarshal(body, &request) != nil {
 		return body, nil
+	}
+	qwenVL := target.Managed && target.Runtime == "llamacpp" && target.ModelID == catalog.Qwen3VLEmbeddingID
+	if qwenVL {
+		if _, ok := request["input"]; !ok {
+			return nil, badActionRequest("Qwen3-VL embeddings require input")
+		}
+		if raw, ok := request["dimensions"]; ok && string(raw) != "2048" {
+			return nil, badActionRequest("Qwen3-VL llama.cpp embeddings require 2048 dimensions")
+		}
 	}
 	if raw, ok := request["dimensions"]; ok && target.Managed && target.Runtime == "llamacpp" && target.ModelID == "embeddinggemma2-gguf" {
 		var dimensions int
@@ -53,6 +62,9 @@ func normalizeEmbeddingRequest(body []byte, contentType string, target proxy.Tar
 		}
 	}
 	if !embeddingInputHasObjects(request["input"]) {
+		if qwenVL {
+			return normalizeQwenVLEmbeddingText(body, request)
+		}
 		return body, nil
 	}
 	mediaType, _, err := mime.ParseMediaType(contentType)
@@ -61,8 +73,8 @@ func normalizeEmbeddingRequest(body []byte, contentType string, target proxy.Tar
 	}
 	nativeLiteRT := target.Runtime == "litert" && (target.ModelID == "embeddinggemma2-litert" ||
 		target.ModelID == "embeddinggemma2-270m-litert" || target.ModelID == "embeddinggemma2-440m-litert")
-	if !target.Managed || !(nativeLiteRT || target.Runtime == "llamacpp" && target.ModelID == "embeddinggemma2-gguf") {
-		return nil, badActionRequest("canonical embedding content requires a managed EmbeddingGemma 2 model")
+	if !target.Managed || !(qwenVL || nativeLiteRT || target.Runtime == "llamacpp" && target.ModelID == "embeddinggemma2-gguf") {
+		return nil, badActionRequest("canonical embedding content requires a supported managed embedding model")
 	}
 	modelAdded := false
 	if raw, ok := request["model"]; ok {
@@ -98,6 +110,17 @@ func normalizeEmbeddingRequest(body []byte, contentType string, target proxy.Tar
 			}
 		}
 	}
+	if qwenVL {
+		prefix, suffix := catalog.Qwen3VLEmbeddingPrefix(""), catalog.Qwen3VLEmbeddingSuffix
+		for i := range inputs {
+			parts := []embeddingMediaPart{{Type: "text", Text: &prefix}}
+			parts = append(parts, inputs[i].Content...)
+			inputs[i].Content = append(parts, embeddingMediaPart{Type: "text", Text: &suffix})
+		}
+		request["input"], _ = json.Marshal(inputs)
+		normalized, _ := json.Marshal(request)
+		return normalized, nil
+	}
 	if target.Runtime == "llamacpp" {
 		if !modelAdded {
 			return body, nil
@@ -110,6 +133,34 @@ func normalizeEmbeddingRequest(body []byte, contentType string, target proxy.Tar
 		grouped[i] = input.Content
 	}
 	request["input"], _ = json.Marshal(grouped)
+	normalized, _ := json.Marshal(request)
+	return normalized, nil
+}
+
+func normalizeQwenVLEmbeddingText(body []byte, request map[string]json.RawMessage) ([]byte, *ActionAPIError) {
+	raw := request["input"]
+	single := len(raw) > 0 && raw[0] == '"'
+	var inputs []string
+	if single {
+		inputs = make([]string, 1)
+		if json.Unmarshal(raw, &inputs[0]) != nil {
+			return body, nil
+		}
+	} else if json.Unmarshal(raw, &inputs) != nil || len(inputs) == 0 {
+		return body, nil // Token inputs already carry their prompt formatting.
+	}
+	prefix := catalog.Qwen3VLEmbeddingPrefix("")
+	for i, input := range inputs {
+		if strings.TrimSpace(input) == "" {
+			return nil, badActionRequest("Qwen3-VL embedding text must not be empty or blank")
+		}
+		inputs[i] = prefix + input + catalog.Qwen3VLEmbeddingSuffix
+	}
+	if single {
+		request["input"], _ = json.Marshal(inputs[0])
+	} else {
+		request["input"], _ = json.Marshal(inputs)
+	}
 	normalized, _ := json.Marshal(request)
 	return normalized, nil
 }
@@ -152,11 +203,11 @@ func validateEmbeddingMediaPart(part embeddingMediaPart, target proxy.Target, de
 		if target.ModelID == "embeddinggemma2-270m-litert" {
 			return badActionRequest("EmbeddingGemma 2 270M does not support images")
 		}
-		mediaType, encoded = inlineMediaDataURL(part.ImageURL.URL)
-		if mediaType != "image/png" && mediaType != "image/jpeg" {
-			return badActionRequest("embedding images require inline PNG or JPEG base64 data")
-		}
+		return validateInlineImage(part.ImageURL.URL, decodedBytes)
 	case part.Type == "input_audio" && part.InputAudio != nil:
+		if target.ModelID == catalog.Qwen3VLEmbeddingID {
+			return badActionRequest("Qwen3-VL embeddings do not support audio")
+		}
 		if target.ModelID == "embeddinggemma2-270m-litert" || target.ModelID == "embeddinggemma2-440m-litert" {
 			return badActionRequest("the selected EmbeddingGemma 2 model does not support audio")
 		}
@@ -175,6 +226,18 @@ func validateEmbeddingMediaPart(part embeddingMediaPart, target proxy.Target, de
 	default:
 		return badActionRequest("unsupported embedding content part")
 	}
+	return validateInlineMedia(mediaType, encoded, decodedBytes)
+}
+
+func validateInlineImage(url string, decodedBytes *int) *ActionAPIError {
+	mediaType, encoded := inlineMediaDataURL(url)
+	if mediaType != "image/png" && mediaType != "image/jpeg" {
+		return badActionRequest("images require inline PNG or JPEG base64 data")
+	}
+	return validateInlineMedia(mediaType, encoded, decodedBytes)
+}
+
+func validateInlineMedia(mediaType string, encoded string, decodedBytes *int) *ActionAPIError {
 	if encoded == "" || strings.ContainsAny(encoded, " \t\r\n") {
 		return badActionRequest("embedding media must contain nonempty strict base64 data")
 	}

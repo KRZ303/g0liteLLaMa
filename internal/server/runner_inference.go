@@ -49,6 +49,8 @@ func (s *Server) handleRunnerInference(w http.ResponseWriter, r *http.Request, k
 		return
 	}
 	var body []byte
+	target := proxy.Target{Runtime: runner.Runtime, ModelID: runner.ModelID, Managed: runner.Launch}
+	qwenVLRerank := kind == control.RunnerInferenceRerank && runner.Role == "reranking" && isManagedQwenVLReranker(target)
 	if kind == control.RunnerInferenceEmbeddings {
 		var bodyErr *ActionAPIError
 		body, bodyErr = readEmbeddingRequestBody(w, r)
@@ -56,9 +58,7 @@ func (s *Server) handleRunnerInference(w http.ResponseWriter, r *http.Request, k
 			WriteActionAPIError(w, bodyErr)
 			return
 		}
-		body, bodyErr = normalizeEmbeddingRequest(body, r.Header.Get("Content-Type"), proxy.Target{
-			Runtime: runner.Runtime, ModelID: runner.ModelID, Managed: runner.Launch,
-		})
+		body, bodyErr = normalizeEmbeddingRequest(body, r.Header.Get("Content-Type"), target)
 		if bodyErr != nil {
 			WriteActionAPIError(w, bodyErr)
 			return
@@ -73,6 +73,14 @@ func (s *Server) handleRunnerInference(w http.ResponseWriter, r *http.Request, k
 		}
 		WriteActionAPIError(w, actionAPIError(status, err.Error()))
 		return
+	}
+	if qwenVLRerank {
+		var bodyErr *ActionAPIError
+		body, bodyErr = normalizeQwenVLRerankRequest(body, r.Header.Get("Content-Type"))
+		if bodyErr != nil {
+			WriteActionAPIError(w, bodyErr)
+			return
+		}
 	}
 	if kind == control.RunnerInferenceChat && strings.EqualFold(runner.Runtime, "litert") {
 		body, err = mapLiteRTChatRequest(body)
@@ -93,7 +101,7 @@ func (s *Server) handleRunnerInference(w http.ResponseWriter, r *http.Request, k
 	}
 	_ = json.Unmarshal(body, &options)
 
-	if kind == control.RunnerInferenceRerank {
+	if kind == control.RunnerInferenceRerank && !qwenVLRerank {
 		var request rerankRequest
 		if err := json.Unmarshal(body, &request); err != nil {
 			WriteActionAPIError(w, badActionRequest("decode rerank request"))

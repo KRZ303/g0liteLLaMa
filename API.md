@@ -331,13 +331,15 @@ input used, including BOS and EOS. `GET /v1/models` lists the runner's model
 ID. LiteRT has no `/v1/rerank` route; dedicated LiteRT reranking runners stay
 rejected. The default embedding runner remains llama.cpp.
 
-### EmbeddingGemma 2 media inputs
+<a id="embeddinggemma-2-media-inputs"></a>
+
+### Media embedding inputs
 
 The optional `embeddinggemma2-gguf` model uses llama.cpp b12774 with its Q8 projector and mean pooling.
 Catalog installation downloads and verifies both files.
 The planner owns `--mmproj`, `--pooling mean`, and `--video-fps 1`.
 An explicit CPU plan disables text and projector GPU offload.
-Direct managed GGUF creation without a command returns `400` for this model.
+Direct managed creation of a catalog GGUF with a required projector returns `400` without a launch command.
 Use the catalog launch plan to obtain the required command.
 Explicit manual commands remain the caller's responsibility.
 LiteRT-LM GPU embedding plans also use GPU for each media encoder included in the model.
@@ -352,14 +354,16 @@ LiteRT-LM keeps the vision and audio adapters on CPU.
 | `embeddinggemma2-440m-litert` | Yes | Yes | — | — |
 | `embeddinggemma2-litert` (740M) | Yes | Yes | Yes | — |
 | `embeddinggemma2-gguf` | Yes | Yes | Yes | Yes |
+| `qwen3-vl-embedding-2b-gguf` | Yes | Yes | — | Yes |
 
 Submit media to `POST /v1/embeddings` or a concrete runner's `embeddings` route.
 The global route freezes the managed runner's target, runtime, and model identity together.
 Canonical requests fill an omitted `model` from the selected runner.
 A different canonical `model` returns `400`, including a LiteRT backend suffix.
 The request's `model` field does not select a different runner.
-Canonical media requires a managed EmbeddingGemma 2 runner.
-String-only and token input requests retain their existing upstream behavior.
+Canonical media requires a managed embedding runner from this table.
+The Qwen3-VL embedding model uses last-token pooling and its own F16 vision projector.
+The core applies Qwen’s embedding template to strings and content wrappers. Token inputs keep their supplied formatting.
 
 ```json
 {
@@ -409,10 +413,32 @@ A canonical batch permits at most 16 wrappers and 16 parts per wrapper.
 The existing 16 MiB WebSocket frame cap includes the tunnel envelope and its base64 overhead.
 This frame cap can reject a request that fits direct HTTP.
 Concrete responses remain capped at 1 MiB.
-The new workflow returns 768-dimensional vectors.
+EmbeddingGemma 2 returns 768-dimensional vectors. The Qwen3-VL 2B model returns 2048-dimensional vectors.
 Managed `embeddinggemma2-gguf` requests reject `dimensions` values other than 768 because the pinned upstream silently ignores that parameter.
+Managed `qwen3-vl-embedding-2b-gguf` accepts only `2048` when `dimensions` is set.
 LiteRT retains its upstream dimension behavior.
 These limits do not create persistent indexing or media storage.
+
+### Qwen3-VL reranking inputs
+
+For public `/v1/rerank`, assign the Qwen3-VL runner to the Reranking route.
+Use its concrete runner route to target it independently of that assignment.
+Send a `query` and an array of `documents`. Each item accepts a string or an object containing `text`, `image`, or both.
+Each object field accepts a string or a list of strings. For images, supply inline PNG or JPEG data URLs.
+The managed runner accepts up to 1 MiB of JSON. Omit `top_n` or set it to zero to return all documents.
+Each request permits 16 image evaluations. Each document counts its own images plus every image in the query.
+
+```json
+{
+  "model": "qwen3-vl-reranker-2b-gguf",
+  "query": "Find the red square.",
+  "documents": [
+    {"image": "data:image/png;base64,..."},
+    {"text": "A blue square"}
+  ],
+  "top_n": 1
+}
+```
 
 ### Main-model rerank adapter
 
@@ -422,14 +448,15 @@ main runners while preserving the dedicated reranker route:
 
 - If `model` matches a main runner ID or model ID, that runner is used even if
   it is not the active main route.
-- If `model` is omitted and a dedicated reranking route exists, the request is
-  proxied unchanged to that runner.
+- If `model` is omitted and a dedicated reranking route exists, the core sends the request to that runner.
 - If `model` is omitted and no reranking route exists, the active main runner
   is used.
 - Unknown models and non-POST requests retain normal proxy routing.
 
 Every named registered runner passes through the targeted rerank resolver
-before adapter selection. Non-running runners, and runners with
+before adapter selection. An exact runner ID takes precedence over a shared model ID.
+If the active dedicated reranker has the requested model ID, the resolver selects it ahead of older runners with that model ID.
+Non-running runners, and runners with
 `unknown` or `failed` health, return `503`. External,
 incompatible, or self-recursive runners return `409`. Missing active main
 runners return `404`. These failures use OpenAI error envelopes and do not dial
@@ -439,9 +466,9 @@ eligible dedicated llama.cpp reranker keeps the normal proxy path.
 
 The adapter buffers the request body in the process rather than streaming it,
 so it is capped at 1 MiB like native control requests; an oversized body
-returns an OpenAI-shaped `413` without buffering the request. When a
-dedicated reranking route is selected, an oversized body is passed back to
-the normal proxy path instead of returning `413`. The upstream
+returns an OpenAI-shaped `413` without buffering the request.
+Other dedicated rerankers retain their proxy limits. The managed Qwen3-VL reranker enforces its 1 MiB request limit.
+The upstream
 chat completion uses the same bounded client as targeted runner rerank: a
 two-minute response-header and whole-generation deadline, no redirect
 following, and a 1 MiB response cap.
@@ -533,6 +560,7 @@ Response:
 | `POST` | `/g0litellama/v1/models/huggingface/resolve` | Resolve a Hugging Face model link to a revision and file list. |
 | `POST` | `/g0litellama/v1/models/huggingface/download` | Download selected files from the resolved revision through a cancellable task. |
 | `POST` | `/g0litellama/v1/models/delete` | Delete confirmed catalog model files under the model root. |
+| `POST` | `/g0litellama/v1/models/dismiss` | Hide one built-in suggestion from Library and Setup. |
 | `POST` | `/g0litellama/v1/maintenance/reset` | Confirmed factory reset for app state and backend probe config. |
 | `GET` | `/g0litellama/v1/runtime-installs` | List platform runtime install candidates. |
 | `POST` | `/g0litellama/v1/runtime-installs/{key}/install` | Install or update one managed runtime as a cancellable task. |
@@ -1013,19 +1041,18 @@ accepts `qwen` or `gemma`. The core detects supported catalog model IDs when
 this field is omitted. An unknown family permits plain text. Retrieval requires
 a detected or explicit family. Invalid options return `400` before task creation.
 
-Both formats use the same documents and questions. Plain text sends them
-unchanged. Qwen retrieval keeps documents unchanged and prepends the following
-instruction and newline to each question.
+Both formats use the same documents and questions. For the Qwen3 text embedding models, retrieval format prepends this instruction to each question.
 
 ```text
 Instruct: Given a search query, retrieve relevant passages that answer the query
 Query: {question}
 ```
 
+For Qwen3-VL, both formats use the model's embedding template.
+Retrieval places the task instruction in the query's system prompt. Documents use the model's default system prompt.
 Gemma retrieval sends `title: {title} | text: {passage}` and
 `task: search result | query: {question}`. A missing title uses `none`.
-These options apply to benchmark calls. Public text embedding requests
-preserve the input strings. A LiteRT main reranking benchmark uses `/v1/chat/completions` with
+These formatting options apply to benchmark calls. A LiteRT main reranking benchmark uses `/v1/chat/completions` with
 `reasoning_effort` and `max_completion_tokens`. A dedicated reranking
 benchmark keeps the `/v1/rerank` path. Only one benchmark may run at a time.
 A duplicate start returns `409 benchmark_active`. Accepted work returns `202`:
@@ -1145,10 +1172,11 @@ The core scans the effective model folder recursively. The response includes the
 - `modelFolder` gives the active directory on the core host.
 - If the core cannot read the entire folder, `inventoryError` describes the scan failure.
 - `inventory` lists files in that directory, including models without a compatible runtime.
-- `suggestions` lists the built-in downloads and their installation states.
+- `suggestions` lists the built-in downloads the operator has kept and their installation states.
 - `models` preserves the list for existing Setup and launch clients. It includes compatible local models.
-- `defaultSetupModelIDs` identifies the suggested downloads for first-run Setup.
+- `defaultSetupModelIDs` identifies the first-run recommendations the operator has kept.
 
+Every built-in entry reports `required: false`. Use `defaultSetupModelIDs` to identify the initial recommendations.
 Inventory entries identify their location with `relativePath`.
 Grouped entries list member paths and sizes in `files`.
 An entry can report a `launchUnavailableReason` independently of its presence on disk.
@@ -1171,7 +1199,7 @@ Returns:
       "runtime": "llamacpp",
       "role": "main",
       "variant": "UD-Q8_K_XL",
-      "required": true,
+      "required": false,
       "source": "huggingface",
       "state": "missing",
       "sha256": "0123...",
@@ -1266,6 +1294,20 @@ The optional role defaults to `main`. The endpoint accepts files independently o
 Files from different commits occupy separate directories. Partial selections from different revisions cannot combine into a model.
 It returns `202` with the usual task receipt. Use the task ID to follow progress or cancel the transfer.
 Existing destination files are preserved. Refresh the inventory to see completed files.
+
+### `POST /g0litellama/v1/models/dismiss`
+
+Send a built-in model ID to dismiss its suggestion for this application home.
+
+```json
+{ "id": "qwen3-vl-reranker-2b-gguf" }
+```
+
+Success returns `204` with an empty body, including when the operator already dismissed the suggestion.
+Dismissal persists across restarts. It removes the suggestion from recommended downloads and preserves existing model files and runners.
+The inventory continues to list files on disk. A direct download with the same catalog ID remains available.
+An unknown catalog ID returns `404`. Catalog IDs are case-sensitive.
+Observers receive a `models:dismiss-suggestion` action with the dismissed ID.
 
 ### `POST /g0litellama/v1/models/delete`
 
@@ -1925,6 +1967,7 @@ envelope discriminator rather than a formal payload-local discriminator.
 | `runners:registry-set` | `{ "registry": { "version": 1, "runners": [], "routes": {} } }`; normally system-emitted when runner-controller persistence records durable intent and selected routes. Runner ports must be `1` through `65535`. It can appear in persisted events or SSE; Public `/actions` accepts this type only outside service file ownership. |
 | `projection:refresh` | Internal-only. Public `/actions` dispatch rejects it. Payload: `{ "runners": { "runners": [], "routes": {} }, "models": { "models": [] }, "runtime": { "state": "running" } }` |
 | `backend:override` | Internal-only. Public `/actions` dispatch rejects it. Payload: `{ "runtime": "llamacpp", "backend": "cuda", "override": "disabled", "configRevision": 5 }`; emitted only after the shared override service commits the config write. |
+| `models:dismiss-suggestion` | The dismissal route emits `{ "id": "model-id" }`. Public `/actions` rejects this internal action. |
 
 `proxy:*` actions are normally emitted by the observing proxy, not manually.
 
@@ -1980,7 +2023,7 @@ Returns the current app state projection:
         "targetPath": "models/llamacpp/main/Qwen3.5-0.8B-UD-Q8_K_XL.gguf",
         "runtime": "llamacpp",
         "role": "main",
-        "required": true,
+        "required": false,
         "state": "missing"
       }
     ]
@@ -2113,7 +2156,7 @@ GET /g0litellama/v1/state/chat/sessions/{id}
       "targetPath": "models/llamacpp/main/Qwen3.5-0.8B-UD-Q8_K_XL.gguf",
       "runtime": "llamacpp",
       "role": "main",
-      "required": true,
+      "required": false,
       "state": "missing"
     }
   ]

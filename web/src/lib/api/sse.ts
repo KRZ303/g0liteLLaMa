@@ -259,6 +259,9 @@ export function invalidationTargetsForAction(action: EventAction): string[] {
   if (action.type === 'backend:override') {
     return [`${API_PREFIX}/backend-readiness`, `${API_PREFIX}/launch/discovery`];
   }
+  if (action.type === 'models:dismiss-suggestion') {
+    return [`${API_PREFIX}/models`, `${API_PREFIX}/state/models`];
+  }
   if (action.type === 'runners:registry-set') {
     return [`${API_PREFIX}/state`, `${API_PREFIX}/state/runners`];
   }

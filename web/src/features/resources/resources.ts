@@ -201,6 +201,14 @@ export function downloadModel(api: ApiClient, id: string, nextcloudURL = ''): Pr
   });
 }
 
+export function dismissModelSuggestion(api: ApiClient, id: string): Promise<void> {
+  return api.request('/g0litellama/v1/models/dismiss', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id }),
+  });
+}
+
 export function deleteModel(api: ApiClient, id: string): Promise<{ models: ModelResource[] }> {
   return api.request('/g0litellama/v1/models/delete', {
     method: 'POST',

@@ -33,12 +33,13 @@
     "schema": {"$ref": "#/components/schemas/MediaEmbeddingRequest"},
     "models": {
       "embeddinggemma2-gguf": ["text", "image", "audio", "video"],
+      "qwen3-vl-embedding-2b-gguf": ["text", "image", "video"],
       "embeddinggemma2-litert": ["text", "image", "audio"],
       "embeddinggemma2-270m-litert": ["text"],
       "embeddinggemma2-440m-litert": ["text", "image"]
     },
-    "request": "Canonical input is an ordered list of content wrappers. Each wrapper produces one joint embedding. llama.cpp preserves wrappers; LiteRT converts wrappers into nested content lists. Managed global routes freeze target, runtime, and model identity together. Canonical requests fill an omitted model from the selected runner and reject a different model, including a LiteRT backend suffix. Existing text and token inputs retain upstream behavior.",
-    "formats": "Use a catalog launch plan for managed embeddinggemma2-gguf; direct creation without a command returns 400. Explicit manual commands remain the caller's responsibility. CPU plans disable both text and projector offload. Inline base64 PNG/JPEG images, WAV audio, and MP4 video only. Reject remote and filesystem URLs. Validate MIME, strict base64, and format signatures before runtime decoding. LiteRT video returns 400. llama.cpp video requires FFmpeg and FFprobe, samples one frame per second, and embeds visual frames without automatic soundtrack extraction.",
+    "request": "Canonical input is an ordered list of content wrappers. Each wrapper produces one joint embedding. llama.cpp preserves wrappers; LiteRT converts wrappers into nested content lists. Managed global routes freeze target, runtime, and model identity together. Canonical requests fill an omitted model from the selected runner and reject a different model, including a LiteRT backend suffix. Qwen3-VL uses its embedding template for text and media. Token inputs retain upstream formatting.",
+    "formats": "Use a catalog launch plan for a managed GGUF with a required projector. Direct creation without a command returns 400. Explicit manual commands remain the caller's responsibility. CPU plans disable both text and projector offload. Inline base64 PNG/JPEG images, WAV audio, and MP4 video only. Reject remote and filesystem URLs. Validate MIME, strict base64, and format signatures before runtime decoding. LiteRT video returns 400. llama.cpp video requires FFmpeg and FFprobe, samples one frame per second, and embeds visual frames without automatic soundtrack extraction.",
     "limits": {
       "jsonBytes": 33554432,
       "decodedBytes": 20971520,
@@ -47,7 +48,7 @@
       "webSocketFrameBytes": 16777216,
       "concreteResponseBytes": 1048576
     },
-    "errors": "400 invalid media, unsupported model/runtime or input type for the selected model, or managed embeddinggemma2-gguf dimensions other than 768; 413 body or decoded input limit; 415 unsupported content type. WebSocket frame cap includes envelope and base64 overhead.",
+    "errors": "400 invalid media, unsupported model/runtime or input type for the selected model, or a requested dimension other than 768 for embeddinggemma2-gguf or 2048 for qwen3-vl-embedding-2b-gguf; 413 body or decoded input limit; 415 unsupported content type. WebSocket frame cap includes envelope and base64 overhead.",
     "runtimeLimits": "Model-level context limits do not establish installed package limits. LiteRT keeps the vision/audio adapters on CPU even when their encoders run on GPU. Metadata declares inputs; it does not prove physical capability acceptance. No persistent index or media storage is added."
   },
   "x-g0litellama-web-ui": {
@@ -949,6 +950,35 @@
         }
       }
     },
+    "/g0litellama/v1/models/dismiss": {
+      "post": {
+        "summary": "Dismiss a built-in model suggestion",
+        "description": "Hide a suggestion from Library and Setup across restarts. Installed files and runners remain available.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "type": "string", "minLength": 1 } }
+              },
+              "example": { "id": "qwen3-vl-reranker-2b-gguf" }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "The suggestion is dismissed, including on repeated requests." },
+          "400": { "$ref": "#/components/responses/StructuredError" },
+          "404": { "$ref": "#/components/responses/StructuredError" },
+          "405": { "$ref": "#/components/responses/StructuredError" },
+          "413": { "$ref": "#/components/responses/RequestTooLarge" },
+          "415": { "$ref": "#/components/responses/StructuredError" },
+          "500": { "$ref": "#/components/responses/StructuredError" },
+          "503": { "$ref": "#/components/responses/StructuredError" }
+        }
+      }
+    },
     "/g0litellama/v1/models/delete": {
       "post": {
         "summary": "Delete confirmed catalog model files",
@@ -1383,7 +1413,7 @@
       ],
       "post": {
         "summary": "Run rerank against one exact managed reranking or main runner",
-        "description": "Requires one managed, running runner whose health is healthy or transiently degraded; reaching the supervisor's failure threshold makes it unavailable and ineligible. Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/rerank path for a dedicated reranking runner or the chat-backed adapter for a selected main runner, without consulting or changing global role routes. Listener origins, loopback aliases on the listener port, and recursive native targets return 409 runner_self_route before dialing. A LiteRT main adapter uses reasoning_effort and max_completion_tokens with a two-minute response-header and whole-call deadline. Dedicated llama.cpp reranking remains a transparent /v1/rerank proxy with a 30-second response-header wait. An upstream non-success status is discarded and mapped to a safe structured 502.",
+        "description": "Requires one managed, running runner whose health is healthy or transiently degraded; reaching the supervisor's failure threshold makes it unavailable and ineligible. Requires the application/json media type, allowing optional media parameters. Uses the fixed upstream /v1/rerank path for a dedicated reranking runner or the chat-backed adapter for a selected main runner, without consulting or changing global role routes. Listener origins, loopback aliases on the listener port, and recursive native targets return 409 runner_self_route before dialing. A LiteRT main adapter uses reasoning_effort and max_completion_tokens with a two-minute response-header and whole-call deadline. Dedicated llama.cpp reranking uses /v1/rerank with a 30-second response-header wait. The managed Qwen3-VL runner also accepts validated inline image items. An upstream non-success status is discarded and mapped to a safe structured 502.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2394,7 +2424,7 @@
       "post": {
         "summary": "Rerank documents with a dedicated reranker or selected main model",
         "security": [ { "SessionCookie": [] }, { "DesktopSessionBearer": [] }, { "OpenAIAPIKeyBearer": [] } ],
-        "description": "A dedicated reranking route receives the request unchanged. If model matches a main runner/model, or no dedicated reranker is routed, g0liteLLaMa resolves the runner through targeted rerank eligibility and prompts the selected main model through /v1/chat/completions with a minimum 16384-token output allowance. The main-model chat adapter uses temperature 0 and seed 1 for deterministic ranking. A running runner remains eligible while transiently degraded; reaching the supervisor's failure threshold makes it unavailable. Named non-running runners, and runners with unknown or failed health, return 503. Named external, incompatible, or self-recursive runners return 409. These resolution failures do not dial an upstream. The adapter waits 30 seconds for response headers and permits two minutes for the bounded whole generation. A valid non-empty partial ranking accepts JSON integers and digit-only decimal strings, then appends omitted documents in input order. Returned positional scores are not calibrated probabilities.",
+        "description": "A dedicated reranking route receives the request unchanged except for managed Qwen3-VL, which validates inline images and treats top_n=0 as all documents. If model matches a main runner/model, or no dedicated reranker is routed, g0liteLLaMa resolves the runner through targeted rerank eligibility and prompts the selected main model through /v1/chat/completions with a minimum 16384-token output allowance. The main-model chat adapter uses temperature 0 and seed 1 for deterministic ranking. A running runner remains eligible while transiently degraded; reaching the supervisor's failure threshold makes it unavailable. Exact runner IDs take precedence over model IDs. If multiple runners share the model ID, its active dedicated reranking route takes precedence. Named non-running runners and runners with unknown or failed health return 503. Named external, incompatible, or self-recursive runners return 409. These resolution failures do not dial an upstream. The adapter waits 30 seconds for response headers and permits two minutes for the bounded whole generation. A valid non-empty partial ranking accepts JSON integers and digit-only decimal strings, then appends omitted documents in input order. Returned positional scores are not calibrated probabilities.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3110,12 +3140,31 @@
         "type": "object",
         "properties": {
           "model": { "type": "string", "description": "Runner ID or model ID. A matching main runner selects the prompt-backed adapter." },
-          "query": { "type": "string", "minLength": 1 },
-          "documents": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "query": { "$ref": "#/components/schemas/RerankItem" },
+          "documents": { "type": "array", "minItems": 1, "items": { "$ref": "#/components/schemas/RerankItem" } },
           "top_n": { "type": "integer", "minimum": 0, "description": "Zero or omission returns all documents; otherwise cannot exceed the document count." }
         },
         "required": [ "query", "documents" ]
       },
+      "RerankItem": {
+        "description": "All supported runners accept text. The managed Qwen3-VL 2B reranker also accepts objects with text, inline PNG/JPEG images, or both. The request limit is 1 MiB and 16 image evaluations. Count query images once per document.",
+        "oneOf": [
+          { "type": "string", "minLength": 1 },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "anyOf": [{ "required": ["text"] }, { "required": ["image"] }],
+            "properties": {
+              "text": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
+              "image": { "oneOf": [
+                { "$ref": "#/components/schemas/InlineRerankImage" },
+                { "type": "array", "items": { "$ref": "#/components/schemas/InlineRerankImage" } }
+              ] }
+            }
+          }
+        ]
+      },
+      "InlineRerankImage": { "type": "string", "pattern": "^data:image/(png|jpeg);base64," },
       "RerankResult": {
         "type": "object",
         "properties": {
@@ -3443,7 +3492,7 @@
           "defaultSetupModelIDs": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "Recommended setup model IDs in suggestion order."
+            "description": "Recommended setup model IDs in suggestion order, excluding dismissed suggestions."
           },
           "models": {
             "type": "array",
@@ -3457,7 +3506,7 @@
           },
           "suggestions": {
             "type": "array",
-            "description": "Built-in downloads and their current state.",
+            "description": "Built-in downloads and their current state, excluding dismissed suggestions.",
             "items": { "$ref": "#/components/schemas/ModelEntry" }
           },
           "modelFolder": { "type": "string", "description": "The effective model folder." },
@@ -3600,7 +3649,8 @@
             "type": "string"
           },
           "required": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Legacy field. Every built-in model is an optional suggestion and reports false."
           },
           "source": {
             "type": "string",
@@ -4294,7 +4344,7 @@
         ]
       },
       "ActionPayload": {
-        "description": "Validated public action payload shapes. Select the schema by the containing ActionEnvelope.type value; a formal OpenAPI discriminator is not used because the discriminator field is on ActionEnvelope, not inside payload. proxy:* actions are normally emitted by proxy observation. projection:refresh and backend:override are internal-only and rejected by /actions. runners:registry-set is normally system-emitted durable persistence, but its payload is validated when accepted by /actions.",
+        "description": "Validated public action payload shapes. Select the schema by the containing ActionEnvelope.type value; a formal OpenAPI discriminator is not used because the discriminator field is on ActionEnvelope, not inside payload. proxy:* actions are normally emitted by proxy observation. The /actions endpoint rejects projection:refresh, backend:override and models:dismiss-suggestion as internal actions. runners:registry-set is normally system-emitted durable persistence, but its payload is validated when accepted by /actions.",
         "x-g0litellama-discriminator": {
           "propertyName": "ActionEnvelope.type",
           "mapping": {
@@ -4675,7 +4725,7 @@
           },
           "payload": {
             "type": "object",
-            "description": "For type runners:registry-set, this has RunnerRegistrySetPayload shape.",
+            "description": "For runners:registry-set this has RunnerRegistrySetPayload shape. For models:dismiss-suggestion it contains the dismissed catalog ID in id.",
             "additionalProperties": true
           },
           "createdAt": {
@@ -4750,7 +4800,7 @@
       },
       "MediaEmbeddingRequest": {
         "type": "object",
-        "description": "Canonical managed EmbeddingGemma 2 media request. Existing text/token requests retain their independent upstream contract.",
+        "description": "Canonical media request for a supported managed embedding model. See x-g0litellama-media-embedding for the inputs each model accepts.",
         "required": ["input"],
         "properties": {
           "model": {"type": "string", "description": "Must match the selected runner model when provided. Omission uses that runner model."},
@@ -4770,7 +4820,7 @@
               }
             }
           },
-          "dimensions": {"type": "integer", "description": "Managed embeddinggemma2-gguf requires 768; LiteRT retains its upstream dimension behavior."}
+          "dimensions": {"type": "integer", "description": "Managed embeddinggemma2-gguf requires 768 and qwen3-vl-embedding-2b-gguf requires 2048. LiteRT uses upstream dimensions."}
         }
       },
       "MediaEmbeddingPart": {
@@ -5092,7 +5142,7 @@
         "type": "object",
         "required": ["runnerId", "role"],
         "properties": {
-          "format": { "type": "string", "enum": ["plain", "retrieval"], "default": "plain", "description": "Embedding only." },
+          "format": { "type": "string", "enum": ["plain", "retrieval"], "default": "plain", "description": "Embedding only. Qwen3-VL uses its embedding template in both formats. Retrieval places the task instruction in the query system prompt." },
           "modelFamily": { "type": "string", "enum": ["qwen", "gemma"], "description": "Embedding only. Omit to detect the family from the runner model ID." },
           "runnerId": { "type": "string" },
           "role": { "type": "string", "enum": ["main", "embedding", "reranking"] }

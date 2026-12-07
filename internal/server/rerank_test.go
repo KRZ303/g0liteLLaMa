@@ -11,9 +11,83 @@ import (
 	"testing"
 	"time"
 
+	"g0litellama/internal/catalog"
 	"g0litellama/internal/control"
 	"g0litellama/internal/proxy"
 )
+
+func TestQwenVLRerankValidatesMediaOnBothRoutes(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Path != "/v1/rerank" || body["top_n"] != nil || body["documents"] == nil {
+			t.Errorf("unexpected upstream request %s %v", r.URL.Path, body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"qwen3-vl-reranker-2b-gguf","results":[{"index":0,"relevance_score":0.9}]}`)
+	}))
+	defer upstream.Close()
+	p, err := proxy.New(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SetRunnerTargetResolver(func(*http.Request) (proxy.Target, bool) {
+		return proxy.Target{Upstream: upstream.URL, Runtime: "llamacpp", ModelID: catalog.Qwen3VLRerankerID, Managed: true}, true
+	})
+	runner := RunnerSnapshot{ID: "visual-rerank", Runtime: "llamacpp", Role: "reranking", ModelID: catalog.Qwen3VLRerankerID,
+		Launch: true, State: "running", Health: "healthy", Upstream: upstream.URL}
+	stopped := runner
+	stopped.ID, stopped.ModelID, stopped.State = "stopped-rerank", "stopped-rerank-model", "stopped"
+	stoppedDuplicate := stopped
+	stoppedDuplicate.ID, stoppedDuplicate.ModelID = "old-visual-rerank", runner.ModelID
+	srv := New(Options{Proxy: p, RunnerController: staticRunnerController{snapshot: RunnerSnapshotResponse{
+		Runners: []RunnerSnapshot{stoppedDuplicate, runner, stopped}, Routes: map[string]string{"reranking": runner.ID},
+	}}})
+	defer srv.Close()
+	for _, route := range []string{"/v1/rerank", "/g0litellama/v1/runners/visual-rerank/rerank"} {
+		for _, tc := range []struct {
+			body string
+			want int
+		}{
+			{`{"query":"label","documents":[{"image":"` + embeddingPNG + `"}],"top_n":0}`, http.StatusOK},
+			{`{"query":{"image":"https://example.invalid/image.png"},"documents":["label"]}`, http.StatusBadRequest},
+			{`{"query":"label","documents":[{"text":[null,"label"]}]}`, http.StatusBadRequest},
+			{`{"query":"label","documents":[{"image":"file:///tmp/image.png","IMAGE":"` + embeddingPNG + `"}]}`, http.StatusBadRequest},
+			{`{"query":"label","documents":[{"video":"data:video/mp4;base64,AAAADGZ0eXBpc29t"}]}`, http.StatusBadRequest},
+			{`{"query":{"image":"` + embeddingPNG + `"},"documents":[` + strings.Repeat(`"label",`, 16) + `"label"],"top_n":1}`, http.StatusRequestEntityTooLarge},
+			{`{"query":"label","documents":["` + strings.Repeat("x", maxNativeRequestBytes) + `"]}`, http.StatusRequestEntityTooLarge},
+		} {
+			request := httptest.NewRequest(http.MethodPost, route, strings.NewReader(tc.body))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(response, request)
+			if response.Code != tc.want {
+				t.Fatalf("%s status = %d, want %d: %s", route, response.Code, tc.want, response.Body)
+			}
+		}
+	}
+	for _, document := range []string{`"document"`, `{"image":"` + embeddingPNG + `"}`} {
+		for model, want := range map[string]int{
+			runner.ModelID: http.StatusOK, stoppedDuplicate.ID: http.StatusServiceUnavailable, stopped.ModelID: http.StatusServiceUnavailable,
+		} {
+			body := `{"model":"` + model + `","query":"label","documents":[` + document + `]}`
+			request := httptest.NewRequest(http.MethodPost, "/v1/rerank", strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(response, request)
+			if response.Code != want {
+				t.Fatalf("model %s status = %d, want %d: %s", model, response.Code, want, response.Body)
+			}
+		}
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("upstream calls = %d, want 4", calls.Load())
+	}
+}
 
 func TestMainModelRerankAdaptsChatCompletion(t *testing.T) {
 	t.Parallel()

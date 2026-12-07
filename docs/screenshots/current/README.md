@@ -17,6 +17,21 @@ were captured through the removed Tauri debug bridge. Treat those files as histo
 Use screenshots from Playwright and the release-built core for the browser target.
 Use live Wails captures for the macOS and Windows app.
 
+## December 7 Library suggestions and dismissal
+
+The hidden macOS arm64 Wails development window used Vite on port 5173 and a disposable core on port 31835.
+The screen measured 1512×982 logical pixels and 3024×1964 physical pixels. Usable bounds were (59, 0, 1453, 949).
+WebKit rendered a 1440×866 CSS viewport at 2× scale. `WKWebView.takeSnapshot` exported the views as 2880×1732 PNGs.
+The shell stayed inactive and the window stayed hidden.
+
+- A fresh account showed both optional Qwen3-VL models under the `Qwen3-VL` filter. [Before dismissal](wails-library-qwen-suggestions.png)
+- Dismissing the embedder left the reranker visible. [After dismissal](wails-library-suggestion-dismissed.png)
+- Tools → Embeddings returned a 2048-dimensional vector for text and a PNG using the Qwen embedder on Metal. [Native embedding result](wails-tools-qwen-embedding.png)
+
+The same check dismissed a downloaded 0.6B fixture. Its bytes and inventory entry survived a full restart.
+The application restored both dismissals. Both Qwen runners used the pinned llama.cpp b12774 build in the Tools check.
+The Rerank form ranked Warsaw first for a question about Poland’s capital. [Native reproduction steps](../../desktop-debugging.md#verify-library-dismissal)
+
 ## December 7 mascot
 
 The Runners workspace shows the llama beside the product name in the desktop title bar.

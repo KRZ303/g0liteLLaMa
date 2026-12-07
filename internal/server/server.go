@@ -352,21 +352,32 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.modelCatalog != nil {
-		WriteActionJSON(w, s.modelCatalog.Inventory())
+		inventory := s.modelCatalog.Inventory()
+		if s.commandBus != nil {
+			inventory = hideDismissedSuggestions(inventory, s.commandBus.DismissedModelSuggestions())
+		}
+		WriteActionJSON(w, inventory)
 		return
 	}
 	if s.commandBus != nil {
-		state, err := s.stateWithFreshProjections(r.Context())
-		if err != nil {
+		if err := s.refreshStateProjections(r.Context()); err != nil {
 			WriteActionAPIError(w, fmt.Errorf("refresh state projections: %w", &ActionAPIError{Status: http.StatusInternalServerError, Message: err.Error(), Code: ErrCodeInternal}))
 			return
 		}
+		state := s.commandBus.State()
+		inventory := hideDismissedSuggestions(catalog.ModelInventory{
+			Models:               state.Models.Models,
+			Suggestions:          append([]catalog.Entry{}, state.Models.Models...),
+			DefaultSetupModelIDs: catalog.DefaultSetupModelIDs(),
+		}, state.DismissedModelSuggestions)
 		WriteActionJSON(w, struct {
 			Models               []catalog.Entry `json:"models"`
+			Suggestions          []catalog.Entry `json:"suggestions"`
 			DefaultSetupModelIDs []string        `json:"defaultSetupModelIDs"`
 		}{
-			Models:               state.Models.Models,
-			DefaultSetupModelIDs: catalog.DefaultSetupModelIDs(),
+			Models:               inventory.Models,
+			Suggestions:          inventory.Suggestions,
+			DefaultSetupModelIDs: inventory.DefaultSetupModelIDs,
 		})
 		return
 	}
@@ -920,6 +931,24 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		if bodyErr == nil {
 			body, bodyErr = normalizeEmbeddingRequest(body, r.Header.Get("Content-Type"), identity)
 		}
+		if bodyErr != nil {
+			writeRawAPIResponse(w, openAIErrorAPIResponse(bodyErr.Status, bodyErr.Message))
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/rerank" && isManagedQwenVLReranker(identity) {
+		body, err := readNativeRequestBody(w, r)
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, errNativeRequestTooLarge) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			writeRawAPIResponse(w, openAIErrorAPIResponse(status, err.Error()))
+			return
+		}
+		body, bodyErr := normalizeQwenVLRerankRequest(body, r.Header.Get("Content-Type"))
 		if bodyErr != nil {
 			writeRawAPIResponse(w, openAIErrorAPIResponse(bodyErr.Status, bodyErr.Message))
 			return

@@ -639,7 +639,7 @@ func TestEmbeddingGemma2GGUFLaunchExecutesFrozenProjectorCommand(t *testing.T) {
 	}
 }
 
-func TestEmbeddingGemma2GGUFRejectsGenericManagedLaunch(t *testing.T) {
+func TestGGUFWithProjectorRejectsGenericManagedLaunch(t *testing.T) {
 	s := New(Config{DisableDefaultLiteRT: true})
 	t.Cleanup(s.Close)
 	for _, test := range []struct {
@@ -650,6 +650,8 @@ func TestEmbeddingGemma2GGUFRejectsGenericManagedLaunch(t *testing.T) {
 	}{
 		{name: "new model requires plan", modelID: "embeddinggemma2-gguf", launch: true, wantError: true},
 		{name: "whitespace cannot bypass guard", modelID: " embeddinggemma2-gguf ", launch: true, wantError: true},
+		{name: "Qwen VL embedder requires plan", modelID: "qwen3-vl-embedding-2b-gguf", launch: true, wantError: true},
+		{name: "Qwen VL reranker requires plan", modelID: "qwen3-vl-reranker-2b-gguf", launch: true, wantError: true},
 		{name: "existing generic embedding", modelID: "qwen3-embedding", launch: true},
 		{name: "external runner", modelID: "embeddinggemma2-gguf"},
 		{name: "explicit manual command", modelID: "embeddinggemma2-gguf", launch: true, command: []string{"llama-server", "--embedding"}},

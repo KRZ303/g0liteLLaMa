@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"g0litellama/internal/catalog"
 	"g0litellama/internal/proxy"
 )
 
@@ -203,9 +204,14 @@ func TestEmbeddingMediaLimits(t *testing.T) {
 }
 
 func TestEmbeddingMediaHTTPAndWebSocketParity(t *testing.T) {
-	for _, runtime := range []string{"litert", "llamacpp"} {
+	for _, model := range []struct{ runtime, id string }{
+		{"litert", "embeddinggemma2-litert"},
+		{"llamacpp", "embeddinggemma2-gguf"},
+		{"llamacpp", catalog.Qwen3VLEmbeddingID},
+	} {
+		runtime, modelID := model.runtime, model.id
 		for _, mode := range []string{"global-http", "native-http", "global-ws", "native-ws"} {
-			t.Run(runtime+"/"+mode, func(t *testing.T) {
+			t.Run(modelID+"/"+mode, func(t *testing.T) {
 				seen := make(chan []byte, 1)
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					body, _ := io.ReadAll(r.Body)
@@ -222,10 +228,6 @@ func TestEmbeddingMediaHTTPAndWebSocketParity(t *testing.T) {
 				p, err := proxy.New(upstream.URL)
 				if err != nil {
 					t.Fatal(err)
-				}
-				modelID := "embeddinggemma2-litert"
-				if runtime == "llamacpp" {
-					modelID = "embeddinggemma2-gguf"
 				}
 				var resolutions atomic.Int32
 				p.SetRunnerTargetResolver(func(*http.Request) (proxy.Target, bool) {
@@ -255,6 +257,37 @@ func TestEmbeddingMediaHTTPAndWebSocketParity(t *testing.T) {
 					t.Fatalf("canonical content type status = %d, want 415", status)
 				}
 			})
+		}
+	}
+}
+
+func TestQwenVLEmbeddingsFrameTextAndCanonicalMedia(t *testing.T) {
+	target := proxy.Target{Runtime: "llamacpp", ModelID: catalog.Qwen3VLEmbeddingID, Managed: true}
+	const prefix = "<|im_start|>system\nRepresent the user's input.<|im_end|>\n<|im_start|>user\n"
+	const suffix = "<|im_end|>\n<|im_start|>assistant\n"
+	body := embeddingJSON(t, map[string]any{"input": []string{"first", "second"}, "dimensions": 2048})
+	got, apiErr := normalizeEmbeddingRequest(body, "application/json", target)
+	var text struct{ Input []string }
+	if apiErr != nil || json.Unmarshal(got, &text) != nil || !reflect.DeepEqual(text.Input, []string{prefix + "first" + suffix, prefix + "second" + suffix}) {
+		t.Fatalf("framed text = %s, error %v", got, apiErr)
+	}
+	video := map[string]any{"type": "input_video", "input_video": map[string]string{"url": "data:video/mp4;base64,AAAADGZ0eXBpc29t"}}
+	got, apiErr = normalizeEmbeddingRequest(embeddingContentBody(t, video), "application/json", target)
+	var media struct{ Input []embeddingMediaInput }
+	if apiErr != nil || json.Unmarshal(got, &media) != nil || len(media.Input) != 1 || len(media.Input[0].Content) != 3 {
+		t.Fatalf("framed media = %s, error %v", got, apiErr)
+	}
+	parts := media.Input[0].Content
+	if parts[0].Text == nil || *parts[0].Text != prefix || parts[1].Type != "input_video" || parts[2].Text == nil || *parts[2].Text != suffix {
+		t.Fatalf("unexpected part order = %s", got)
+	}
+	for _, body := range []string{
+		`{"input":"text","dimensions":768}`,
+		`{"input":[{"content":[{"type":"input_audio","input_audio":{"format":"wav","data":"UklGRgAAAABXQVZF"}}]}]}`,
+		`{"content":[{"content":[{"type":"image_url","image_url":{"url":"https://example.invalid/image.png"}}]}]}`,
+	} {
+		if _, apiErr := normalizeEmbeddingRequest([]byte(body), "application/json", target); apiErr == nil || apiErr.Status != http.StatusBadRequest {
+			t.Fatalf("unsupported Qwen request accepted: %s (%v)", body, apiErr)
 		}
 	}
 }

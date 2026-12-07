@@ -233,12 +233,13 @@ func printSetupChecks(appRoot, executable string) error {
 			fmt.Printf("  %s\n", candidate.Label)
 		}
 	}
-	fmt.Println("Recommended set:")
+	fmt.Println("Recommended runtimes:")
 	for _, candidate := range candidates {
 		if candidate.Recommended {
 			fmt.Printf("  %s (%s)\n", candidate.Label, candidate.Key)
 		}
 	}
+	fmt.Println("Default model suggestions for a new application home:")
 	for _, modelID := range catalog.DefaultSetupModelIDs() {
 		fmt.Printf("  %s\n", modelID)
 	}

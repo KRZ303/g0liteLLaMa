@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"g0litellama/internal/catalog"
 	"g0litellama/internal/litert"
 	"g0litellama/internal/platform"
 	"g0litellama/internal/proxy"
@@ -145,8 +146,9 @@ func (s *Supervisor) normalizeRunnerSpec(spec RunnerSpec, fallbackID string) (Ru
 	if err != nil {
 		return RunnerSpec{}, err
 	}
-	if normalized.Launch && normalized.Runtime == RuntimeLlamaCPP && !normalized.fileSourced && strings.TrimSpace(normalized.ModelID) == "embeddinggemma2-gguf" && len(normalized.Command) == 0 {
-		return RunnerSpec{}, errors.New("EmbeddingGemma 2 GGUF requires a command; use the catalog launch plan")
+	if normalized.Launch && normalized.Runtime == RuntimeLlamaCPP && !normalized.fileSourced && len(normalized.Command) == 0 &&
+		catalog.GGUFProjectorFilename(strings.TrimSpace(normalized.ModelID)) != "" {
+		return RunnerSpec{}, fmt.Errorf("model %q requires a command; use the catalog launch plan", normalized.ModelID)
 	}
 
 	normalized.LiteRT = cloneLiteRTSettings(normalized.LiteRT)

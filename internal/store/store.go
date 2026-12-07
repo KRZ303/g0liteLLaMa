@@ -37,6 +37,12 @@ const (
 // ActionTypeProjectionRefresh commits server-observed read-model projections.
 const ActionTypeProjectionRefresh ActionType = "projection:refresh"
 
+const ActionTypeModelSuggestionDismiss ActionType = "models:dismiss-suggestion"
+
+type ModelSuggestionDismissPayload struct {
+	ID string `json:"id"`
+}
+
 // ActionTypeBackendOverride observes one committed backend-config override.
 // The payload contains no raw file data or executable input.
 const ActionTypeBackendOverride ActionType = "backend:override"
@@ -341,6 +347,8 @@ type AppState struct {
 	Settings       SettingsState  `json:"settings,omitempty"`
 	Tasks          TaskState      `json:"tasks,omitempty"`
 	UI             UIState        `json:"ui,omitempty"`
+
+	DismissedModelSuggestions []string `json:"dismissedModelSuggestions,omitempty"`
 }
 
 // CloneAppState returns a deep copy that shares no mutable state with the
@@ -360,6 +368,7 @@ func cloneAppState(state AppState) AppState {
 	state.Runners.Routes = cloneStringMap(state.Runners.Routes)
 	state.Runners.SelectedRoutes = cloneStringMap(state.Runners.SelectedRoutes)
 	state.RunnerRegistry = cloneRunnerRegistry(state.RunnerRegistry)
+	state.DismissedModelSuggestions = slices.Clone(state.DismissedModelSuggestions)
 	state.Models.Models = append([]catalog.Entry(nil), state.Models.Models...)
 	for i := range state.Models.Models {
 		state.Models.Models[i].InputModalities = append([]string(nil), state.Models.Models[i].InputModalities...)

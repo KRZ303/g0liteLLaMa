@@ -472,6 +472,25 @@ Use the [background Wails procedure](#verify-wu-34) with a disposable account an
 8. Enlarge the landscape window and repeat the width checks. Record both viewports and the display scale.
 9. Export each tab through `WKWebView.takeSnapshot`. Record the fixture and window visibility in the capture manifest.
 
+### Verify Library dismissal
+
+Use the [background Wails procedure](#verify-wu-34) with a disposable account and model folder.
+
+1. Open Library → Suggestions. Filter for `qwen3-vl` and verify both 2B models appear with the correct roles.
+2. Select **Dismiss** on the embedding suggestion. Verify the reranker still appears.
+3. Relaunch the app with the same home. Confirm the embedding suggestion stays dismissed.
+4. Place a catalog file at its expected path in the disposable model folder.
+5. Dismiss its suggestion. Open Models and confirm the file still appears.
+6. Export the Suggestions view with `WKWebView.takeSnapshot`. Record the viewport, display geometry, scale, and window visibility.
+
+To check the Qwen options in Tools, use the same hidden shell and a disposable model folder.
+
+1. Download both Qwen3-VL suggestions and start their matching llama.cpp runners.
+2. Select the Qwen embedder in Tools → Embeddings. Check that the picker accepts PNG, JPEG, and MP4.
+3. Add a PNG and a short description. Select **Create embedding** and verify a 2048-dimensional result.
+4. Select the Qwen reranker in Tools → Rerank. Enter a query and two candidate texts.
+5. Select **Rerank** and verify that the matching candidate ranks first.
+
 ### Verify React Tools
 
 Start the React Wails development shell with disposable application and user homes.

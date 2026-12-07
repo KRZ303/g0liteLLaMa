@@ -68,6 +68,13 @@ func (c *Catalog) Suggestions() []Entry {
 	return c.modelSuggestions()
 }
 
+func (c *Catalog) HasSuggestion(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, found := c.entries[id]
+	return found
+}
+
 func (c *Catalog) modelSuggestions() []Entry {
 	c.mu.Lock()
 	entries := c.entriesLocked()

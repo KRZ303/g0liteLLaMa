@@ -229,6 +229,8 @@ func validatePublicAction(env store.ActionEnvelope) error {
 		return validateRunnerRegistry(payload.Registry)
 	case store.ActionTypeProjectionRefresh, store.ActionTypePrepareInteractive:
 		return &ActionAPIError{Status: http.StatusBadRequest, Message: "projection refresh is server-only", Code: ErrCodeUnsupported}
+	case store.ActionTypeModelSuggestionDismiss:
+		return &ActionAPIError{Status: http.StatusBadRequest, Message: "model suggestion dismissal is server-only", Code: ErrCodeUnsupported}
 	default:
 		return badActionRequest(fmt.Sprintf("unknown action type %q", env.Type))
 	}
@@ -1048,6 +1050,8 @@ func (s *Server) stateWithFreshProjections(ctx context.Context) (store.AppState,
 }
 
 func publicAppState(state store.AppState) store.AppState {
+	state.Models.Models = hideDismissedMissingModels(state.Models.Models, state.DismissedModelSuggestions)
+	state.DismissedModelSuggestions = nil
 	state.Runtime.Upstream = ""
 	state.Runtime.Detail = publicDiagnosticText(state.Runtime.Detail)
 	for index := range state.Runners.Runners {

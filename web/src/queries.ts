@@ -223,6 +223,7 @@ function eventQueries(action: EventAction, ownChatAction: boolean): readonly Que
     return queries;
   }
   if (type.startsWith('task:')) return taskID(action) ? [] : ['tasks'];
+  if (type === 'models:dismiss-suggestion') return ['models'];
   if (type === 'backend:override') return ['readiness', 'discovery'];
   if (type === 'wizard:state') return ['discovery'];
   if (type.startsWith('chat:')) return ownChatAction ? [] : ['chat-sessions'];
@@ -265,6 +266,7 @@ const localChanges = {
   runtimeSelection: ['runtime-installs', 'readiness', 'discovery'],
   backendOverride: ['readiness', 'discovery'],
   modelDelete: ['models', 'discovery'],
+  modelDismiss: ['models'],
   taskStarted: ['tasks'],
   taskCancellation: ['tasks'],
   maintenanceReset: ['runners', 'status', 'tasks', 'recovery', 'readiness', 'discovery', 'chat-sessions', 'benchmark'],

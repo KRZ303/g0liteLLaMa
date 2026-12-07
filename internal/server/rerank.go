@@ -6,18 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"g0litellama/internal/catalog"
 	"g0litellama/internal/control"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/proxyroute"
 	"g0litellama/internal/ranking"
 )
 
-const maxRerankUpstreamResponseBytes = 1 << 20
+const (
+	maxRerankUpstreamResponseBytes = 1 << 20
+	maxQwenVLRerankImages          = 16
+)
 
 const rerankGenerationTimeout = 2 * time.Minute
 
@@ -85,15 +90,17 @@ func (s *Server) handleMainModelRerank(w http.ResponseWriter, r *http.Request) b
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 
-	var request rerankRequest
-	if err := json.Unmarshal(body, &request); err != nil {
+	var selection struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(body, &selection); err != nil {
 		if s.runnerController.Snapshot().Routes["reranking"] == "" {
 			writeRawAPIResponse(w, openAIErrorAPIResponse(http.StatusBadRequest, "decode rerank request"))
 			return true
 		}
 		return false
 	}
-	runner, ok, err := s.mainRerankRunner(r, request.Model)
+	runner, ok, err := s.mainRerankRunner(r, selection.Model)
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		switch {
@@ -107,6 +114,11 @@ func (s *Server) handleMainModelRerank(w http.ResponseWriter, r *http.Request) b
 	}
 	if !ok {
 		return false
+	}
+	var request rerankRequest
+	if err := json.Unmarshal(body, &request); err != nil {
+		writeRawAPIResponse(w, openAIErrorAPIResponse(http.StatusBadRequest, "decode rerank request"))
+		return true
 	}
 	if err := validateRerankRequest(request); err != nil {
 		writeRawAPIResponse(w, openAIErrorAPIResponse(http.StatusBadRequest, err.Error()))
@@ -139,10 +151,16 @@ func (s *Server) mainRerankRunner(request *http.Request, model string) (control.
 			}
 		}
 		if runnerID == "" {
+			routed := snapshot.Routes["reranking"]
 			for _, runner := range snapshot.Runners {
 				if runner.ModelID == model {
-					runnerID = runner.ID
-					break
+					if runner.ID == routed {
+						runnerID = runner.ID
+						break
+					}
+					if runnerID == "" {
+						runnerID = runner.ID
+					}
 				}
 			}
 		}
@@ -171,6 +189,115 @@ func validateRerankRequest(request rerankRequest) error {
 		return fmt.Errorf("top_n must be between 0 and %d", len(request.Documents))
 	}
 	return nil
+}
+
+func isManagedQwenVLReranker(target proxy.Target) bool {
+	return target.Managed && target.Runtime == "llamacpp" && target.ModelID == catalog.Qwen3VLRerankerID
+}
+
+func normalizeQwenVLRerankRequest(body []byte, contentType string) ([]byte, *ActionAPIError) {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "application/json" {
+		return nil, ErrActionUnsupportedMedia
+	}
+	// Use the Jina response shape on both the public and exact runner routes.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return nil, badActionRequest("decode Qwen3-VL rerank request")
+	}
+	if _, hasTexts := fields["texts"]; hasTexts {
+		return nil, badActionRequest("Qwen3-VL reranking uses documents")
+	}
+	var documents []json.RawMessage
+	if json.Unmarshal(fields["documents"], &documents) != nil || len(documents) == 0 {
+		return nil, badActionRequest("documents must contain at least one item")
+	}
+	var topN int
+	if raw, present := fields["top_n"]; present && (bytes.Equal(raw, []byte("null")) || json.Unmarshal(raw, &topN) != nil || topN < 0 || topN > len(documents)) {
+		return nil, badActionRequest(fmt.Sprintf("top_n must be between 0 and %d", len(documents)))
+	}
+	decodedBytes := 0
+	// The upstream encodes the query images again for every document.
+	queryImages, apiErr := validateQwenVLRerankItem(fields["query"], maxQwenVLRerankImages/len(documents), &decodedBytes)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	remainingImages := maxQwenVLRerankImages - queryImages*len(documents)
+	for _, document := range documents {
+		images, apiErr := validateQwenVLRerankItem(document, remainingImages, &decodedBytes)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		remainingImages -= images
+	}
+	if _, present := fields["top_n"]; present && topN == 0 {
+		// llama.cpp returns no results for zero. Omission returns all results.
+		delete(fields, "top_n")
+		body, _ = json.Marshal(fields)
+	}
+	return body, nil
+}
+
+func validateQwenVLRerankItem(raw json.RawMessage, remainingImages int, decodedBytes *int) (int, *ActionAPIError) {
+	if len(raw) > 0 && raw[0] == '"' {
+		var value string
+		if json.Unmarshal(raw, &value) == nil && strings.TrimSpace(value) != "" {
+			return 0, nil
+		}
+		return 0, badActionRequest("Qwen3-VL rerank text cannot be blank")
+	}
+	var item map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &item); err != nil {
+		return 0, badActionRequest("Qwen3-VL rerank items require text or images")
+	}
+	for key := range item {
+		if key != "text" && key != "image" {
+			return 0, badActionRequest("Qwen3-VL rerank items support text and image fields")
+		}
+	}
+	texts, err := qwenVLRerankStrings(item["text"])
+	if err != nil {
+		return 0, badActionRequest("Qwen3-VL rerank text must be a string or an array of strings")
+	}
+	images, err := qwenVLRerankStrings(item["image"])
+	if err != nil {
+		return 0, badActionRequest("Qwen3-VL rerank image must be a string or an array of strings")
+	}
+	if len(images) == 0 && strings.TrimSpace(strings.Join(texts, "")) == "" {
+		return 0, badActionRequest("Qwen3-VL rerank items require text or images")
+	}
+	if len(images) > remainingImages {
+		return 0, actionAPIError(http.StatusRequestEntityTooLarge, "Qwen3-VL rerank input exceeds 16 image evaluations")
+	}
+	for _, image := range images {
+		if apiErr := validateInlineImage(image, decodedBytes); apiErr != nil {
+			return 0, apiErr
+		}
+	}
+	return len(images), nil
+}
+
+func qwenVLRerankStrings(raw json.RawMessage) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if raw[0] == '"' {
+		var value string
+		err := json.Unmarshal(raw, &value)
+		return []string{value}, err
+	}
+	var values []*string
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return nil, err
+	}
+	result := make([]string, len(values))
+	for i, value := range values {
+		if value == nil {
+			return nil, errors.New("rerank array entries must be strings")
+		}
+		result[i] = *value
+	}
+	return result, nil
 }
 
 func runChatRerank(r *http.Request, runner control.RunnerSnapshot, request rerankRequest) (rerankResponse, error) {

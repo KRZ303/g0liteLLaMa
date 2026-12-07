@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-func TestDefaultCatalogContainsRequiredArtifacts(t *testing.T) {
+func TestDefaultCatalogContainsOptionalArtifacts(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
@@ -41,14 +41,13 @@ func TestDefaultCatalogContainsRequiredArtifacts(t *testing.T) {
 	if native.SHA256 != "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c" || len(native.Companions) != 0 {
 		t.Fatalf("native embedding model = %#v", native)
 	}
-	if len(entries) != 12 {
-		t.Fatalf("entry count = %d, want 12", len(entries))
+	if len(entries) != 14 {
+		t.Fatalf("entry count = %d, want 14", len(entries))
 	}
 
 	for _, entry := range entries {
-		optional := entry.ID == "julia-1-gguf" || strings.HasPrefix(entry.ID, "embeddinggemma2-")
-		if entry.Required == optional {
-			t.Fatalf("entry %q required = %v", entry.ID, entry.Required)
+		if entry.Required {
+			t.Fatalf("suggestion %q is marked required", entry.ID)
 		}
 		if entry.State != StateMissing {
 			t.Fatalf("entry %q state = %q, want missing", entry.ID, entry.State)
@@ -59,6 +58,46 @@ func TestDefaultCatalogContainsRequiredArtifacts(t *testing.T) {
 		if revision, err := hex.DecodeString(entry.Revision); err != nil || len(revision) != 20 {
 			t.Fatalf("entry %q revision = %q, want a 40-character hexadecimal commit", entry.ID, entry.Revision)
 		}
+	}
+}
+
+func TestQwen3VLRetrievalArtifacts(t *testing.T) {
+	root := t.TempDir()
+	entries := NewDefault(root).Entries()
+	for _, tt := range []struct {
+		id, role, stem, revision, modelHash, projectorHash string
+		modalities                                         []string
+	}{
+		{
+			id: "qwen3-vl-embedding-2b-gguf", role: "embedding", stem: "Qwen3-VL-Embedding-2B",
+			revision:      "608fc16365b286124e1f908e2603a981a3759994",
+			modelHash:     "feec6d40b22cacd3860863fb2e2fa2c3d20e4842dd6a65f290a3d501ab44ed1e",
+			projectorHash: "d35b24beca8f743ed2ebd56fb357881b90457d2509fea5521cd71a28378f790a",
+			modalities:    []string{"text", "image", "video"},
+		},
+		{
+			id: "qwen3-vl-reranker-2b-gguf", role: "reranking", stem: "Qwen3-VL-Reranker-2B",
+			revision:      "b42939538f4bb30f1529b43261f96dc7aa1303e9",
+			modelHash:     "85c048fb57f2880049630fc056503f7171f9c286467e8c4f3b2246b2730a2234",
+			projectorHash: "c3a81543f73f754bdad60f5d777dbe6bbcfa54009d1517825ed6acf03f4d5e58",
+			modalities:    []string{"text", "image"},
+		},
+	} {
+		t.Run(tt.id, func(t *testing.T) {
+			model := findEntry(t, entries, tt.id)
+			filename := tt.stem + "-Q4_K_M.gguf"
+			assertRepoFilenameRole(t, entries, tt.id, "gorse-io/"+tt.stem+"-GGUF", filename, "llamacpp", tt.role)
+			assertEntry(t, entries, tt.id, filepath.Join(root, "llamacpp", tt.role, filename))
+			if model.Revision != tt.revision || model.SHA256 != tt.modelHash || model.Required ||
+				model.Variant != "Q4_K_M" || !reflect.DeepEqual(model.InputModalities, tt.modalities) {
+				t.Fatalf("unexpected model metadata: %#v", model)
+			}
+			projector := "mmproj-" + tt.stem + "-F16.gguf"
+			want := []Companion{{Filename: projector, TargetPath: filepath.Join(filepath.Dir(model.TargetPath), projector), SHA256: tt.projectorHash}}
+			if !reflect.DeepEqual(model.Companions, want) || GGUFProjectorFilename(model.ID) != projector {
+				t.Fatalf("unexpected projector: %#v", model.Companions)
+			}
+		})
 	}
 }
 

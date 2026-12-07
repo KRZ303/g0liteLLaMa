@@ -31,6 +31,7 @@ func nativeRouteSpecs() []nativeRouteSpec {
 		{"/g0litellama/v1/models/huggingface/resolve", (*Server).handleHuggingFaceResolve},
 		{"/g0litellama/v1/models/huggingface/download", (*Server).handleHuggingFaceDownload},
 		{"/g0litellama/v1/models/delete", (*Server).handleModelDelete},
+		{"/g0litellama/v1/models/dismiss", (*Server).handleModelSuggestionDismiss},
 		{"/g0litellama/v1/models", (*Server).handleModels},
 		{"/g0litellama/v1/maintenance/reset", (*Server).handleMaintenanceReset},
 		{"/g0litellama/v1/runtime-installs/{key}/install", (*Server).handleRuntimeInstall},

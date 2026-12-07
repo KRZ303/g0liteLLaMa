@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -199,6 +200,12 @@ func (b *CommandBus) State() AppState {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return cloneAppState(b.state)
+}
+
+func (b *CommandBus) DismissedModelSuggestions() []string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return slices.Clone(b.state.DismissedModelSuggestions)
 }
 
 // Reset clears in-memory state and asks persistence backends to clear durable

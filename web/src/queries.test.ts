@@ -115,6 +115,7 @@ describe('query invalidations', () => {
     ['projection:refresh', { models: {} }, ['models']],
     ['projection:refresh', { runtime: {}, runners: {}, models: {} }, ['models', 'runners', 'status']],
     ['task:create', {}, ['tasks']],
+    ['models:dismiss-suggestion', { id: 'example-model' }, ['models']],
     ['backend:override', {}, ['discovery', 'readiness']],
     ['wizard:state', {}, ['discovery']],
     ['chat:update-session', {}, ['chat-sessions']],
@@ -173,6 +174,7 @@ describe('query invalidations', () => {
     ['runtimeSelection', ['discovery', 'readiness', 'runtime-installs']],
     ['backendOverride', ['discovery', 'readiness']],
     ['modelDelete', ['discovery', 'models']],
+    ['modelDismiss', ['models']],
     ['taskStarted', ['tasks']],
   ] as const)('the local %s action refreshes only affected Library data', async (change, affected) => {
     const fixture = setup();

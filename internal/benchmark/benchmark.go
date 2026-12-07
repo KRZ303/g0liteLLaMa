@@ -11,11 +11,13 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"g0litellama/internal/catalog"
 	"g0litellama/internal/proxyroute"
 	"g0litellama/internal/ranking"
 )
@@ -25,6 +27,8 @@ const (
 	DocumentCount    = 24
 	QueryCount       = 12
 	maxResponseBytes = 1 << 20
+
+	qwenRetrievalInstruction = "Given a search query, retrieve relevant passages that answer the query"
 )
 
 var documents = []document{
@@ -129,7 +133,7 @@ func (options EmbeddingOptions) Resolve(role, modelID string) (EmbeddingOptions,
 
 func embeddingModelFamily(modelID string) string {
 	switch strings.ToLower(strings.TrimSpace(modelID)) {
-	case "qwen3-embedding", "qwen3-embedding-gguf", "qwen3-embedding-q8-mungert", "qwen3-embedding-iq4-mungert":
+	case "qwen3-embedding", "qwen3-embedding-gguf", "qwen3-embedding-q8-mungert", "qwen3-embedding-iq4-mungert", catalog.Qwen3VLEmbeddingID:
 		return "qwen"
 	case "embeddinggemma-litert", "embeddinggemma2-litert", "embeddinggemma2-270m-litert", "embeddinggemma2-440m-litert", "embeddinggemma2-gguf":
 		return "gemma"
@@ -153,12 +157,22 @@ func (options EmbeddingOptions) queryText(question string) string {
 	if options.Format == "retrieval" {
 		switch options.ModelFamily {
 		case "qwen":
-			return "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery: " + question
+			return "Instruct: " + qwenRetrievalInstruction + "\nQuery: " + question
 		case "gemma":
 			return "task: search result | query: " + question
 		}
 	}
 	return question
+}
+
+func (options EmbeddingOptions) queryInput(question, model string) string {
+	if model != catalog.Qwen3VLEmbeddingID {
+		return options.queryText(question)
+	}
+	if options.Format == "retrieval" && options.ModelFamily == "qwen" {
+		return catalog.Qwen3VLEmbeddingPrefix(qwenRetrievalInstruction) + question + catalog.Qwen3VLEmbeddingSuffix
+	}
+	return catalog.Qwen3VLEmbeddingPrefix("") + options.queryText(question) + catalog.Qwen3VLEmbeddingSuffix
 }
 
 func documentTexts(options EmbeddingOptions) []string {
@@ -271,16 +285,30 @@ func (s *Service) runEmbedding(ctx context.Context, runner Runner, options Embed
 	}
 	started := time.Now()
 	docInputs := documentTexts(options)
+	model := modelID(runner)
+	batchSize := len(docInputs)
+	if model == catalog.Qwen3VLEmbeddingID {
+		// A single 24-vector response with 2048 dimensions can exceed 1 MiB.
+		batchSize = 16
+		prefix := catalog.Qwen3VLEmbeddingPrefix("")
+		for i, text := range docInputs {
+			docInputs[i] = prefix + text + catalog.Qwen3VLEmbeddingSuffix
+		}
+	}
 	docStarted := time.Now()
-	docVectors, err := s.requestEmbeddings(ctx, endpoint, modelID(runner), docInputs)
-	if err != nil {
-		return Report{}, err
+	docVectors := make([][]float64, 0, len(docInputs))
+	for batch := range slices.Chunk(docInputs, batchSize) {
+		vectors, err := s.requestEmbeddings(ctx, endpoint, model, batch)
+		if err != nil {
+			return Report{}, err
+		}
+		docVectors = append(docVectors, vectors...)
 	}
 	latencies := []time.Duration{time.Since(docStarted)}
 	rankings := make([][]int, 0, len(queries))
 	for index, query := range queries {
 		requestStarted := time.Now()
-		vectors, err := s.requestEmbeddings(ctx, endpoint, modelID(runner), []string{options.queryText(query.Text)})
+		vectors, err := s.requestEmbeddings(ctx, endpoint, model, []string{options.queryInput(query.Text, model)})
 		latencies = append(latencies, time.Since(requestStarted))
 		if err != nil {
 			return Report{}, err

@@ -804,6 +804,49 @@ func TestBuildPlanOwnsEmbeddingGemma2GGUFProjectorAndPooling(t *testing.T) {
 	}
 }
 
+func TestBuildPlanUsesQwen3VLProjectorsAndPooling(t *testing.T) {
+	models := catalog.NewDefault(t.TempDir()).Entries()
+	for _, tt := range []struct {
+		id, role, pooling string
+	}{
+		{id: "qwen3-vl-embedding-2b-gguf", role: RoleEmbedding, pooling: "--pooling last"},
+		{id: "qwen3-vl-reranker-2b-gguf", role: RoleReranking, pooling: "--pooling rank --reranking"},
+	} {
+		t.Run(tt.id, func(t *testing.T) {
+			input := llamaPlanInput("cpu", "")
+			input.Selection.Role, input.Selection.ModelID = tt.role, tt.id
+			for _, entry := range models {
+				if entry.ID == tt.id {
+					entry.State = catalog.StatePresent
+					input.Models = []catalog.Entry{entry}
+					break
+				}
+			}
+			plan, err := BuildPlan(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			command := strings.Join(plan.Argv, " ")
+			for _, want := range []string{
+				tt.pooling,
+				"--mmproj " + input.Models[0].Companions[0].TargetPath,
+				"--n-gpu-layers 0 --no-mmproj-offload",
+			} {
+				if !strings.Contains(command, want) {
+					t.Fatalf("command missing %q: %s", want, command)
+				}
+			}
+			if slices.Contains(plan.Argv, "--video-fps") != (tt.role == RoleEmbedding) {
+				t.Fatalf("video arguments for %s: %v", tt.role, plan.Argv)
+			}
+			input.Models[0].Companions = nil
+			if _, err := BuildPlan(input); err == nil || !strings.Contains(err.Error(), "projector") {
+				t.Fatalf("missing projector accepted: %v", err)
+			}
+		})
+	}
+}
+
 func TestBuildPlanRejectsInvalidEmbeddingGemma2Projector(t *testing.T) {
 	for _, companion := range []catalog.Companion{{}, {Filename: "other.gguf", TargetPath: "/models/mmproj-embeddinggemma-2-Q8_0.gguf"}, {Filename: "mmproj-embeddinggemma-2-Q8_0.gguf", TargetPath: "/outside/mmproj-embeddinggemma-2-Q8_0.gguf"}} {
 		input := embeddingGemma2GGUFPlanInput()

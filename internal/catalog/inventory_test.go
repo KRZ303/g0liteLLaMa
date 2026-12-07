@@ -10,7 +10,7 @@ import (
 func TestInventoryDiscoversModelsWithoutCatalogEntries(t *testing.T) {
 	root := t.TempDir()
 	models := NewDefault(root, WithEntrySHA256("gemma4-litert", testSHA256("model")))
-	if got := models.Inventory(); len(got.Inventory) != 0 || got.ModelFolder != root || len(got.Suggestions) != 12 {
+	if got := models.Inventory(); len(got.Inventory) != 0 || got.ModelFolder != root || len(got.Suggestions) != 14 {
 		t.Fatalf("empty inventory = %+v", got)
 	}
 	const standalone = "My Model.LITERTLM"
@@ -95,7 +95,7 @@ func TestInventoryReportsAnUnavailableModelFolder(t *testing.T) {
 	root := filepath.Join(parent, "file")
 	writeInventoryFile(t, parent, "file")
 	snapshot := NewDefault(root).Inventory()
-	if snapshot.InventoryError == "" || len(snapshot.Inventory) != 0 || len(snapshot.Suggestions) != 12 {
+	if snapshot.InventoryError == "" || len(snapshot.Inventory) != 0 || len(snapshot.Suggestions) != 14 {
 		t.Fatalf("unavailable inventory = %+v", snapshot)
 	}
 }

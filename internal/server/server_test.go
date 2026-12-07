@@ -676,8 +676,8 @@ func TestModelsEndpointListsCatalog(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
 		t.Fatalf("decode models: %v", err)
 	}
-	if len(body.Models) != 12 {
-		t.Fatalf("models = %d, want 12", len(body.Models))
+	if len(body.Models) != 14 {
+		t.Fatalf("models = %d, want 14", len(body.Models))
 	}
 	assertOptionalJuliaModel(t, body.Models)
 	if body.Models[0].ID == "" || body.Models[0].TargetPath == "" {
@@ -691,10 +691,17 @@ func TestModelsEndpointListsCatalog(t *testing.T) {
 func TestModelsEndpointUsesCommandBusStateWhenConfigured(t *testing.T) {
 	t.Parallel()
 
+	const missingID = "gemma4-litert"
+	const presentID = "qwen3-reranker-q4km"
 	bus := store.NewCommandBus(store.AppState{
 		Models: store.ModelsState{
-			Models: []catalog.Entry{{ID: "state-model"}},
+			Models: []catalog.Entry{
+				{ID: "state-model"},
+				{ID: missingID, State: catalog.StateMissing},
+				{ID: presentID, State: catalog.StatePresent},
+			},
 		},
+		DismissedModelSuggestions: []string{missingID, presentID},
 	})
 	handler := New(Options{CommandBus: bus}).Handler()
 	req := httptest.NewRequest(http.MethodGet, "/g0litellama/v1/models", nil)
@@ -705,12 +712,18 @@ func TestModelsEndpointUsesCommandBusStateWhenConfigured(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	var body store.ModelsState
+	var body catalog.ModelInventory
 	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
 		t.Fatalf("decode models: %v", err)
 	}
-	if len(body.Models) != 1 || body.Models[0].ID != "state-model" {
-		t.Fatalf("models = %#v, want command-bus state", body.Models)
+	if len(body.Models) != 2 || body.Models[0].ID != "state-model" || body.Models[1].ID != presentID {
+		t.Fatalf("models = %#v, want command-bus state without dismissed missing models", body.Models)
+	}
+	if len(body.Suggestions) != 1 || body.Suggestions[0].ID != "state-model" {
+		t.Fatalf("suggestions = %#v, want only the visible model", body.Suggestions)
+	}
+	if !reflect.DeepEqual(body.DefaultSetupModelIDs, []string{"qwen3-embedding-iq4-mungert"}) {
+		t.Fatalf("defaults = %#v, want only the visible default", body.DefaultSetupModelIDs)
 	}
 }
 

@@ -27,14 +27,16 @@ export function embeddingFileTypes(modalities: readonly InputModality[]): string
   return Object.entries(fileModalities).filter(([, modality]) => modalities.includes(modality)).map(([type]) => type).join(',');
 }
 
+const mediaEmbeddingModels = new Map<string, readonly InputModality[]>([
+  ['llamacpp/embeddinggemma2-gguf', ['text', 'image', 'audio', 'video']],
+  ['llamacpp/qwen3-vl-embedding-2b-gguf', ['text', 'image', 'video']],
+  ['litert/embeddinggemma2-litert', ['text', 'image', 'audio']],
+  ['litert/embeddinggemma2-440m-litert', ['text', 'image']],
+]);
+
 export function embeddingModalities(runner: Runner | undefined, models: readonly Model[]): InputModality[] {
   if (runner === undefined) return ['text'];
-  const supported: InputModality[] = runner.runtime === 'llamacpp' && runner.modelId === 'embeddinggemma2-gguf'
-    ? ['text', 'image', 'audio', 'video']
-    : runner.runtime === 'litert' && runner.modelId === 'embeddinggemma2-litert'
-      ? ['text', 'image', 'audio']
-      : runner.runtime === 'litert' && runner.modelId === 'embeddinggemma2-440m-litert'
-        ? ['text', 'image'] : ['text'];
+  const supported = mediaEmbeddingModels.get(`${runner.runtime}/${runner.modelId}`) ?? ['text'] as const;
   const declared = models.find((model) => model.id === runner.modelId && model.runtime === runner.runtime)?.inputModalities;
   return declared === undefined ? ['text'] : supported.filter((modality) => declared.includes(modality));
 }

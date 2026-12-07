@@ -39,6 +39,8 @@ test('model metadata narrows known runtime modalities and keeps other models tex
   };
   expect(embeddingModalities(runner, [model])).toEqual(['text', 'image']);
   expect(embeddingModalities(runner, [{ ...model, inputModalities: [...all] }])).toEqual([...all]);
+  const qwen = 'qwen3-vl-embedding-2b-gguf';
+  expect(embeddingModalities({ ...runner, modelId: qwen }, [{ ...model, id: qwen, inputModalities: [...all] }])).toEqual(['text', 'image', 'video']);
   expect(embeddingModalities({ ...runner, runtime: 'litert', modelId: 'embeddinggemma2-litert' }, [{ ...model, runtime: 'litert', id: 'embeddinggemma2-litert', inputModalities: [...all] }])).toEqual(['text', 'image', 'audio']);
   for (const [id, supported] of [
     ['embeddinggemma2-270m-litert', ['text']],

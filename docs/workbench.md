@@ -184,7 +184,7 @@ See [Desktop debugging](desktop-debugging.md) for platform webview inspection.
 | `g0litellama setup` | Create the account if needed, choose folders, and print the checks and start command. |
 | `g0litellama paths` | Print all five effective folders and their sources. |
 | `g0litellama paths --home DIR --models DIR --runtimes DIR --litert-cache DIR --llama-cache DIR` | Save the named folders. Each option is optional. |
-| `g0litellama check` | Print the `uv` state, hardware, runtime candidates, and recommended set. |
+| `g0litellama check` | Print the `uv` state, hardware, runtime candidates, and default model suggestions for a new application home. |
 
 Use Library to install and select runtimes or download models.
 Open **Library → Models** to see the active model folder. Copy a model into that folder or any subfolder.
@@ -193,6 +193,8 @@ Inventory includes unfamiliar formats and models without an installed runtime.
 Compatible models copied by hand or downloaded before ownership receipts remain available to New runner.
 Manage those files in the displayed folder. Library offers Delete for unchanged files with a matching download receipt.
 Open **Library → Suggestions** for the built-in downloads.
+Select **Dismiss** to remove a suggestion from Library and recommended downloads across restarts.
+Downloaded files stay in Models, and their runners remain available.
 Choose **Download from Hugging Face** to paste a repository or file link and select files.
 Downloads continue after navigation, reload, or window hide. Quitting the app cancels them.
 Nextcloud public-share URLs remain renderer-memory/per-download values, and
@@ -228,6 +230,13 @@ query's relevant-document rank. Embedding runs offer plain text and family-speci
 retrieval formatting. Results record the format and model family. Main runners
 use the `/v1/rerank` chat adapter.
 The default embedding model remains Qwen3 Embedding IQ4 on llama.cpp.
+Library → Suggestions also offers **Qwen3-VL-Embedding-2B** and **Qwen3-VL-Reranker-2B**.
+Choose the embedding model to produce vectors or the reranker to score documents against a query.
+Each download includes a Q4_K_M model and its matching vision projector, about 1.93 GB together.
+Choose the corresponding Embedding or Reranking role in New runner.
+Tools → Embeddings accepts text, PNG, JPEG, and MP4 for the Qwen embedder.
+Tools → Rerank accepts text. The Qwen rerank API also accepts inline PNG and JPEG images.
+[Reranking inputs](../API.md#qwen3-vl-reranking-inputs)
 LiteRT-LM 0.20.0 serves three optional EmbeddingGemma 2 models.
 Use 270M for text, 440M for text and images, or 740M for text, images, and WAV audio.
 Each has a separate model ID. Re-embed existing indexes before switching models.
@@ -246,7 +255,7 @@ Runtime context limits can reject files below the transport limit.
 
 To embed local media in the desktop application:
 
-1. In Library, download an EmbeddingGemma 2 model and install its runtime.
+1. In Library, download a media-capable embedding model and install its runtime.
 2. Open New runner and launch the model with the Embedding role.
 3. Open Tools, Embeddings.
 4. Select the running Embedding runner.
@@ -257,7 +266,7 @@ To embed local media in the desktop application:
 The panel combines ordered files and optional text into one embedding.
 It holds files in memory and supports request cancellation.
 Combined text and files must fit within 20 MiB and 16 parts.
-The API additionally supports ordered batches; see [the media contract](../API.md#embeddinggemma-2-media-inputs).
+The API additionally supports ordered batches; see [the media contract](../API.md#media-embedding-inputs).
 This workflow adds no persistent search index or media store.
 
 The catalog retires the first-generation EmbeddingGemma 300M model.

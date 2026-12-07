@@ -289,6 +289,8 @@ Structure:
 - **Suggestions**
   - The count of missing models of the default set.
   - Primary button Download recommended. Hide the row when no model is missing.
+  - Offer Dismiss on each suggestion. Keep dismissed suggestions out of Library and Setup across restarts.
+  - Keep downloaded files available in Models and existing runners available in Runners.
 - **Filters**
   - Find, Role, Runtime, State.
 - **Model row**

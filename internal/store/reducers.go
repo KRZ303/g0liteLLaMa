@@ -82,6 +82,8 @@ func RootReduce(state AppState, action ActionEnvelope) AppState {
 		return ReduceWizard(state, action)
 	case ActionTypeSettingsUpdate:
 		return ReduceSettings(state, action)
+	case ActionTypeModelSuggestionDismiss:
+		return reduceModelSuggestionDismiss(state, action)
 	case ActionTypePrepareInteractive:
 		return reducePrepareInteractive(state)
 	case ActionTypeProjectionRefresh:
@@ -93,6 +95,15 @@ func RootReduce(state AppState, action ActionEnvelope) AppState {
 	default:
 		return state
 	}
+}
+
+func reduceModelSuggestionDismiss(state AppState, action ActionEnvelope) AppState {
+	var payload ModelSuggestionDismissPayload
+	if err := json.Unmarshal(action.Payload, &payload); err == nil && payload.ID != "" &&
+		!slices.Contains(state.DismissedModelSuggestions, payload.ID) {
+		state.DismissedModelSuggestions = append(state.DismissedModelSuggestions, payload.ID)
+	}
+	return state
 }
 
 func reducePrepareInteractive(state AppState) AppState {
