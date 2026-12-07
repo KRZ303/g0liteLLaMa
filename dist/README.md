@@ -1,4 +1,4 @@
-# G0LiteLLaMa Release Artifacts
+# g0liteLLaMa release artifacts
 
 `scripts/build-release.*` writes the standalone core with the embedded web UI.
 Generated platform directories and desktop bundles are ignored by Git.
@@ -17,3 +17,5 @@ desktop-<target>/
 
 Core outputs are raw directories. The desktop builders stage unsigned bundles
 for macOS and Windows. On Linux, open the core's web UI in a browser.
+
+[Run a built core](../docs/release-quickstart.md)

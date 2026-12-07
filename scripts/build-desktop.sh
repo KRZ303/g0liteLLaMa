@@ -32,9 +32,7 @@ host_target() {
   esac
 }
 
-# bundle_icon copies an existing .icns source, or builds one from a PNG source.
-# The tray icon is the only icon that survived the Tauri removal, so it is the
-# fallback; the builder never references a deleted path.
+# bundle_icon copies the app icon or builds it from a PNG fallback.
 bundle_icon() {
   local destination="$1" candidate source="" iconset_dir="" set_dir="" size
   for candidate in \

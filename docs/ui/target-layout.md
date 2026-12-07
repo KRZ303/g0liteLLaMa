@@ -81,7 +81,8 @@ Structure:
   - Search and run. Ctrl K or Cmd K opens the command palette.
   - Connection pill. A click opens a popover with the state and Check connection.
   - Account menu: Account and API key and Appearance. Show Sign out in the browser.
-  - On the desktop, place the brand at the left of the full-width title bar and window controls at the right.
+  - Place the llama and product name at the left of the desktop title bar. Keep the window controls at the right.
+  - In the browser, show the llama beside the product name on the account form and above the rail.
   - Place the rail and workspace below the desktop title bar.
   - Draw a continuous themed border around the desktop window. Keep window controls accessible before sign-in.
 - **Workspace**

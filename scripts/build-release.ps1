@@ -96,7 +96,7 @@ foreach ($Target in $Targets) {
     Restore-GoEnv -PreviousGoEnv $PreviousGoEnv
   }
 
-  Copy-Item (Join-Path $Root "README.md") (Join-Path $Dir "README.md")
+  Copy-Item (Join-Path $Root "docs\release-quickstart.md") (Join-Path $Dir "README.md")
 }
 
 Write-Host "Built g0liteLLaMa release artifacts in $OutDir"

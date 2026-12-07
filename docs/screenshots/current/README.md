@@ -17,6 +17,17 @@ were captured through the removed Tauri debug bridge. Treat those files as histo
 Use screenshots from Playwright and the release-built core for the browser target.
 Use live Wails captures for the macOS and Windows app.
 
+## December 7 mascot
+
+The Runners workspace shows the llama beside the product name in the desktop title bar.
+Three external test runners on loopback supplied the Main, Embedding, and Reranking routes. [Runners workspace](wails-mascot.png)
+
+The hidden macOS arm64 Wails development shell used Vite on port 5173 and a disposable core on port 31834.
+The display measured 1512×982 logical pixels and 3024×1964 physical pixels. Usable bounds were (59, 0, 1453, 949).
+WebKit rendered the 128×128 portrait at 36×36 CSS pixels, with 12 px before the product name.
+`WKWebView.takeSnapshot` exported the 1440×866 CSS viewport at 2× scale to a 2880×1732 PNG. The shell stayed inactive.
+[Native reproduction steps](../../desktop-debugging.md#verify-the-mascot)
+
 ## December 7 Library resizing
 
 - Models shows a 192-character runner ID wrapping within the inventory. [Model inventory](wails-model-inventory.png)

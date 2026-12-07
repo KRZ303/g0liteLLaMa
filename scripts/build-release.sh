@@ -47,7 +47,7 @@ for target in "${targets[@]}"; do
   CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
     go build -tags webassets -trimpath -ldflags "$ldflags" -o "$dir/$bin" ./cmd/g0litellama
 
-  cp "$root/README.md" "$dir/README.md"
+  cp "$root/docs/release-quickstart.md" "$dir/README.md"
 done
 
 printf 'Built g0liteLLaMa release artifacts in %s\n' "$out"

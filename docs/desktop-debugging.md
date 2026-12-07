@@ -330,6 +330,16 @@ Settle paused entry transitions before exporting both themes through `WKWebView.
 Record the window visibility and activation state. Keep the overlay out of the production build.
 [WU-34 capture manifest](screenshots/current/README.md#november-20-windows-and-review-corrections)
 
+### Verify the mascot
+
+1. Follow the [background Wails procedure](#verify-wu-34) with a disposable application home.
+2. Set the hidden WebKit viewport to 1440×866 CSS pixels.
+3. Check that the llama appears beside the product name on Create account.
+4. Create a disposable account. Connect external Main, Embedding, and Reranking fixtures that answer `GET /v1/models` on loopback.
+5. Assign each fixture to its route. Open Runners in the dark theme.
+6. Confirm the title bar image decoded. Record its natural and displayed sizes.
+7. Export the settled workspace with `WKWebView.takeSnapshot` as `wails-mascot.png`. Record display geometry, scale, and window visibility.
+
 ### Verify the desktop frame and scrollbars
 
 Use the hidden Wails development procedure and a disposable home.

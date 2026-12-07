@@ -27,6 +27,13 @@ The linker prints macOS minimum-version warnings from Wails' cgo objects. They
 do not fail the build. `bin/` is a build output. Keep it out of Git or place
 the binary outside the repository.
 
+To refresh the desktop icons on macOS, install Pillow for Python 3.
+Run `python3 scripts/generate-icons.py` from the repository root.
+The script generates the icons from `docs/mascot.png`.
+The macOS menu bar uses a template image, and the Windows tray uses a color image.
+Then run `GOWORK=off go generate ./assets` from this directory.
+Go links the resulting icon resources into Windows executables.
+
 ## Run
 
 ```bash

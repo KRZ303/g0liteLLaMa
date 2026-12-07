@@ -11,6 +11,9 @@ The rail lists Runners, Chat, Tools, API explorer, Library, and Settings. Setup 
 a step is open. The top bar shows the page title, API address, command palette,
 connection popover, and account menu.
 
+The pixel-art llama appears beside the product name in the desktop title bar, browser account form, and browser rail.
+The browser tab uses the same portrait. [Native workspace capture](docs/screenshots/current/README.md#december-7-mascot)
+
 Create account and Sign in appear before the frame. Wails exchanges the
 startup fragment for an HttpOnly cookie before loading workspace resources.
 On first desktop launch, Create account shows an application home picker with the username and password.

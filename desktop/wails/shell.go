@@ -95,6 +95,7 @@ func (s *shell) build() *application.App {
 	s.app = application.New(application.Options{
 		Name:              windowTitle,
 		Description:       "g0liteLLaMa desktop shell",
+		Icon:              assets.AppIcon,
 		RawMessageHandler: s.handleWindowChrome,
 		Mac: application.MacOptions{
 			ActivationPolicy: application.ActivationPolicyRegular,
@@ -170,7 +171,7 @@ func (s *shell) buildTray() {
 		tray.SetTemplateIcon(assets.TrayIcon)
 		tray.SetLabel("G0")
 	} else {
-		tray.SetIcon(assets.TrayIcon)
+		tray.SetIcon(assets.WindowsTrayIcon)
 	}
 	tray.SetTooltip(windowTitle)
 	tray.SetMenu(menu)
