@@ -275,7 +275,7 @@ Native macOS development and clean-candidate packaged checks passed.
 The current Wails screenshot and exact limits are recorded in `docs/desktop-acceptance.md`.
 Windows cross-compilation passed for both architectures; native Windows/Linux acceptance remains separate.
 This migration does not accept WU-18, unblock WU-17, or authorize publication.
-PR #1 merged the branch on October 29 as `b81f985`.
+The [Wails migration milestone](https://github.com/KRZ303/g0liteLLaMa/commit/e82515fe2abf0906260f9c15c69baaf1d4fc7888) records the changes merged on October 29.
 WU-18 remediation is merged; its recorded criteria received independent acceptance on November 7.
 The follow-up request subsequently authorized archival; WU-18 is accepted and archived.
 The [November maintenance receipt](maintenance-execution-20261107.md) records the current work.

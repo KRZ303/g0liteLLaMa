@@ -22,7 +22,7 @@ WU-13 remains blocked by external capability prerequisites.
 WU-14 request correctness and WU-15 desktop contracts are accepted.
 WU-16 accepted source candidate `a1be33b` for the declared native macOS scope.
 WU-17 distribution remains blocked pending target access and distribution authority.
-WU-18 remediation merged through PR #1 on October 29 as `b81f985`.
+The October 29 [Wails migration milestone](https://github.com/KRZ303/g0liteLLaMa/commit/e82515fe2abf0906260f9c15c69baaf1d4fc7888) includes the WU-18 remediation.
 Independent review accepted WU-18's recorded criteria on November 7.
 WU-18 is accepted and archived after the explicit November 7 follow-up request.
 The [maintenance receipt](docs/maintenance-execution-20261107.md) records the current execution and decisions.
