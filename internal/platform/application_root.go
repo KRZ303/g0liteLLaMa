@@ -82,11 +82,25 @@ func ResolveApplicationHome(explicitRoot string, executablePath string) (Applica
 		if configErr != nil {
 			return ApplicationHome{}, configErr
 		}
-		value, source = strings.TrimSpace(config.Home), "config"
+		value, source = config.applicationHomeChoice(defaultPath)
 	}
-	if value == "" {
-		value, source = defaultPath, "default"
+	application := ApplicationHome{
+		DefaultPath:  defaultPath,
+		AppPath:      appPath,
+		AdjacentPath: filepath.Join(filepath.Dir(appPath), applicationDirName),
+		ConfigPath:   configPath,
 	}
+	return application.withPaths(value, source, cwd, home, config)
+}
+
+func (config applicationHomeConfig) applicationHomeChoice(defaultPath string) (path, source string) {
+	if value := strings.TrimSpace(config.Home); value != "" {
+		return value, "config"
+	}
+	return defaultPath, "default"
+}
+
+func (application ApplicationHome) withPaths(value, source, cwd, home string, config applicationHomeConfig) (ApplicationHome, error) {
 	resolved, err := resolveHomePath(value, cwd, home)
 	if err != nil {
 		return ApplicationHome{}, err
@@ -98,22 +112,12 @@ func ResolveApplicationHome(explicitRoot string, executablePath string) (Applica
 	if err != nil {
 		return ApplicationHome{}, err
 	}
-	return ApplicationHome{
-		Path:              resolved,
-		Source:            source,
-		DefaultPath:       defaultPath,
-		AppPath:           appPath,
-		AdjacentPath:      filepath.Join(filepath.Dir(appPath), applicationDirName),
-		ConfigPath:        configPath,
-		ModelPath:         storage.model.path,
-		ModelSource:       storage.model.source,
-		RuntimePath:       storage.runtime.path,
-		RuntimeSource:     storage.runtime.source,
-		LiteRTCachePath:   storage.liteRTCache.path,
-		LiteRTCacheSource: storage.liteRTCache.source,
-		LlamaCachePath:    storage.llamaCache.path,
-		LlamaCacheSource:  storage.llamaCache.source,
-	}, nil
+	application.Path, application.Source = resolved, source
+	application.ModelPath, application.ModelSource = storage.model.path, storage.model.source
+	application.RuntimePath, application.RuntimeSource = storage.runtime.path, storage.runtime.source
+	application.LiteRTCachePath, application.LiteRTCacheSource = storage.liteRTCache.path, storage.liteRTCache.source
+	application.LlamaCachePath, application.LlamaCacheSource = storage.llamaCache.path, storage.llamaCache.source
+	return application, nil
 }
 
 const (
@@ -202,7 +206,7 @@ func SaveApplicationHome(value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := validateSavedStoragePath(resolved, "application home", false); err != nil {
+	if err := validateSavedStoragePath(resolved, "application home", false, ""); err != nil {
 		return "", err
 	}
 	configPath := filepath.Join(home, applicationDirName, "config.json")
@@ -228,7 +232,7 @@ func SaveModelPath(value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := validateSavedStoragePath(resolved, "model folder", false); err != nil {
+	if err := validateSavedStoragePath(resolved, "model folder", false, ""); err != nil {
 		return "", err
 	}
 	configPath := filepath.Join(home, applicationDirName, "config.json")
@@ -274,28 +278,44 @@ func readApplicationHomeConfig(path string) (applicationHomeConfig, error) {
 }
 
 func writeApplicationHomeConfig(path string, config applicationHomeConfig) error {
-	dir := filepath.Dir(path)
+	stagedPath, err := stageApplicationHomeConfig(path, config)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(stagedPath)
+	return replaceApplicationHomeConfig(stagedPath, path)
+}
+
+func stageApplicationHomeConfig(path string, config applicationHomeConfig) (string, error) {
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
-		return err
+		return "", err
 	}
-	tmp, err := os.CreateTemp(dir, "config.json.tmp-*")
+	return stageApplicationHomeConfigBytes(path, append(data, '\n'))
+}
+
+func stageApplicationHomeConfigBytes(path string, data []byte) (string, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "config.json.tmp-*")
 	if err != nil {
-		return err
+		return "", err
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
 	if err = tmp.Chmod(0o600); err == nil {
-		_, err = tmp.Write(append(data, '\n'))
+		_, err = tmp.Write(data)
 	}
 	if err == nil {
 		err = tmp.Sync()
 	}
 	err = errors.Join(err, tmp.Close())
 	if err != nil {
-		return fmt.Errorf("write application home config: %w", err)
+		_ = os.Remove(tmpName)
+		return "", fmt.Errorf("write application home config: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	return tmpName, nil
+}
+
+func replaceApplicationHomeConfig(stagedPath, path string) error {
+	if err := os.Rename(stagedPath, path); err != nil {
 		return fmt.Errorf("replace application home config: %w", err)
 	}
 	return nil
@@ -361,7 +381,7 @@ func validateStoragePath(path string, label string) error {
 	return nil
 }
 
-func validateSavedStoragePath(path string, label string, executable bool) error {
+func validateSavedStoragePath(path string, label string, executable bool, pendingApplicationHome string) error {
 	if err := validateStoragePath(path, label); err != nil {
 		return err
 	}
@@ -373,6 +393,11 @@ func validateSavedStoragePath(path string, label string, executable bool) error 
 	if os.IsNotExist(err) {
 		probeRoot = filepath.Dir(path)
 		info, err = os.Stat(probeRoot)
+		if os.IsNotExist(err) && sameHostPath(probeRoot, pendingApplicationHome) {
+			// First run creates the application home before it opens the workspace.
+			probeRoot = filepath.Dir(probeRoot)
+			info, err = os.Stat(probeRoot)
+		}
 		if os.IsNotExist(err) {
 			return fmt.Errorf("%s parent %q does not exist; create it first", label, probeRoot)
 		}

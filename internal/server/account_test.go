@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"g0litellama/internal/account"
+	"g0litellama/internal/platform"
 	"g0litellama/internal/proxy"
 	"g0litellama/internal/store"
 )
@@ -287,9 +290,149 @@ func TestDesktopAccountSetupRequiresHandoff(t *testing.T) {
 	if rec := sendAccountTestRequest(t, h, http.MethodPost, accountPath, credentials, nil, token); rec.Code != http.StatusConflict {
 		t.Fatalf("duplicate desktop account creation status %d", rec.Code)
 	}
+	storage := t.TempDir()
+	input := accountCreationRequest{accountCredentials: credentials, Storage: &platform.HostConfigurationUpdate{ApplicationHome: &storage}}
+	if rec := sendAccountTestRequest(t, h, http.MethodPost, accountPath, input, nil, token); rec.Code != http.StatusConflict {
+		t.Fatalf("configured desktop accepted first-run storage: %d", rec.Code)
+	}
 	cookie := testLogin(t, h, credentials.Password)
 	if rec := sendAccountTestRequest(t, h, http.MethodPost, accountPath, credentials, cookie, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("login-session account creation status %d", rec.Code)
+	}
+}
+
+func TestFirstRunDesktopSessionOnlyServesSetup(t *testing.T) {
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	t.Setenv("USERPROFILE", userHome)
+	appHome := filepath.Join(userHome, ".g0liteLLaMa")
+	configuration := platform.NewHostConfigurationService(platform.HostConfigurationOptions{
+		Current: platform.ApplicationHome{Path: appHome, DefaultPath: appHome, ConfigPath: filepath.Join(appHome, "config.json")},
+	})
+	accounts := account.NewStore(appHome)
+	desktop, token, err := NewDesktopSessionToken()
+	if err != nil {
+		t.Fatal("create disposable desktop session")
+	}
+	s := New(Options{
+		Account: accounts, DesktopSession: desktop, HostConfiguration: configuration,
+		NativeHost: &fakeNativeHost{path: userHome, found: true},
+		UIAssets:   fstest.MapFS{"index.html": {Data: []byte("first-run setup")}},
+		FirstRunSetup: func(username, password string, storage platform.HostConfigurationUpdate) error {
+			t.Error("authorization check unexpectedly invoked account setup")
+			return account.ErrInvalidInput
+		},
+	})
+	t.Cleanup(s.Close)
+	h := s.Handler()
+	// Use a cookie to exercise the same handoff as the webview.
+	handoff := sendAccountTestRequest(t, h, http.MethodPost, DesktopSessionPath, nil, nil, token)
+	cookies := handoff.Result().Cookies()
+	if handoff.Code != http.StatusNoContent || len(cookies) != 1 {
+		t.Fatal("desktop handoff did not issue its cookie")
+	}
+	cookie := cookies[0]
+	credentials := accountCredentials{Username: accountTestUser, Password: testPassword(t)}
+	if err := accounts.Create(credentials.Username, credentials.Password); err != nil {
+		t.Fatal("create an account through another entry point while setup is open")
+	}
+	record, err := accounts.Load()
+	if err != nil {
+		t.Fatal("read externally created account")
+	}
+	for _, tc := range []struct {
+		method, route string
+		cookie        *http.Cookie
+		bearer        string
+		want          int
+	}{
+		{http.MethodGet, "/", nil, "", http.StatusOK},
+		{http.MethodGet, healthPath, nil, "", http.StatusOK},
+		{http.MethodGet, accountPath, cookie, "", http.StatusOK},
+		{http.MethodGet, hostConfigurationPath, cookie, "", http.StatusOK},
+		{http.MethodPost, nativeSelectDirectoryPath, cookie, "", http.StatusOK},
+		{http.MethodPost, nativeQuitPath, cookie, "", http.StatusAccepted},
+		{http.MethodGet, hostConfigurationPath, nil, "", http.StatusUnauthorized},
+		{http.MethodPost, nativeSelectDirectoryPath, nil, record.APIKey, http.StatusUnauthorized},
+		{http.MethodPost, nativeQuitPath, nil, "", http.StatusUnauthorized},
+		{http.MethodPost, accountPath, nil, "", http.StatusUnauthorized},
+		{http.MethodPost, accountLoginPath, nil, "", http.StatusUnauthorized},
+		{http.MethodPatch, hostConfigurationPath, cookie, "", http.StatusMethodNotAllowed},
+		{http.MethodGet, accountTestStatusPath, cookie, "", http.StatusNotFound},
+		{http.MethodGet, "/g0litellama/v1/ws", cookie, "", http.StatusNotFound},
+		{http.MethodGet, "/v1/models", cookie, "", http.StatusNotFound},
+		{http.MethodGet, "/v1/models", nil, record.APIKey, http.StatusUnauthorized},
+	} {
+		rec := sendAccountTestRequest(t, h, tc.method, tc.route, nil, tc.cookie, tc.bearer)
+		if rec.Code != tc.want {
+			t.Errorf("%s %s status = %d, want %d", tc.method, tc.route, rec.Code, tc.want)
+		}
+		if tc.route == accountPath && tc.method == http.MethodGet && strings.TrimSpace(rec.Body.String()) != `{"configured":false}` {
+			t.Error("first-run handler advertised an account before the workspace was ready")
+		}
+	}
+	hostile := httptest.NewRequest(http.MethodPost, accountPath, nil)
+	hostile.AddCookie(cookie)
+	hostile.Header.Set("Origin", "http://127.0.0.1:5173")
+	rejected := httptest.NewRecorder()
+	h.ServeHTTP(rejected, hostile)
+	if rejected.Code != http.StatusForbidden {
+		t.Fatalf("undeclared Vite origin status = %d, want 403", rejected.Code)
+	}
+}
+
+func TestFirstRunAccountRequestPassesOptionalStorageAndReturnsSafeErrors(t *testing.T) {
+	desktop, token, err := NewDesktopSessionToken()
+	if err != nil {
+		t.Fatal("create disposable desktop session")
+	}
+	credentials := accountCredentials{Username: accountTestUser, Password: testPassword(t)}
+	chosenHome := filepath.Join(t.TempDir(), ".g0litellama")
+	var setupErr error
+	var lastStorage platform.HostConfigurationUpdate
+	var setupCalls int
+	s := New(Options{DesktopSession: desktop, FirstRunSetup: func(username, password string, storage platform.HostConfigurationUpdate) error {
+		setupCalls++
+		lastStorage = storage
+		if username != credentials.Username || password != credentials.Password {
+			t.Error("account setup did not receive the supplied test credentials")
+		}
+		return setupErr
+	}})
+	t.Cleanup(s.Close)
+	h := s.Handler()
+	for _, tc := range []struct {
+		setupErr error
+		status   int
+		code     string
+		message  string
+	}{
+		{fmt.Errorf("%w: application home parent must be writable", platform.ErrInvalidHostConfiguration), http.StatusBadRequest, "invalid_storage_path", "application home parent must be writable"},
+		{account.ErrAccountExists, http.StatusConflict, "conflict", "account already exists"},
+		{fmt.Errorf("private account store failure"), http.StatusInternalServerError, "internal_error", "account operation failed"},
+		{nil, http.StatusNoContent, "", ""},
+	} {
+		setupErr = tc.setupErr
+		input := accountCreationRequest{accountCredentials: credentials, Storage: &platform.HostConfigurationUpdate{ApplicationHome: &chosenHome}}
+		rec := sendAccountTestRequest(t, h, http.MethodPost, accountPath, input, nil, token)
+		if rec.Code != tc.status || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("setup status = %d, want %d with no-store", rec.Code, tc.status)
+		}
+		if lastStorage.ApplicationHome == nil || *lastStorage.ApplicationHome != chosenHome || lastStorage.ModelFolder != nil {
+			t.Fatal("setup did not receive only the supplied storage field")
+		}
+		if tc.code != "" {
+			var apiError ActionAPIError
+			if err := json.Unmarshal(rec.Body.Bytes(), &apiError); err != nil || apiError.Code != tc.code || !strings.Contains(apiError.Message, tc.message) {
+				t.Fatalf("setup error code = %q, want %q with expected message", apiError.Code, tc.code)
+			}
+		}
+	}
+	if rec := sendAccountTestRequest(t, h, http.MethodPost, accountPath, credentials, nil, token); rec.Code != http.StatusNoContent || lastStorage != (platform.HostConfigurationUpdate{}) {
+		t.Fatalf("setup without storage status = %d, want 204 and no overrides", rec.Code)
+	}
+	if setupCalls != 5 {
+		t.Fatalf("setup calls = %d, want 5", setupCalls)
 	}
 }
 

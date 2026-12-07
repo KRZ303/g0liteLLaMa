@@ -254,7 +254,8 @@ export function App() {
 
   if (gate === 'create' || gate === 'login') {
     return <AccountGate key={gate} create={gate === 'create'} api={sessionClient} onComplete={completeSignIn}
-      passwordChanged={gate === 'login' && passwordChanged} desktopWindow={desktopWindow} />;
+      passwordChanged={gate === 'login' && passwordChanged} desktopWindow={desktopWindow}
+      bridge={gate === 'create' && nativeDesktop ? nativeBridge : undefined} />;
   }
   // The router can commit the redirect after the account probe settles.
   if (!inWorkspace || awaitingRoot) {

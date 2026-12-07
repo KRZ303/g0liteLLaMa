@@ -101,7 +101,10 @@ Structure:
   - Expand the content upward from the ticker within one surface. Click the ticker again to collapse it.
   - A drag of the bar upward opens the panel and sets its height.
 - **Gates before the shell**
-  - Keep the core check, Create account, Sign in and the landing check as they are.
+  - On first desktop launch, show the application home picker beside the account credentials.
+  - Keep **Override the other storage folders** unchecked by default.
+  - When selected, show pickers for the model folder, runtime folder, LiteRT-LM cache, and llama.cpp cache.
+  - Create the account and open the workspace with the chosen paths in the same window.
 
 Notes:
 
@@ -406,6 +409,7 @@ Structure:
 - **Storage**
   - Five folders: application home, model folder, runtime folder, LiteRT-LM cache folder, llama.cpp cache folder.
   - For each folder: the current value, the value for the next start, the source, Choose, Save.
+  - On desktop, Choose fills the field with the selected parent's `.g0litellama` subfolder. Typing sets an exact path.
   - A notice that changes apply at the next start.
   - Desktop: Quit, with the sentence "Start the app again to apply." Browser: the sentence "Restart the core to apply."
   - Keep the sentences of WU-22 for a change of the application home.
@@ -587,8 +591,8 @@ The counts for the target are a design intent. They are not measured.
 - Today: 13 steps, 7 places, 10 changes of place.
 - Target: 5 steps, 3 places, 2 changes of place.
 
-1. Before the shell: Create the account.
-2. Setup: The app opens Setup. Optional: Change folders first.
+1. Choose the application home and any optional folder overrides on Create account. Create the account.
+2. The app opens Setup with the selected folders active.
 3. Setup: Press Install recommended. Runtimes and default models install here.
 4. Setup: Press Launch. The recommended runner starts and becomes the Main route.
 5. Chat: Press Open Chat. Type and send.

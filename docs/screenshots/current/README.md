@@ -17,6 +17,18 @@ were captured through the removed Tauri debug bridge. Treat those files as histo
 Use screenshots from Playwright and the release-built core for the browser target.
 Use live Wails captures for the macOS and Windows app.
 
+## December 7 first-launch storage
+
+- The initial form shows credentials and the application home picker. [Default form](wails-first-launch-storage-default.png)
+- The checked override option reveals four additional pickers. [Expanded form](wails-first-launch-storage-overrides.png)
+
+The hidden macOS arm64 Wails development window used a disposable user home. Both credential fields were empty during capture.
+A native host fixture supplied the selected directories through the desktop picker route.
+WebKit rendered at 1439×903 logical pixels and 2× scale. Its snapshot API exported both 2878×1806 PNGs.
+The display measured 1512×982 logical pixels and 3024×1964 physical pixels. The work area measured 1453×949 at (59, 0).
+Account creation opened Setup in the same window. Storage showed all five selected paths as current, including after relaunch.
+[Native reproduction steps](../../desktop-debugging.md#verify-native-account-states)
+
 ## December 7 desktop frame and scrollbars
 
 - The account gate shows the full-width title bar and the app outline on all four edges. [Create account](wails-window-controls-account.png)

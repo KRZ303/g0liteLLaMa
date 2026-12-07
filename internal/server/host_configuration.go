@@ -7,6 +7,15 @@ import (
 	"g0litellama/internal/platform"
 )
 
+const hostConfigurationPath = "/g0litellama/v1/host-configuration"
+
+func (s *Server) handleFirstRunHostConfiguration(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if RequireActionMethod(w, r, http.MethodGet) {
+		s.handleHostConfiguration(w, r)
+	}
+}
+
 func (s *Server) handleHostConfiguration(w http.ResponseWriter, r *http.Request) {
 	if s.hostConfiguration == nil {
 		WriteActionAPIError(w, actionAPIError(http.StatusServiceUnavailable, "host configuration is not configured"))

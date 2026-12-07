@@ -38,6 +38,10 @@ func newApplicationArtifacts(explicitRoot string, executablePath string, install
 	if err != nil {
 		return applicationArtifacts{}, err
 	}
+	return applicationArtifactsForHome(home, installerConfigs...), nil
+}
+
+func applicationArtifactsForHome(home platform.ApplicationHome, installerConfigs ...runtimeinstaller.Config) applicationArtifacts {
 	root := home.Path
 	modelRoot := home.ModelPath
 	if modelRoot == "" {
@@ -93,7 +97,7 @@ func newApplicationArtifacts(explicitRoot string, executablePath string, install
 			LlamaRuntimeRoot: llamaRuntimeRoot, LlamaRuntimeSource: llamaRuntimeSource,
 			BackendConfigPath: backendConfigPath, BackendConfigSource: backendConfigSource,
 		}),
-	}, nil
+	}
 }
 
 // NewHostConfigurationService resolves the same storage settings as a core boot.

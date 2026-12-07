@@ -26,6 +26,10 @@ func openPrivate(path string) (*os.File, error) {
 	return os.NewFile(uintptr(handle), path), nil
 }
 
+func verifyPrivateFile(file *os.File) error {
+	return verifyPrivate(windows.Handle(file.Fd()))
+}
+
 func verifyPrivate(handle windows.Handle) error {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
@@ -79,7 +83,7 @@ func createPrivateTemp(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, &security,
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE|windows.READ_CONTROL, 0, &security,
 		windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		return nil, err

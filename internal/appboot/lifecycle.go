@@ -20,6 +20,8 @@ import (
 	"g0litellama/internal/supervisoradapter"
 )
 
+const applicationShutdownTimeout = 5 * time.Second
+
 func newSharedCommandBus(root string) (*store.CommandBus, io.Closer, error) {
 	dbPath, err := sqlite.DBPathForRoot(root)
 	if err != nil {

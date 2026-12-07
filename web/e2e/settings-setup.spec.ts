@@ -6,6 +6,53 @@ import { fillPassword, prefix, randomPassword, seedBrowserSession, submitLogin, 
 
 const endpoint = (origin: string, path: string) => `${origin}${prefix}${path}`;
 
+test('chooses storage during desktop account creation and recovers when the successful retry loses its response', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  await page.addInitScript(() => sessionStorage.setItem('g0litellama.desktop.origin', location.origin));
+  const submitted: unknown[] = [];
+  let created = false;
+  await page.route(endpoint(core.origin, '/account'), async (route) => {
+    if (route.request().method() === 'GET') {
+      return created ? route.continue() : route.fulfill({ json: { configured: false } });
+    }
+    submitted.push(route.request().postDataJSON().storage);
+    if (submitted.length === 1) {
+      return route.fulfill({ status: 400, json: { error: 'The model folder is read-only.', code: 'invalid_storage_path' } });
+    }
+    created = true;
+    return route.abort('connectionclosed');
+  });
+  let selected: string | null = '/disk';
+  await page.route(endpoint(core.origin, '/desktop/native/select-directory'), (route) => route.fulfill({ json: { path: selected } }));
+  let navigations = 0;
+  page.on('request', (request) => { if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigations++; });
+  await page.goto(core.origin);
+
+  const overrides = page.getByRole('checkbox', { name: 'Override the other storage folders' });
+  await expect(overrides).not.toBeChecked();
+  await expect(page.getByRole('button', { name: /^Choose / })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Choose application home' }).click();
+  await expect(page.getByLabel('Application home path')).toHaveValue('/disk/.g0litellama');
+  await overrides.check();
+  await expect(page.getByRole('button', { name: /^Choose / })).toHaveCount(5);
+  const models = page.getByLabel('Model folder path');
+  await models.fill('/existing/models');
+  selected = null;
+  await page.getByRole('button', { name: 'Choose model folder' }).click();
+  await expect(models).toHaveValue('/existing/models');
+  await page.getByLabel('Username', { exact: true }).fill(core.credentials.username);
+  await fillPassword(page.getByLabel('Password', { exact: true }), core.credentials.password);
+  const submit = page.getByRole('button', { name: 'Create account', exact: true });
+  await submit.click();
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('The model folder is read-only.');
+  expect(submitted).toEqual([{ applicationHome: '/disk/.g0litellama', modelFolder: '/existing/models' }]);
+  await overrides.uncheck();
+  await submit.click();
+  await expect(page.getByRole('navigation', { name: 'Workspace', exact: true })).toBeVisible();
+  expect(submitted[1]).toEqual({ applicationHome: '/disk/.g0litellama' });
+  expect(navigations).toBe(1);
+});
+
 test('opens each Settings address on reload, preserves preferences, and saves browser storage separately', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
   await page.goto(`${core.origin}/settings`);

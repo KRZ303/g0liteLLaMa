@@ -2,10 +2,12 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 
 	"g0litellama/internal/account"
+	"g0litellama/internal/platform"
 )
 
 const (
@@ -23,9 +25,18 @@ type accountCredentials struct {
 	Password string `json:"password"`
 }
 
+type accountCreationRequest struct {
+	accountCredentials
+	Storage *platform.HostConfigurationUpdate `json:"storage,omitempty"`
+}
+
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		if s.firstRunSetup != nil {
+			WriteActionJSON(w, map[string]bool{"configured": false})
+			return
+		}
 		record, err := s.account.Load()
 		if err != nil && !errors.Is(err, account.ErrNoAccount) {
 			writeAccountError(w, err)
@@ -40,11 +51,29 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 			writeAccountForbidden(w, "account creation requires the desktop session")
 			return
 		}
-		var input accountCredentials
+		var input accountCreationRequest
 		if !decodeAccountRequest(w, r, &input) {
 			return
 		}
-		if err := s.account.Create(input.Username, input.Password); err != nil {
+		var err error
+		switch {
+		case s.firstRunSetup != nil:
+			var storage platform.HostConfigurationUpdate
+			if input.Storage != nil {
+				storage = *input.Storage
+				if storage == (platform.HostConfigurationUpdate{}) {
+					writeAccountError(w, fmt.Errorf("%w: supply at least one storage folder or omit storage", platform.ErrInvalidHostConfiguration))
+					return
+				}
+			}
+			err = s.firstRunSetup(input.Username, input.Password, storage)
+		case input.Storage != nil:
+			WriteActionAPIError(w, actionAPIError(http.StatusConflict, "storage setup is only available before the first desktop account"))
+			return
+		default:
+			err = s.account.Create(input.Username, input.Password)
+		}
+		if err != nil {
 			writeAccountError(w, err)
 			return
 		}
@@ -193,6 +222,10 @@ func writeAccountError(w http.ResponseWriter, err error) {
 		WriteActionAPIError(w, actionAPIError(http.StatusBadRequest, "invalid account fields"))
 	case errors.Is(err, account.ErrAccountExists):
 		WriteActionAPIError(w, actionAPIError(http.StatusConflict, "account already exists"))
+	case errors.Is(err, platform.ErrInvalidHostConfiguration):
+		WriteActionAPIError(w, &ActionAPIError{
+			Status: http.StatusBadRequest, Message: err.Error(), Code: "invalid_storage_path",
+		})
 	case errors.Is(err, account.ErrNoAccount):
 		writeUnauthorized(w)
 	default:

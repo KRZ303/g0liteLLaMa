@@ -30,8 +30,12 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		if isAccountPath(route) {
 			w.Header().Set("Cache-Control", "no-store")
 		}
-		if (!isAPIPath(route) && !isAPIPath(r.URL.Path)) || r.URL.Path == healthPath || r.URL.Path == DesktopSessionPath ||
-			r.URL.Path == accountLoginPath || r.URL.Path == accountTrustedLoginPath || (s.account == nil && s.desktopSession == nil) {
+		if (!isAPIPath(route) && !isAPIPath(r.URL.Path)) || r.URL.Path == healthPath || r.URL.Path == DesktopSessionPath {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if s.firstRunSetup == nil && (r.URL.Path == accountLoginPath || r.URL.Path == accountTrustedLoginPath ||
+			(s.account == nil && s.desktopSession == nil)) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -42,6 +46,17 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		}
 		bearer := bearerToken(r)
 		desktop := s.desktopSession.authenticates(r, cookieValue, bearer)
+		if s.firstRunSetup != nil {
+			switch {
+			case desktop:
+				serveDesktopRequest(next, w, r)
+			case isOpenAIPath(r.URL.Path):
+				writeRawAPIResponse(w, openAIErrorAPIResponse(http.StatusUnauthorized, "unauthorized"))
+			default:
+				writeUnauthorized(w)
+			}
+			return
+		}
 		if desktop && (s.account == nil || r.URL.Path == accountPath) {
 			serveDesktopRequest(next, w, r)
 			return

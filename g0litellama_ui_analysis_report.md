@@ -13,6 +13,11 @@ connection popover, and account menu.
 
 Create account and Sign in appear before the frame. Wails exchanges the
 startup fragment for an HttpOnly cookie before loading workspace resources.
+On first desktop launch, Create account shows an application home picker with the username and password.
+An optional checkbox reveals the model, runtime, LiteRT-LM cache, and llama.cpp cache fields.
+Submitting the form opens the workspace with the selected paths in the same window.
+Both form states were captured before credentials were entered in a hidden macOS Wails development window.
+[First-launch captures and verification](docs/screenshots/current/README.md#december-7-first-launch-storage)
 The webview saves the core origin in session storage for native commands.
 The connection banner exposes recovery actions when the core is unavailable.
 The macOS and Windows apps draw a continuous outer border and a full-width title bar above the rail and workspace.
@@ -124,7 +129,11 @@ A restored task without a backend target
 shows its progress above the LiteRT-LM backend rows.
 
 Each Settings section has an address. Account and API key keeps the key hidden
-by default. Storage separates Choose from Save and explains when paths apply.
+by default. In Storage, each desktop picker fills the field with the selected parent's `.g0litellama` subfolder.
+Selecting the app folder itself keeps its path. Typed paths are exact. Save applies the displayed path on the next start.
+On December 7, all five pickers passed in a hidden macOS Wails development window with a simulated directory selection.
+After Save and restart, the application home showed the selected subfolder as current.
+The WebKit PNG captured a 1439×903 viewport at 2× scale on a 1512×982 display with a 1453×949 work area.
 Appearance keeps theme and accent. Maintenance holds Recover, Factory Reset,
 and the Setup link. About this machine shows hardware, paths, and persistence.
 It omits the core count when the inventory cannot report one.

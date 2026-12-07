@@ -17,6 +17,7 @@ FIXTURE_FILES = (
     "internal/server/server.go",
     "internal/server/account.go",
     "internal/server/desktop_session.go",
+    "internal/server/host_configuration.go",
 )
 
 

@@ -549,8 +549,8 @@ Keep `uv` off PATH to verify the managed installation.
 2. Record the display, work area, content viewport, and device scale.
 3. Create a disposable account. Confirm that the root opens Setup.
 4. Open Change folders. Capture Storage and its five path cards.
-5. Choose a separate disposable folder, such as a disposable llama.cpp cache folder.
-   Confirm that the field changes before the saved path does.
+5. In the llama.cpp cache card, choose a disposable parent folder.
+   Confirm that the field ends in `.g0litellama` and the saved path still shows its previous value.
 6. Press Save. Capture the current and saved paths with Restart required.
 7. Press Quit. Capture the confirmation and confirm it.
 8. Start the shell with the same home. Confirm that the saved path is current.
@@ -603,8 +603,12 @@ Keep the token out of browser storage, query strings, and logs.
 ### Verify native account states
 
 Start Wails and Vite with a new disposable application home. Use the platform inspector to check the settled viewport.
-Capture the empty Create account form as `wails-create-account`. Confirm the workspace is absent.
+For the first-run picker check, use a disposable user home and clear application home and cache overrides from the test environment.
+Capture Create account with the override checkbox off. Choose a disposable parent for Application home.
+Select **Override the other storage folders**. Choose separate disposable parents and capture the expanded form before entering credentials.
 Close the inspector before entering credentials. Create a disposable account.
+In the same window, open Settings, Storage. Verify all five current paths and the absence of a restart prompt.
+Check that the selected application home contains the account and database.
 Open Settings, Account and API key. Capture the section as `wails-account`, with the API key hidden.
 Open Change password and capture its empty fields as `wails-account-password`. Close the form.
 Quit the shell, then start it again with the same application home. Confirm the workspace opens without signing in.

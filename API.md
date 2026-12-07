@@ -103,7 +103,8 @@ created through the compatibility constructor. The current shell never creates
 that capability. This route is unavailable through WebSocket `api.request`.
 
 Every core takes an exclusive OS lock next to the resolved database before it opens SQLite.
-A lock conflict, SQLite open failure, or replay error terminates startup before the core serves requests.
+A lock conflict, SQLite open failure, or replay error prevents the core from opening the workspace.
+On the first desktop run, a workspace startup error leaves the account setup available for retry.
 
 Development Vite access is enabled by `G0LITELLAMA_DESKTOP_DEV=1` on the shell.
 That sets one exact HTTP loopback origin, `http://127.0.0.1:5173`, and boots the
@@ -129,7 +130,14 @@ New passwords require at least eight Unicode code points. Existing shorter passw
 Use HTTP for account operations. WebSocket `api.request` returns `501` for these routes.
 
 - `GET /g0litellama/v1/account` returns `{"configured":true,"username":"operator"}` after authentication. Before account creation, the desktop session receives `{"configured":false}`.
-- `POST /g0litellama/v1/account` takes `username` and `password`. It creates the account as the authenticated desktop session and returns `204`. It returns `403` for a login session or `409` when the account already exists.
+- `POST /g0litellama/v1/account` takes `username` and `password`.
+  First-run desktop setup accepts optional `storage` with the five path keys from `PATCH /g0litellama/v1/host-configuration`.
+  Omit paths to use their existing selections or defaults.
+  The core creates the account in the effective application home and applies the paths before returning `204`.
+  The workspace opens on the same origin and desktop session.
+  Invalid paths return `400 invalid_storage_path`.
+  A login session receives `403`.
+  The route returns `409` if an account already exists or storage setup is closed.
 - `POST /g0litellama/v1/account/login` takes `username` and `password`. It returns `204` and the session cookie, or `401` for invalid credentials.
 - For an eligible unauthenticated peer, `GET /g0litellama/v1/account` returns `401 trusted_login_required`.
 - `POST /g0litellama/v1/account/trusted-login` takes no body. It returns `204` and a peer-bound session cookie for an exact trusted address. It returns `401` when trusted login is unavailable. Use the direct listener IP and port, or `localhost` on loopback.
@@ -142,6 +150,9 @@ Use HTTP for account operations. WebSocket `api.request` returns `501` for these
 These routes require a registered desktop native host and a desktop session.
 The headless core returns `404` for both routes.
 The desktop title bar sends window controls directly to the Wails shell.
+During first-run setup, the listener serves the UI, health, and desktop session exchange.
+The desktop session can read and create the account, read host paths, select a directory, or quit.
+Workspace and proxy routes become available when account creation completes.
 
 | Command | Route | Body |
 | --- | --- | --- |
@@ -491,7 +502,7 @@ Response:
 | --- | --- | --- |
 | `POST` | `/g0litellama/v1/desktop/session` | Exchange the desktop bearer token for an HttpOnly session cookie. Returns `204` or `401`. Desktop HTTP only. |
 | `GET` | `/g0litellama/v1/account` | Read account status and username. Requires a session. |
-| `POST` | `/g0litellama/v1/account` | Create the account. Requires the desktop session. |
+| `POST` | `/g0litellama/v1/account` | Create the account and apply any first-run storage selections. Requires the desktop session. |
 | `POST` | `/g0litellama/v1/account/login` | Sign in and create a session. Public. |
 | `POST` | `/g0litellama/v1/account/trusted-login` | Create a peer-bound session for an admitted trusted operator. |
 | `POST` | `/g0litellama/v1/account/logout` | End the current login session. |
@@ -1099,6 +1110,9 @@ active overrides, derived application paths, and restart evidence:
   "configPath": "/Users/me/.g0liteLLaMa/config.json"
 }
 ```
+
+During first-run desktop setup, the desktop session can use `GET` to read the initial paths.
+Submit edits in the account request so the workspace starts with those paths.
 
 `PATCH` accepts any combination of the five next-start path fields:
 

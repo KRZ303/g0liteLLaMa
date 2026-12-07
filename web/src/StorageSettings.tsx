@@ -13,7 +13,7 @@ import { ConfirmDialog, InlineError, feedbackError, useFeedbackMutation } from '
 import { LibraryQueryError } from './LibraryFeedback';
 import { createQueries, refreshAfterLocalChange } from './queries';
 import { SectionHeading } from './SectionHeading';
-import { canSaveFolder, selectedFolder } from './settings-decisions';
+import { canSaveFolder, selectedFolder, storageSubfolder } from './settings-decisions';
 
 export function StorageSettings({ api, bridge }: { api: ApiClient; bridge?: NativeBridge }) {
   const host = useQuery(createQueries(api).hostConfiguration);
@@ -26,6 +26,7 @@ export function StorageSettings({ api, bridge }: { api: ApiClient; bridge?: Nati
   return <div className="grid gap-3">
     <section className="glass-card grid gap-2 p-[var(--card-pad)]">
       <SectionHeading>Storage</SectionHeading>
+      {bridge && <p className="text-secondary-text">Choose a parent folder to use its <code>{storageSubfolder}</code> subfolder, or enter an exact path.</p>}
       <p className="text-secondary-text">Saved paths apply on the next start. Existing files stay in place.</p>
       <p className="text-secondary-text" role="status">
         {host.data && storageRestartRequired(host.data) && <strong className="text-warning">Restart required. </strong>}

@@ -3,7 +3,7 @@
   "info": {
     "title": "g0liteLLaMa API",
     "version": "0.3.0",
-    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic normally uses a transparent proxy. Main-model rerank, canonical media embeddings, System One decisions, and local model discovery have dedicated handlers. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, embeddings, decisions, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. A browser Origin must match the request Host or an explicitly configured origin. A headless core without embedded UI assets or a service file uses the two loopback Vite origins on port 5173 when no origins are configured. The desktop shell allows its configured Vite origin only in development mode. Other origins return 403 before route handling. When a service file is loaded, direct TCP peer admission covers the entire listener before origin or credential checks. Service-file policies deny IPv6 link-local peers. Static UI, account login, and health are public. All other native control routes require a session and return 401 if it is missing or invalid. The /v1 proxy accepts an API key bearer or a session and strips credentials before forwarding. The HTTP and WebSocket proxy handlers return 400 before contacting a runner if the cleaned, decoded path falls outside /v1. Both modes refuse to serve if the resolved database cannot be locked, opened, or replayed. The desktop shell mints its in-process handoff token and exchanges it for an HttpOnly session cookie. A WebSocket handshake accepts the session cookie or a desktop session subprotocol."
+    "description": "Source OpenAPI contract for native /g0litellama/v1 routes and the /v1 proxy surface. API.md remains the canonical human-readable contract. /v1 traffic normally uses a transparent proxy. Main-model rerank, canonical media embeddings, System One decisions, and local model discovery have dedicated handlers. Bounded native control/admin request bodies are capped at 1 MiB; the cap does not apply to /v1 proxy traffic, native multimodal requests, embeddings, decisions, SSE, raw WebSocket frames, or streaming upstream responses. Supported native routes tunneled through WebSocket api.request use the same per-route body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON because SSE is not translated into WebSocket envelopes. A browser Origin must match the request Host or an explicitly configured origin. A headless core without embedded UI assets or a service file uses the two loopback Vite origins on port 5173 when no origins are configured. The desktop shell allows its configured Vite origin only in development mode. Other origins return 403 before route handling. When a service file is loaded, direct TCP peer admission covers the entire listener before origin or credential checks. Service-file policies deny IPv6 link-local peers. Static UI, account login, and health are public. All other native control routes require a session and return 401 if it is missing or invalid. The /v1 proxy accepts an API key bearer or a session and strips credentials before forwarding. The HTTP and WebSocket proxy handlers return 400 before contacting a runner if the cleaned, decoded path falls outside /v1. The workspace stays unavailable if the resolved database cannot be locked, opened, or replayed. The desktop shell mints its in-process handoff token and exchanges it for an HttpOnly session cookie. A WebSocket handshake accepts the session cookie or a desktop session subprotocol."
   },
   "servers": [
     {
@@ -70,7 +70,7 @@
       }
     ],
     "desktopSession": {
-      "boot": "The shell calls g0litellama/pkg/desktopboot.Run in its own process on 127.0.0.1:9379. The desktop shell starts no child process. The headless core can emit a readiness record for a supervising process.",
+      "boot": "The shell calls g0litellama/pkg/desktopboot.Run in its own process on 127.0.0.1:9379. The desktop shell starts no child process. On the first desktop run, the listener serves the UI, health, and desktop session exchange. The desktop session can read and create the account, read host paths, select a directory, or quit. Workspace and proxy routes open after successful account creation. The headless core can emit a readiness record for a supervising process.",
       "tokenHandoff": "The core mints one raw base64url token, keeps only its SHA-256 hash, and reports origin plus token to the shell in-process. The shell loads <origin>/#g0token=<token>; the page strips the fragment from history before its first request and keeps the token in memory.",
       "authentication": "The page exchanges the bearer token for an HttpOnly session cookie. HTTP and WebSocket accept the cookie; initial connections can use the bearer header or g0session.<token> WebSocket subprotocol.",
       "developmentOrigin": "G0LITELLAMA_DESKTOP_DEV=1 loads http://127.0.0.1:5173 and boots the core with that exact HTTP loopback origin allowed; the host literal must match the core listener."
@@ -245,14 +245,14 @@
         "description": "An eligible unauthenticated peer receives 401 trusted_login_required. HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
       },
       "post": {
-        "summary": "Create the account from the desktop session",
+        "summary": "Create the account and apply first-run storage paths",
         "x-desktop-only": true,
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AccountCredentials"
+                "$ref": "#/components/schemas/AccountCreation"
               },
               "example": {"username": "operator", "password": "YOUR_PASSWORD"}
             }
@@ -260,10 +260,15 @@
         },
         "responses": {
           "204": {
-            "description": "Account created."
+            "description": "Account created. The first-run desktop workspace is ready on the same origin and session."
           },
           "400": {
-            "$ref": "#/components/responses/StructuredError"
+            "description": "Invalid credentials, JSON, or storage. Path validation returns invalid_storage_path.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/Error"}
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -272,7 +277,7 @@
             "description": "A desktop session is required, or the Origin is forbidden."
           },
           "409": {
-            "description": "An account already exists."
+            "description": "An account already exists or first-run storage setup is closed."
           },
           "413": {
             "$ref": "#/components/responses/StructuredError"
@@ -281,7 +286,7 @@
             "$ref": "#/components/responses/StructuredError"
           }
         },
-        "description": "New passwords require at least eight Unicode code points. HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route."
+        "description": "Only first-run desktop setup accepts optional storage. Omitted paths use existing selections or defaults. New passwords require at least eight Unicode code points. HTTP only. Responses carry Cache-Control: no-store. Account JSON request bodies are limited to 64 KiB. WebSocket api.request returns 501 for this route after the workspace starts."
       }
     },
     "/g0litellama/v1/account/login": {
@@ -485,7 +490,7 @@
     "/g0litellama/v1/host-configuration": {
       "get": {
         "summary": "Read effective and saved host paths",
-        "description": "Reports the current process paths, saved next-start paths, source evidence, active overrides, restart requirements, and derived runtime/config paths.",
+        "description": "Reports the current process paths, saved next-start paths, source evidence, active overrides, restart requirements, and derived runtime/config paths. The desktop session may read the initial paths before creating the first account.",
         "responses": {
           "200": {
             "description": "Host path configuration",
@@ -505,7 +510,7 @@
       },
       "patch": {
         "summary": "Save next-start storage paths",
-        "description": "Validates and saves the named absolute storage paths. The runtime folder must permit file execution. Saved paths apply after restart, subject to active environment and flag overrides.",
+        "description": "Validates and saves the named absolute storage paths after account creation. The runtime folder must permit file execution. Saved paths apply after restart, subject to active environment and flag overrides.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2905,6 +2910,16 @@
         },
         "additionalProperties": false
       },
+      "AccountCreation": {
+        "type": "object",
+        "required": ["username", "password"],
+        "properties": {
+          "username": {"type": "string"},
+          "password": {"type": "string", "format": "password", "writeOnly": true},
+          "storage": {"$ref": "#/components/schemas/HostConfigurationUpdate"}
+        },
+        "additionalProperties": false
+      },
       "AccountPasswordChange": {
         "type": "object",
         "required": [
@@ -3013,6 +3028,7 @@
             "type": "string",
             "enum": [
               "bad_request",
+              "invalid_storage_path",
               "unauthorized",
               "not_found",
               "conflict",

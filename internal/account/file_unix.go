@@ -13,16 +13,26 @@ func openPrivate(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	var stat unix.Stat_t
-	if err := unix.Fstat(fd, &stat); err != nil {
+	if err := verifyPrivate(fd); err != nil {
 		unix.Close(fd)
 		return nil, err
 	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0o077 != 0 || stat.Uid != uint32(os.Geteuid()) {
-		unix.Close(fd)
-		return nil, errNotPrivate
-	}
 	return os.NewFile(uintptr(fd), path), nil
+}
+
+func verifyPrivateFile(file *os.File) error {
+	return verifyPrivate(int(file.Fd()))
+}
+
+func verifyPrivate(fd int) error {
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0o077 != 0 || stat.Uid != uint32(os.Geteuid()) {
+		return errNotPrivate
+	}
+	return nil
 }
 
 func createPrivateTemp(dir string) (*os.File, error) {

@@ -133,8 +133,7 @@ On Windows, run the desktop app from the checkout in PowerShell.
 ```
 
 The run scripts build missing debug binaries. The desktop script starts Vite.
-Stop either run script with `Ctrl+C`. The desktop app prompts you to create an
-account on first start.
+Stop either run script with `Ctrl+C`. On first start, the desktop app asks for account credentials and an application home.
 
 The application ships without models or inference runtimes.
 The LiteRT-LM installer uses `uv` from `PATH` first, then reuses or downloads a pinned copy.
@@ -522,6 +521,10 @@ this shell.
 
 ## Install And Setup
 
+On the desktop **Create account** screen, keep the suggested application home or choose its parent folder.
+To set separate locations for models, runtimes, the LiteRT-LM cache, or the llama.cpp cache, select **Override the other storage folders**.
+Change only the folders you want to override. Select **Create account** to open the workspace with those paths immediately.
+
 Setup opens after sign-in or account creation while any setup step is open.
 Check the current application home and use **Change folders** to open Storage.
 Select **Install recommended** on Setup to start each missing runtime and model task.
@@ -643,8 +646,11 @@ Set `model` to `julia-1-gguf` to request Julia-1 by name.
 The core checks the flag first, then the environment variable, saved choice, and default.
 Save absolute, writable paths in Settings, Storage or with `g0litellama paths`.
 The runtime folder must also allow file execution.
-In Wails, **Choose** fills the field. **Save** stores the path for the next start.
-Restart to apply saved folders. Paths change without moving files.
+In Wails, **Choose** fills the field with the selected parent folder plus `.g0litellama`.
+For example, choosing `/Volumes/Data` fills in `/Volumes/Data/.g0litellama`.
+If you select the app folder itself, the picker keeps that path.
+You can also type an exact path. First-run choices apply when you create the account.
+In Settings, **Save** stores the displayed path for the next start. Existing files stay in place.
 
 | Item | Default | Override |
 | --- | --- | --- |
@@ -665,7 +671,12 @@ Restart to apply saved folders. Paths change without moving files.
 The uv cache, uv-managed Python, and UI preferences lie outside the five selectable folders.
 The saved path choices stay at the default application home path when you change the application home.
 
+The two cache settings apply to runtimes that g0liteLLaMa starts. Your shell and other applications keep their own environment.
+An inherited `LITERT_LM_DIR` or `LLAMA_CACHE` takes precedence over the corresponding saved path.
+Other tools can share the cached files if they use the same directory.
+
 The app loads compatible GGUF models from their inventory paths. Launch uses the download cache for `--spec-draft-hf`.
+Hugging Face downloads from the model library go to the model folder.
 With neither an app setting nor `LLAMA_CACHE`, llama.cpp checks `HF_HUB_CACHE`,
 `HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, and `XDG_CACHE_HOME/huggingface/hub` in order.
 [llama.cpp cache resolution](https://github.com/ggml-org/llama.cpp/blob/b12774/common/hf-cache.cpp#L31-L55)

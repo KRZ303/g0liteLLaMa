@@ -37,6 +37,7 @@ var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrInvalidInput       = errors.New("invalid username or password")
 	ErrPasswordTooShort   = errors.New("password must be at least 8 characters")
+	ErrPrivateStorage     = errors.New("cannot create an owner-only account file")
 	errNotPrivate         = errors.New("account file must be regular and accessible only by its owner")
 	errInvalidFile        = errors.New("invalid account file")
 )
@@ -110,14 +111,21 @@ func (r Record) CheckPassword(password string) bool {
 }
 
 func (s *Store) Create(username, password string) error {
-	return s.setPassword(username, password, true)
+	return s.CreateForSetup(username, password, nil)
+}
+
+// CreateForSetup prepares the workspace before publishing the new account.
+// If the account rename fails, it rolls back the prepared changes while
+// holding the account lock.
+func (s *Store) CreateForSetup(username, password string, prepare func() (rollback func() error, err error)) error {
+	return s.setPassword(username, password, true, prepare)
 }
 
 func (s *Store) SetPassword(username, password string) error {
-	return s.setPassword(username, password, false)
+	return s.setPassword(username, password, false, nil)
 }
 
-func (s *Store) setPassword(username, password string, createOnly bool) error {
+func (s *Store) setPassword(username, password string, createOnly bool, prepare func() (func() error, error)) error {
 	username = strings.TrimSpace(username)
 	if !validUsername(username) {
 		return ErrInvalidInput
@@ -125,7 +133,7 @@ func (s *Store) setPassword(username, password string, createOnly bool) error {
 	if err := validateNewPassword(password); err != nil {
 		return err
 	}
-	return s.update(func(record *Record, exists bool) error {
+	return s.updateWithSetup(func(record *Record, exists bool) error {
 		if exists && createOnly {
 			return ErrAccountExists
 		}
@@ -134,7 +142,7 @@ func (s *Store) setPassword(username, password string, createOnly bool) error {
 		}
 		record.Username = username
 		return record.setPassword(password)
-	})
+	}, prepare)
 }
 
 func (s *Store) ChangePassword(current, replacement string) error {
@@ -201,6 +209,10 @@ func validateNewPassword(password string) error {
 }
 
 func (s *Store) update(change func(record *Record, exists bool) error) error {
+	return s.updateWithSetup(change, nil)
+}
+
+func (s *Store) updateWithSetup(change func(record *Record, exists bool) error, prepare func() (func() error, error)) error {
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create account directory: %w", err)
@@ -219,9 +231,12 @@ func (s *Store) update(change func(record *Record, exists bool) error) error {
 	}
 	temp, err := createPrivateTemp(dir)
 	if err != nil {
-		return fmt.Errorf("create account file: %w", err)
+		return fmt.Errorf("%w: %w", ErrPrivateStorage, err)
 	}
 	defer os.Remove(temp.Name())
+	if err := verifyPrivateFile(temp); err != nil {
+		return errors.Join(fmt.Errorf("%w: %w", ErrPrivateStorage, err), temp.Close())
+	}
 	err = json.NewEncoder(temp).Encode(storedRecord{
 		Username: record.Username, APIKey: record.APIKey, passwordDigest: record.password,
 	})
@@ -236,8 +251,19 @@ func (s *Store) update(change func(record *Record, exists bool) error) error {
 		return fmt.Errorf("open account directory: %w", err)
 	}
 	defer root.Close()
+	var rollback func() error
+	if prepare != nil {
+		rollback, err = prepare()
+		if err != nil {
+			return err
+		}
+	}
 	if err := root.Rename(filepath.Base(temp.Name()), fileName); err != nil {
-		return fmt.Errorf("replace account file: %w", err)
+		err = fmt.Errorf("replace account file: %w", err)
+		if rollback != nil {
+			return errors.Join(err, rollback())
+		}
+		return err
 	}
 	return nil
 }

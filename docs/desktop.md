@@ -15,11 +15,11 @@ ready and creates the main window only after readiness.
 
 1. `g0litellama-desktop` creates the Wails application and tray.
 2. After `ApplicationStarted`, the shell calls `desktopboot.Run` on a goroutine.
-3. The core locks and restores the database, binds `127.0.0.1:9379`, and registers `NativeHost`.
+3. With an existing account, the core locks and restores the database before binding the listener. On first launch, it serves account setup first.
 4. The core reports its serving origin and session token.
 5. The shell creates the window with `<origin>/#g0token=<token>` as its final URL.
 6. The page strips the fragment and establishes the session cookie before opening its API consumers.
-7. The page prompts for account creation on first start. With an account, it opens the workspace directly.
+7. On first launch, Create account accepts the storage paths and credentials together. The workspace opens on the same listener and desktop session.
 8. Closing the window hides it.
 9. Quit cancels the core and waits at most twenty seconds before ending the process.
 

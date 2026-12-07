@@ -111,6 +111,18 @@ func (s *HostConfigurationService) save(update HostConfigurationUpdate) error {
 	if err != nil {
 		return fmt.Errorf("get current directory: %w", err)
 	}
+	paths, err := update.resolvePaths(cwd, home, "")
+	if err != nil {
+		return err
+	}
+	configPath := s.options.Current.ConfigPath
+	if configPath == "" {
+		configPath = filepath.Join(home, applicationDirName, "config.json")
+	}
+	return updateApplicationHomeConfig(configPath, paths.mergeInto)
+}
+
+func (update HostConfigurationUpdate) resolvePaths(cwd, home, pendingApplicationHome string) (applicationHomeConfig, error) {
 	var paths applicationHomeConfig
 	for _, field := range []struct {
 		value      *string
@@ -127,35 +139,37 @@ func (s *HostConfigurationService) save(update HostConfigurationUpdate) error {
 		if field.value == nil {
 			continue
 		}
-		*field.resolved, err = resolveSavedPath(*field.value, cwd, home, field.label)
+		resolved, err := resolveSavedPath(*field.value, cwd, home, field.label)
 		if err == nil {
-			err = validateSavedStoragePath(*field.resolved, field.label, field.executable)
+			err = validateSavedStoragePath(resolved, field.label, field.executable, pendingApplicationHome)
 		}
 		if err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidHostConfiguration, err)
+			return applicationHomeConfig{}, fmt.Errorf("%w: %v", ErrInvalidHostConfiguration, err)
+		}
+		*field.resolved = resolved
+		if field.resolved == &paths.Home && pendingApplicationHome != "" {
+			pendingApplicationHome = resolved
 		}
 	}
-	configPath := s.options.Current.ConfigPath
-	if configPath == "" {
-		configPath = filepath.Join(home, applicationDirName, "config.json")
+	return paths, nil
+}
+
+func (paths applicationHomeConfig) mergeInto(config *applicationHomeConfig) {
+	if paths.Home != "" {
+		config.Home = paths.Home
 	}
-	return updateApplicationHomeConfig(configPath, func(config *applicationHomeConfig) {
-		if paths.Home != "" {
-			config.Home = paths.Home
-		}
-		if paths.ModelPath != "" {
-			config.ModelPath = paths.ModelPath
-		}
-		if paths.RuntimePath != "" {
-			config.RuntimePath = paths.RuntimePath
-		}
-		if paths.LiteRTCachePath != "" {
-			config.LiteRTCachePath = paths.LiteRTCachePath
-		}
-		if paths.LlamaCachePath != "" {
-			config.LlamaCachePath = paths.LlamaCachePath
-		}
-	})
+	if paths.ModelPath != "" {
+		config.ModelPath = paths.ModelPath
+	}
+	if paths.RuntimePath != "" {
+		config.RuntimePath = paths.RuntimePath
+	}
+	if paths.LiteRTCachePath != "" {
+		config.LiteRTCachePath = paths.LiteRTCachePath
+	}
+	if paths.LlamaCachePath != "" {
+		config.LlamaCachePath = paths.LlamaCachePath
+	}
 }
 
 func (s *HostConfigurationService) SaveApplicationHome(path string) (string, error) {

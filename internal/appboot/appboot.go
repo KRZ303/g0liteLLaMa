@@ -166,11 +166,8 @@ func Boot(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("load account: %w", err)
 		}
 	}
-	if cfg.ModelFile == "" {
-		cfg.ModelFile = artifacts.defaultModelFile
-	}
 	followRuntimeSelection := strings.TrimSpace(cfg.RuntimeExe) == ""
-	return runConfiguredApplication(ctx, cfg.Addr, applicationOptions{
+	options := applicationOptions{
 		mode:                   cfg.Mode,
 		serviceFile:            serviceFile,
 		artifacts:              artifacts,
@@ -191,7 +188,16 @@ func Boot(ctx context.Context, cfg Config) error {
 		desktopSession:         cfg.DesktopSession,
 		nativeHost:             cfg.NativeHost,
 		onListening:            cfg.OnListening,
-	})
+	}
+	if cfg.Mode == ModeDesktopService && cfg.Embedded {
+		if _, err := account.NewStore(artifacts.root).Load(); errors.Is(err, account.ErrNoAccount) {
+			return runDesktopFirstRun(ctx, cfg.Addr, options)
+		}
+	}
+	if options.modelFile == "" {
+		options.modelFile = artifacts.defaultModelFile
+	}
+	return runConfiguredApplication(ctx, cfg.Addr, options)
 }
 
 type applicationOptions struct {
@@ -223,31 +229,31 @@ type applicationOptions struct {
 	onListening func(baseURL string)
 }
 
-func runConfiguredApplication(ctx context.Context, addr string, options applicationOptions) error {
+type configuredApplication struct {
+	ctx                context.Context
+	listener           net.Listener
+	apiOptions         server.Options
+	lifecycle          applicationLifecycle
+	restoreIssues      []supervisor.RestoreIssue
+	startDefaultRunner func()
+}
+
+func prepareConfiguredApplication(ctx context.Context, addr string, options applicationOptions, listener net.Listener) (_ *configuredApplication, resultErr error) {
 	logs := server.NewLogBroadcaster(server.ActivityLogCapacity)
 	ctx = platform.WithCommandLogs(ctx, logs.CommandWriter)
 	if options.launchRuntime && options.followRuntimeSelection {
 		selected, err := selectedLiteRTExecutableResult(ctx, options.artifacts.runtimeInstaller, startupRuntimeInspectionTimeout)
 		if err != nil {
-			return fmt.Errorf("resolve selected managed LiteRT runtime: %w", err)
+			return nil, fmt.Errorf("resolve selected managed LiteRT runtime: %w", err)
 		}
 		options.runtimeExe = selected
 	}
 	options.runtimeExe = canonicalExistingPath(options.runtimeExe)
 	options.modelFile = canonicalExistingPath(options.modelFile)
-	// An embedded desktop core has no parent waiting on a readiness record, so
-	// it skips the protocol and starts serving immediately.
 	emitReadiness := options.emitReadiness && !options.embedded
-	desktopSession := options.desktopSession
-	if options.mode == ModeDesktopService && desktopSession == nil {
-		return errors.New("desktop service mode requires a desktop session")
-	}
-	if desktopSession != nil {
-		defer desktopSession.Close()
-	}
 	commandBus, commandBusCloser, err := newSharedCommandBus(options.artifacts.root)
 	if err != nil {
-		return fmt.Errorf("open %s persistence: %w", options.mode, err)
+		return nil, fmt.Errorf("open %s persistence: %w", options.mode, err)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	statusEvents := server.NewStatusBroadcaster()
@@ -294,17 +300,23 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 	if options.serviceFile != nil {
 		serviceRegistry, err = reconcileServiceRegistry(runCtx, *options.serviceFile, options.artifacts, runtimeSupervisor, commandBus.State().RunnerRegistry)
 		if err != nil {
-			return errors.Join(fmt.Errorf("prepare service runners: %w", err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+			return nil, errors.Join(fmt.Errorf("prepare service runners: %w", err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
 		}
 	}
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return errors.Join(fmt.Errorf("listen on %s: %w", addr, err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+	if listener == nil {
+		listener, err = net.Listen("tcp", addr)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("listen on %s: %w", addr, err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+		}
+		defer func() {
+			if resultErr != nil {
+				_ = listener.Close()
+			}
+		}()
 	}
-	defer listener.Close()
 	if options.mode == ModeDesktopService {
 		if err := validateDesktopDevOriginHost(options.desktopDevOrigin, desktopBaseURL(listener)); err != nil {
-			return errors.Join(err, closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+			return nil, errors.Join(err, closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
 		}
 	}
 	var restoreIssues []supervisor.RestoreIssue
@@ -313,10 +325,10 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 	} else {
 		restoreIssues = runtimeSupervisor.RestoreRegistry(serviceRegistry)
 		if err := initializeServiceSettings(runCtx, commandBus, options.serviceFile.Config); err != nil {
-			return errors.Join(fmt.Errorf("seed service settings: %w", err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+			return nil, errors.Join(fmt.Errorf("seed service settings: %w", err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
 		}
 		if err := registryPersistence.Save(runCtx, runtimeSupervisor.RunnerRegistry()); err != nil {
-			return errors.Join(fmt.Errorf("save service runner registry: %w", err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+			return nil, errors.Join(fmt.Errorf("save service runner registry: %w", err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
 		}
 	}
 	if !emitReadiness {
@@ -334,7 +346,7 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 	}
 	upstreamProxy, err := proxy.New(initialUpstream)
 	if err != nil {
-		return errors.Join(fmt.Errorf("create upstream proxy: %w", err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
+		return nil, errors.Join(fmt.Errorf("create upstream proxy: %w", err), closeStartupResources(cancel, runtimeSupervisor, commandBusCloser))
 	}
 	upstreamProxy.SetRunnerTargetResolver(proxyTargetResolver(runtimeSupervisor))
 
@@ -431,111 +443,125 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 		AllowedExecutables: allowedRecoveryExecutables,
 	})
 
-	var allowedOrigins []string
-	if options.mode == ModeDesktopService && options.desktopDevOrigin != "" {
-		allowedOrigins = []string{options.desktopDevOrigin}
+	apiOptions := appServerOptions(listener, options)
+	apiOptions.Proxy = upstreamProxy
+	apiOptions.RuntimeController = runtimeController
+	apiOptions.RunnerController = runnerController
+	apiOptions.Logs = logs
+	apiOptions.StatusEvents = statusEvents
+	apiOptions.ModelCatalog = modelCatalog
+	apiOptions.RuntimeInstaller = runtimeInstaller
+	apiOptions.Operations = operations
+	apiOptions.Benchmark = benchmarkService
+	apiOptions.CommandBus = commandBus
+	apiOptions.Maintenance = maintenance
+	apiOptions.LaunchService = launchService
+	apiOptions.LaunchRecovery = launchRecovery
+	apiOptions.BackendConfigPath = options.artifacts.backendConfigPath
+	apiOptions.BackendOverrides = backendOverrides
+	apiOptions.BackendReporter = func(ctx context.Context) ([]server.BackendStatus, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		status, err := runtimeconfig.Load(options.artifacts.backendConfigPath)
+		if err != nil {
+			return nil, fmt.Errorf("load backend probe evidence: %w", err)
+		}
+		return server.ReportBackends(status), nil
 	}
-	apiOptions := server.Options{
-		Proxy:             upstreamProxy,
-		RuntimeController: runtimeController,
-		RunnerController:  runnerController,
-		Logs:              logs,
-		StatusEvents:      statusEvents,
-		ModelCatalog:      modelCatalog,
-		RuntimeInstaller:  runtimeInstaller,
-		Operations:        operations,
-		Benchmark:         benchmarkService,
-		CommandBus:        commandBus,
-		AllowedOrigins:    allowedOrigins,
-		Account:           account.NewStore(options.artifacts.root),
-		DesktopSession:    desktopSession,
-		ServeUI:           true,
-		UIAssets:          webassets.Assets(),
-		AllowDevScripts:   options.desktopDevOrigin != "",
-		Maintenance:       maintenance,
-		LaunchService:     launchService,
-		LaunchRecovery:    launchRecovery,
-		NativeHost:        options.nativeHost,
-		BackendConfigPath: options.artifacts.backendConfigPath,
-		HostConfiguration: options.artifacts.hostConfiguration,
-		BackendOverrides:  backendOverrides,
-		ListenerAddr:      listener.Addr().String(),
-		BackendReporter: func(ctx context.Context) ([]server.BackendStatus, error) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			status, err := runtimeconfig.Load(options.artifacts.backendConfigPath)
-			if err != nil {
-				return nil, fmt.Errorf("load backend probe evidence: %w", err)
-			}
-			return server.ReportBackends(status), nil
-		},
-		MultimodalRunner: func(
-			ctx context.Context,
-			request server.MultimodalRunRequest,
-		) (server.MultimodalRunResponse, error) {
-			config := runtimeSupervisor.DefaultLiteRTConfig()
-			ctx = platform.WithCommandLogSource(ctx, "runner:"+supervisor.DefaultMainRunnerID)
-			return server.RunLiteRTMultimodal(ctx, server.LiteRTMultimodalConfig{
-				RuntimeExe:       config.Executable,
-				ModelFile:        config.ModelFile,
-				ModelID:          config.ModelID,
-				HuggingFaceToken: config.HuggingFaceToken,
-				ImportModel:      config.ImportModel,
-				CacheDir:         litert.CacheDir(options.artifacts.home.SavedLiteRTCache()),
-			}, request)
-		},
+	apiOptions.MultimodalRunner = func(
+		ctx context.Context,
+		request server.MultimodalRunRequest,
+	) (server.MultimodalRunResponse, error) {
+		config := runtimeSupervisor.DefaultLiteRTConfig()
+		ctx = platform.WithCommandLogSource(ctx, "runner:"+supervisor.DefaultMainRunnerID)
+		return server.RunLiteRTMultimodal(ctx, server.LiteRTMultimodalConfig{
+			RuntimeExe:       config.Executable,
+			ModelFile:        config.ModelFile,
+			ModelID:          config.ModelID,
+			HuggingFaceToken: config.HuggingFaceToken,
+			ImportModel:      config.ImportModel,
+			CacheDir:         litert.CacheDir(options.artifacts.home.SavedLiteRTCache()),
+		}, request)
 	}
 	if options.serviceFile != nil {
 		apiOptions.AccessPolicy = options.serviceFile.Config.Policy
 		apiOptions.FileRunners = fileRunnerSource(*options.serviceFile, options.artifacts, runtimeSupervisor)
 	}
-	apiServer := server.New(apiOptions)
-	httpServer := &http.Server{
-		BaseContext:       func(net.Listener) context.Context { return runCtx },
-		Handler:           apiServer.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
+	app := &configuredApplication{
+		ctx:           runCtx,
+		listener:      listener,
+		apiOptions:    apiOptions,
+		restoreIssues: restoreIssues,
+		lifecycle: applicationLifecycle{
+			cancel:            cancel,
+			runtimeSupervisor: runtimeSupervisor,
+			operations:        operations,
+			commandBusCloser:  commandBusCloser,
+			shutdownTimeout:   applicationShutdownTimeout,
+		},
 	}
-	lifecycle := applicationLifecycle{
-		cancel:            cancel,
-		apiServer:         apiServer,
-		httpServer:        httpServer,
-		runtimeSupervisor: runtimeSupervisor,
-		operations:        operations,
-		commandBusCloser:  commandBusCloser,
-		shutdownTimeout:   5 * time.Second,
-	}
-
-	startDefaultRunnerFunc := func() {
-		if err := runtimeSupervisor.StartRunner(runCtx, supervisor.DefaultMainRunnerID); err != nil {
-			log.Printf("litert-lm runtime is not ready: %v", err)
+	if startDefaultRunner {
+		app.startDefaultRunner = func() {
+			if err := runtimeSupervisor.StartRunner(runCtx, supervisor.DefaultMainRunnerID); err != nil {
+				log.Printf("litert-lm runtime is not ready: %v", err)
+			}
 		}
 	}
+	return app, nil
+}
 
-	if startDefaultRunner && !emitReadiness && !options.embedded {
+func appServerOptions(listener net.Listener, options applicationOptions) server.Options {
+	var allowedOrigins []string
+	if options.mode == ModeDesktopService && options.desktopDevOrigin != "" {
+		allowedOrigins = []string{options.desktopDevOrigin}
+	}
+	return server.Options{
+		AllowedOrigins:    allowedOrigins,
+		Account:           account.NewStore(options.artifacts.root),
+		DesktopSession:    options.desktopSession,
+		ServeUI:           true,
+		UIAssets:          webassets.Assets(),
+		AllowDevScripts:   options.desktopDevOrigin != "",
+		NativeHost:        options.nativeHost,
+		HostConfiguration: options.artifacts.hostConfiguration,
+		ListenerAddr:      listener.Addr().String(),
+	}
+}
+
+func runConfiguredApplication(ctx context.Context, addr string, options applicationOptions) error {
+	if options.mode == ModeDesktopService && options.desktopSession == nil {
+		return errors.New("desktop service mode requires a desktop session")
+	}
+	if options.desktopSession != nil {
+		defer options.desktopSession.Close()
+	}
+	app, err := prepareConfiguredApplication(ctx, addr, options, nil)
+	if err != nil {
+		return err
+	}
+	listener := app.listener
+	defer listener.Close()
+	lifecycle := app.lifecycle
+	lifecycle.apiServer = server.New(app.apiOptions)
+
+	// An embedded desktop core has no parent waiting on a readiness record.
+	emitReadiness := options.emitReadiness && !options.embedded
+	if app.startDefaultRunner != nil && !emitReadiness && !options.embedded {
 		// Foreground core: nothing waits on a readiness budget, and the listener
 		// must not answer before the runtime is up, so callers never see an
 		// "available" status ahead of a serving runtime. Failure is non-fatal.
-		startDefaultRunnerFunc()
+		app.startDefaultRunner()
 	}
 
-	serverDone := make(chan error, 1)
-	lifecycle.serverDone = serverDone
-	go func() {
-		serveErr := httpServer.Serve(listener)
-		if errors.Is(serveErr, http.ErrServerClosed) {
-			serveErr = nil
-		}
-		serverDone <- serveErr
-		close(serverDone)
-	}()
+	lifecycle.httpServer, lifecycle.serverDone = serveHTTP(app.ctx, listener, lifecycle.apiServer.Handler())
 
 	if emitReadiness {
 		if err := writeReadinessRecord(options.readinessWriter, listener); err != nil {
 			return errors.Join(fmt.Errorf("%s: %w", readinessFailureLabel(options.mode), err), lifecycle.Close())
 		}
-		logRestoreIssues(restoreIssues)
-		if startDefaultRunner {
+		logRestoreIssues(app.restoreIssues)
+		if app.startDefaultRunner != nil {
 			// Supervised core: the managed runtime starts only after the server
 			// is listening and readiness is on the wire, because model load can
 			// take minutes and must never gate the parent's readiness budget.
@@ -544,7 +570,7 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 			lifecycle.runnerStartDone = runnerStartDone
 			go func() {
 				defer close(runnerStartDone)
-				startDefaultRunnerFunc()
+				app.startDefaultRunner()
 			}()
 		}
 	} else {
@@ -553,20 +579,20 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 		} else {
 			log.Printf("g0liteLLaMa listening on %s", desktopBaseURL(listener))
 		}
-		if options.embedded && startDefaultRunner {
+		if options.embedded && app.startDefaultRunner != nil {
 			// The embedded shell must show its window before a model load can
 			// delay startup, so the managed runtime starts asynchronously.
 			runnerStartDone := make(chan struct{})
 			lifecycle.runnerStartDone = runnerStartDone
 			go func() {
 				defer close(runnerStartDone)
-				startDefaultRunnerFunc()
+				app.startDefaultRunner()
 			}()
 		}
 	}
 
 	if options.serviceFile != nil {
-		lifecycle.runnerStartDone = startServiceRunners(runCtx, runtimeSupervisor, options.serviceFile.Config.Runners)
+		lifecycle.runnerStartDone = startServiceRunners(app.ctx, lifecycle.runtimeSupervisor, options.serviceFile.Config.Runners)
 	}
 
 	if options.embedded && options.onListening != nil {
@@ -575,10 +601,28 @@ func runConfiguredApplication(ctx context.Context, addr string, options applicat
 
 	var runErr error
 	select {
-	case <-runCtx.Done():
-	case runErr = <-serverDone:
+	case <-app.ctx.Done():
+	case runErr = <-lifecycle.serverDone:
 	}
 	return errors.Join(runErr, lifecycle.Close())
+}
+
+func serveHTTP(ctx context.Context, listener net.Listener, handler http.Handler) (*http.Server, <-chan error) {
+	httpServer := &http.Server{
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := httpServer.Serve(listener)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		done <- err
+		close(done)
+	}()
+	return httpServer, done
 }
 
 func canonicalExistingPath(path string) string {

@@ -106,6 +106,9 @@ type Options struct {
 	HostConfiguration  *platform.HostConfigurationService
 	BackendOverrides   control.BackendOverrides
 	ListenerAddr       string
+
+	// FirstRunSetup enables only desktop setup routes until the workspace is ready.
+	FirstRunSetup func(username, password string, storage platform.HostConfigurationUpdate) error
 }
 
 type Server struct {
@@ -143,6 +146,7 @@ type Server struct {
 	loginMu            sync.Mutex
 	logins             map[[sha256.Size]byte]*loginSession
 	desktopSession     *DesktopSession
+	firstRunSetup      func(username, password string, storage platform.HostConfigurationUpdate) error
 	nativeHost         NativeHost
 	serveUI            bool
 	uiAssets           fs.FS
@@ -228,6 +232,7 @@ func New(options Options) *Server {
 		webSocketConns:    make(map[net.Conn]struct{}),
 		account:           options.Account,
 		desktopSession:    options.DesktopSession,
+		firstRunSetup:     options.FirstRunSetup,
 		nativeHost:        options.NativeHost,
 		serveUI:           options.ServeUI || options.UIAssets != nil,
 		uiAssets:          options.UIAssets,
@@ -284,22 +289,29 @@ func (s *Server) Close() {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	s.registerNativeRoutes(mux)
 	if s.desktopSession != nil {
 		mux.HandleFunc(DesktopSessionPath, s.desktopSession.handleExchange)
 	}
-	if s.account != nil {
-		mux.HandleFunc(accountPath, s.handleAccount)
-		mux.HandleFunc(accountLoginPath, s.handleAccountLogin)
-		mux.HandleFunc(accountTrustedLoginPath, s.handleAccountTrustedLogin)
-		mux.HandleFunc(accountLogoutPath, s.handleAccountLogout)
-		mux.HandleFunc(accountPasswordPath, s.handleAccountPassword)
-		mux.HandleFunc(accountAPIKeyPath, s.handleAccountAPIKey)
-	}
-	mux.HandleFunc("/v1/", s.handleProxy)
-	mux.HandleFunc("/v1", s.handleProxy)
 	if s.serveUI {
 		mux.Handle("/", spaHandler{assets: s.uiAssets, allowDevScripts: s.allowDevScripts})
+	}
+	if s.firstRunSetup != nil {
+		mux.HandleFunc(healthPath, s.handleHealth)
+		mux.HandleFunc(accountPath, s.handleAccount)
+		mux.HandleFunc(hostConfigurationPath, s.handleFirstRunHostConfiguration)
+		s.registerDesktopNativeRoutes(mux)
+	} else {
+		s.registerNativeRoutes(mux)
+		if s.account != nil {
+			mux.HandleFunc(accountPath, s.handleAccount)
+			mux.HandleFunc(accountLoginPath, s.handleAccountLogin)
+			mux.HandleFunc(accountTrustedLoginPath, s.handleAccountTrustedLogin)
+			mux.HandleFunc(accountLogoutPath, s.handleAccountLogout)
+			mux.HandleFunc(accountPasswordPath, s.handleAccountPassword)
+			mux.HandleFunc(accountAPIKeyPath, s.handleAccountAPIKey)
+		}
+		mux.HandleFunc("/v1/", s.handleProxy)
+		mux.HandleFunc("/v1", s.handleProxy)
 	}
 
 	return s.admitPeer(s.withCORS(s.authenticate(mux)))

@@ -138,6 +138,26 @@ func TestExistingShortPasswordStillWorks(t *testing.T) {
 	}
 }
 
+func TestVerifyPrivateFileRejectsSharedPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows account creation checks the owner and protected DACL")
+	}
+	temp, err := createPrivateTemp(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer temp.Close()
+	if err := verifyPrivateFile(temp); err != nil {
+		t.Fatalf("private account handle: %v", err)
+	}
+	if err := temp.Chmod(0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyPrivateFile(temp); !errors.Is(err, errNotPrivate) {
+		t.Fatalf("shared account handle: got %v, want %v", err, errNotPrivate)
+	}
+}
+
 func readAccount(t *testing.T, root string) Record {
 	t.Helper()
 	account, err := NewStore(root).Load()
