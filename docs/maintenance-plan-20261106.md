@@ -55,7 +55,8 @@ Do not stage another spec while WU-18 remains active.
 - [x] Replace the current claim that no unit is active in `docs/loop-factory.md`.
 - [x] Record WU-18's active, merged, unaccepted state in `README.md`.
 - [x] Correct the unpushed-branch handoff in `docs/roadmap.md`.
-- [x] Record the October 29 merge through PR #1 as `b81f985`.
+- [x] Record the October 29 Wails migration, originally merged as `b81f985`.
+  See the [public Wails milestone](https://github.com/KRZ303/g0liteLLaMa/commit/e82515fe2abf0906260f9c15c69baaf1d4fc7888).
 - [x] Replace WU-18's wording that describes the Wails migration as ongoing.
 - [x] Link the current Wails receipt from the desktop release checklist.
 - [x] Expand the candidate re-acceptance follow-up to include runtime, dependency, and Wails changes.

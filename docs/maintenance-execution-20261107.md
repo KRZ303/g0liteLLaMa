@@ -21,7 +21,8 @@ Scope: every actionable task in [the maintenance plan](maintenance-plan-20261106
 
 Repository inspection confirmed clean `main` at `af3c83e`.
 Host tools: Go 1.27.3, Bun 1.4.4, and uv 0.13.7 on macOS arm64.
-The baseline already contains PR #1 merge `b81f985`.
+The baseline contains the October 29 Wails migration, originally merged as `b81f985`.
+See the [public Wails milestone](https://github.com/KRZ303/g0liteLLaMa/commit/e82515fe2abf0906260f9c15c69baaf1d4fc7888).
 
 The sections below record commands, results, finding dispositions, native captures, and independent acceptance.
 

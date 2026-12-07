@@ -301,6 +301,9 @@ process and a fresh app home passed account creation and Setup landing.
 
 ## Review round 1
 
+The source paths and line numbers in these reviews refer to the original revisions.
+Browse the [public pre-cutover milestone](https://github.com/KRZ303/g0liteLLaMa/tree/425feddde854732150d196f59a32fd06c5d86ce2) for the later source.
+
 **CHANGES_REQUESTED.** Reviewed `9a9141e` against `03e8f5f`.
 
 ### Open findings
@@ -312,25 +315,25 @@ process and a fresh app home passed account creation and Setup landing.
    event that leaves the runner step incomplete. The release redirects to Setup.
    Scope the landing decision to the first authenticated root visit of each
    document. Keep explicit rail navigation and the legacy redirects working.
-   [Address resolution](../../../ui/src/addresses.ts#L56) ·
-   [Rail navigation](../../../ui/src/Frame.tsx#L54) ·
-   [Svelte landing check](../../../web/src/App.svelte#L901)
+   Address resolution (`ui/src/addresses.ts:56`) ·
+   Rail navigation (`ui/src/Frame.tsx:54`) ·
+   Svelte landing check (`web/src/App.svelte:901`)
 2. **P2 · Landing.** A failed runtime inventory read blocks Setup even when
    the model and runner queries establish that a step is open. In a fresh
    release home, abort only `GET /g0litellama/v1/runtime-installs` and open `/`.
    The release stays at `/` and shows the retry alert. Open Setup once a known
    step is incomplete. Use the full inventory to calculate the rail count.
-   [React setup calculation](../../../ui/src/App.tsx#L217) ·
-   [Svelte runtime check](../../../web/src/App.svelte#L910)
+   React setup calculation (`ui/src/App.tsx:217`) ·
+   Svelte runtime check (`web/src/App.svelte:910`)
 3. **P2 · R8 and Compiler.** A file-level `"use no memo"` directive silently
    skips its components. An isolated production build packaged an imported JSX
    probe from such a file and printed no skip diagnostic. The same directive
    inside the function printed a diagnostic. Report or reject file-level compiler
    opt-outs, including `"use no forget"`, and add a regression check.
-   [Compiler logger](../../../ui/vite.config.ts#L18)
+   Compiler logger (`ui/vite.config.ts:18`)
 4. **P3 · Build documentation.** The README says the release builders run
    `web:build` in all cases. Describe the default and the `G0LITELLAMA_UI=next`
-   selection at that location. [Release build description](../../../README.md#L536)
+   selection at that location. Release build description (`README.md:536`)
 
 ### Independent verification
 
@@ -409,8 +412,8 @@ Native Windows and the other cross-built platforms lacked a live run.
    at `/` after transport returned. It made three state requests and zero
    event requests. Retry setup checks opened Setup and started the stream.
    Retry failed startup reads when a connection probe succeeds.
-   [Successful connection probe](../../../ui/src/App.tsx#L120) ·
-   [Initial state retries](../../../ui/src/queries.ts#L210)
+   Successful connection probe (`ui/src/App.tsx:120`) ·
+   Initial state retries (`ui/src/queries.ts:210`)
 2. **P2 · Event table and Setup rail.** A `task:create` without a payload
    task ID refreshes the task list. That response can already show a
    runtime task as complete when its queued `task:complete` arrives.
@@ -419,17 +422,17 @@ Native Windows and the other cross-built platforms lacked a live run.
    completed and the fixture began returning `installed:true`.
    Deduplicate refreshes against completions already handled by the
    subscriber. Add a regression case with the snapshot ahead of the stream.
-   [Completion guard](../../../ui/src/queries.ts#L195) ·
-   [Server task ID fallback](../../../internal/store/reducers.go#L725) ·
-   [Query rules](../../../docs/ui/rebuild-plan.md#L83)
+   Completion guard (`ui/src/queries.ts:195`) ·
+   Server task ID fallback (`internal/store/reducers.go:725`) ·
+   Query rules (`docs/ui/rebuild-plan.md:83`)
 3. **P2 · R8 and Compiler.** The production build rejected a JSX probe
    with a conditional hook. Adding either function-level compiler opt-out
    made that build pass without a diagnostic. The compiler emitted
    `CompileError`, while the logger only handles `CompileSkip`.
    Report or reject that outcome with the source location. Add a probe
    that combines a function-level opt-out with the compiler error.
-   [Compiler logger](../../../ui/vite.config.ts#L32) ·
-   [Compiler probes](../../../ui/src/compiler.test.ts#L47)
+   Compiler logger (`ui/vite.config.ts:32`) ·
+   Compiler probes (`ui/src/compiler.test.ts:47`)
 
 ### Independent verification
 
@@ -508,10 +511,10 @@ macOS amd64, and Linux arm64 lacked live runs.
    of the three inventory requests ran again. The manual retry opened
    Setup for the same session. Retry the failed initial inventory reads
    after a successful probe and test the outage after the state response.
-   [Successful probe](../../../ui/src/App.tsx#L121) ·
-   [Setup inventory reads](../../../ui/src/App.tsx#L170) ·
-   [Snapshot-only retry](../../../ui/src/queries.ts#L163) ·
-   [Query defaults](../../../ui/src/main.tsx#L13)
+   Successful probe (`ui/src/App.tsx:121`) ·
+   Setup inventory reads (`ui/src/App.tsx:170`) ·
+   Snapshot-only retry (`ui/src/queries.ts:163`) ·
+   Query defaults (`ui/src/main.tsx:13`)
 
 ### Independent verification
 
@@ -597,9 +600,9 @@ services were stopped.
   regression verified continued polling after an immediate probe failure.
   An independent query observer confirmed one refetch per failed read
   across overlapping reconnect calls.
-  [Startup recovery](../../../ui/src/queries.ts#L165) ·
-  [Retry timer](../../../ui/src/App.tsx#L143) ·
-  [Release regressions](../../../ui/e2e/foundation.spec.ts#L197)
+  Startup recovery (`ui/src/queries.ts:165`) ·
+  Retry timer (`ui/src/App.tsx:143`) ·
+  Release regressions (`ui/e2e/foundation.spec.ts:197`)
 - Both UI selections built all six core targets and served the expected
   HTML markers. The validator, Go suite, root type check, Bash syntax,
   whitespace, and default desktop lifecycle passed. Svelte passed 90 unit

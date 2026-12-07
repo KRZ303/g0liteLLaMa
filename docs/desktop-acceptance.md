@@ -18,7 +18,7 @@ Signing, notarization, updater, store, telemetry, and autostart claims are absen
 
 The macOS arm64 Wails app showed the first-install `uv` state, five missing items, and the enabled Install recommended button.
 Resources marked both Apple Silicon candidates as recommended.
-Separate Chromium fixtures exercised the batch and individual retry. [Guided setup capture provenance](../g0litellama_ui_analysis_report.md#november-19-recommended-setup)
+Separate Chromium fixtures exercised the batch and individual retry. [Guided setup capture provenance](https://github.com/KRZ303/g0liteLLaMa/blob/635283c39ce09329749d8cedcc9a4cb04eb5003b/g0litellama_ui_analysis_report.md#november-19-recommended-setup)
 
 ## November 19 Setup flow
 
@@ -26,7 +26,7 @@ On macOS arm64, the Wails development app opened Setup after account creation.
 With a runtime present and no models or runners, only the runtime step was done.
 After saving a model folder, the native restart control quit the shell. A restart applied the saved folder.
 With an installed runtime, a catalog model, and a saved runner, Wails opened Dashboard. Setup showed all three steps done.
-The UI report records the inline captures, display, viewport estimate, and separate Linux browser evidence. [Setup capture provenance](../g0litellama_ui_analysis_report.md#november-19-setup-flow)
+The UI report records the inline captures, display, viewport estimate, and separate Linux browser evidence. [Setup capture provenance](https://github.com/KRZ303/g0liteLLaMa/blob/635283c39ce09329749d8cedcc9a4cb04eb5003b/g0litellama_ui_analysis_report.md#november-19-setup-flow)
 
 ## November 19 password policy
 

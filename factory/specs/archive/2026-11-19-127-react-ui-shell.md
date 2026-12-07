@@ -200,6 +200,9 @@ No native Windows session or physical inference ran.
 
 ## Review round 1
 
+The source paths and line numbers in these reviews refer to the original revisions.
+Browse the [public pre-cutover milestone](https://github.com/KRZ303/g0liteLLaMa/tree/425feddde854732150d196f59a32fd06c5d86ce2) for the later source.
+
 **CHANGES_REQUESTED.** Reviewed `1f4d1c9` against `f607a14`.
 
 ### Open findings
@@ -210,51 +213,51 @@ No native Windows session or physical inference ran.
    showed an empty event list after reload with the task row still present.
    Restore the last 200 replayed events. Preserve the snapshot cursor for
    query invalidation so historical events do not restart requests.
-   [React stream](../../../ui/src/queries.ts#L263) ·
-   [Svelte subscription](../../../web/src/App.svelte#L758) ·
-   [Control inventory](../../../docs/ui/current-ui.md#L53)
+   React stream (`ui/src/queries.ts:263`) ·
+   Svelte subscription (`web/src/App.svelte:758`) ·
+   Control inventory (`docs/ui/current-ui.md:53`)
 2. **P2 · `F-3`.** The pill can stay Connected while the core is stopped.
    In Chromium, HTTP 503 on the initial state reads blocked the event stream.
    The log stream connected, then dropped when the disposable core stopped.
    The pill stayed Connected and made no health request for 3.5 seconds.
    Trigger a core probe when the log socket drops before the event stream
    connects. Reuse the existing probe guard.
-   [Initial state gate](../../../ui/src/queries.ts#L245) ·
-   [Log socket callback](../../../ui/src/queries.ts#L312)
+   Initial state gate (`ui/src/queries.ts:245`) ·
+   Log socket callback (`ui/src/queries.ts:312`)
 3. **P2 · `CF-4`.** Dismissing and reopening a pending confirmation allows
    a duplicate request. Chromium held the Quit response, closed the dialog
    with Escape, reopened it, and confirmed again. Both POSTs reached the
    fixture. Keep the in-flight lock until the request settles. Keep Escape
    and Cancel available to close the dialog.
-   [Confirmation state](../../../ui/src/feedback.tsx#L91)
+   Confirmation state (`ui/src/feedback.tsx:91`)
 4. **P2 · `F-5`, `FB-1`.** Successful sign-in at `/chat` loses its toast.
    Chromium observed HTTP 204 and the authenticated frame without a toast.
    Signing in from `/` in a fresh browser context showed the expected toast.
    Preserve the result across the deep-link redirect.
-   [Sign-in result](../../../ui/src/gates.tsx#L69) ·
-   [Document replacement](../../../ui/src/App.tsx#L191)
+   Sign-in result (`ui/src/gates.tsx:69`) ·
+   Document replacement (`ui/src/App.tsx:191`)
 5. **P2 · `F-5`, `FB-3`.** Error toast descriptions have poor contrast in
    dark mode. Chromium reported `rgb(63, 63, 63)` text over
    `rgba(18, 18, 20, 0.85)` after a failed sign-in. The toaster uses light
    description colors with the app's dark background. Use the effective
    theme for the description and verify it in both themes.
-   [Toaster](../../../ui/src/main.tsx#L27) ·
-   [Theme styles](../../../ui/src/components/ui/sonner.tsx#L29)
+   Toaster (`ui/src/main.tsx:27`) ·
+   Theme styles (`ui/src/components/ui/sonner.tsx:29`)
 6. **P3 · `M-11`, `FB-1`.** Open Activity and Close Activity run from the
    palette without a toast. Chromium observed both panel transitions and
    confirmed that Cycle theme produced a toast in the same session. Give
    the two palette actions feedback that names Activity and the result.
-   [Activity command handler](../../../ui/src/Frame.tsx#L218)
+   Activity command handler (`ui/src/Frame.tsx:218`)
 7. **P3 · `F-5`, `F-6`.** The toast overlaps the Activity panel. Wails showed
    the cancellation toast covering the server events area. Anchor toasts
    to the bottom right of the workspace when Activity is open.
-   [Toaster](../../../ui/src/main.tsx#L27) ·
-   [Workspace and panel](../../../ui/src/Frame.tsx#L239) ·
-   [Frame layout](../../../docs/ui/target-layout.md#L82)
+   Toaster (`ui/src/main.tsx:27`) ·
+   Workspace and panel (`ui/src/Frame.tsx:239`) ·
+   Frame layout (`docs/ui/target-layout.md:82`)
 8. **P3 · Acceptance criteria.** Most cases omit a layout identifier. Map
    each case to its layout identifier as the rebuild plan requires.
    [Acceptance table](#acceptance-criteria) ·
-   [Rules for every unit](../../../docs/ui/rebuild-plan.md#L117)
+   Rules for every unit (`docs/ui/rebuild-plan.md:117`)
 
 ### Verification
 
@@ -329,16 +332,16 @@ Leave WU-26 in the inbox.
    Activity showed the task row and omitted its creation event.
    The app made three state reads. Allow the bounded native frame check
    when the response hides the mode. Keep the historical revision guard.
-   [Overflow gate](../../../web/src/lib/api/sse.ts#L114) ·
-   [Core CORS headers](../../../internal/server/server.go#L954)
+   Overflow gate (`web/src/lib/api/sse.ts:114`) ·
+   Core CORS headers (`internal/server/server.go:954`)
 2. **P2 · `F-3`.** The core can stop while the pill still shows Connected.
    Chromium returned HTTP 503 for the initial state reads and closed
    each log socket before it could open. After the core stopped, the
    pill stayed Connected for four seconds and sent no account or health
    request. Probe the core during socket retry when neither stream is
    connected. Reuse the probe guard and retry delay.
-   [Startup state gate](../../../ui/src/queries.ts#L255) ·
-   [Socket retry callback](../../../ui/src/queries.ts#L326)
+   Startup state gate (`ui/src/queries.ts:255`) ·
+   Socket retry callback (`ui/src/queries.ts:326`)
 
 ### Verification
 

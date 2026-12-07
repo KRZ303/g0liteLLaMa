@@ -93,7 +93,7 @@ Relevant live contracts:
   and current browser-development origin policy.
 - [internal/server/websocket.go](internal/server/websocket.go) implements the
   WebSocket request tunnel and subscriptions.
-- [internal/tui](internal/tui) still contains some product behavior that has not
+- [internal/tui](https://github.com/KRZ303/g0liteLLaMa/tree/9bcdc12304b943ff5f1afb40d3408172669b4a0f/internal/tui) still contains some product behavior that has not
   yet been promoted into a reusable service/API.
 
 ### What a web frontend can already do

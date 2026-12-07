@@ -72,7 +72,8 @@ Its size is 484622336 bytes.
 
 The primary physical matrix passed in 39.46 seconds with zero skips.
 It used actual launch plans, managed runtimes, and application inference routes.
-The [physical receipt](../dist/multimodal-embedding-evidence-20261107/physical-receipt.md) retains exact commands, hashes, vectors, logs, and fixture provenance.
+The generated receipt at `dist/multimodal-embedding-evidence-20261107/physical-receipt.md` was stored outside Git.
+It records exact commands, hashes, vectors, logs, and fixture provenance.
 Its source manifest covers 149 connected paths.
 
 | Combination | Real inputs | Matching image score | Matching audio score |
