@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import { ChevronDown, ChevronUp, CircleAlert, FileX2, Pause, Play } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -46,7 +46,7 @@ function latestLog({ logs, pending }: ReturnType<typeof useActivityPanel.getStat
   return pending.at(-1) ?? logs.at(-1);
 }
 
-export function ActivityBar({ tasks, snapshotReady }: { tasks: readonly Task[]; snapshotReady: boolean }) {
+function ActivityBar({ tasks, snapshotReady }: { tasks: readonly Task[]; snapshotReady: boolean }) {
   const open = useActivityPanel((state) => state.open);
   const [latest, setLatest] = useState(() => latestLog(useActivityPanel.getState()));
   const [acknowledged, setAcknowledged] = useState<Set<string>>();
@@ -79,7 +79,7 @@ export function ActivityBar({ tasks, snapshotReady }: { tasks: readonly Task[]; 
 
   return (
     <Button variant="ghost" aria-expanded={open} aria-controls="activity-panel" aria-describedby="activity-preview"
-      className="glass-chrome col-start-2 flex min-w-0 cursor-ns-resize touch-none justify-start gap-3 rounded-surface px-[var(--card-pad)] text-[calc(var(--ui-font)_-_2px)] transition-none active:translate-y-0"
+      className="flex w-full min-w-0 cursor-ns-resize touch-none justify-start gap-3 rounded-none px-[var(--card-pad)] text-[calc(var(--ui-font)_-_2px)] transition-none focus-visible:outline-offset-[-3px] active:translate-y-0"
       style={{ height: activityBarHeight }}
       onClick={(event) => {
         if (event.detail === 0 || !drag.moved()) useActivityPanel.getState().setOpen(!open);
@@ -161,7 +161,7 @@ function TaskRow({ api, task, selected }: { api: ApiClient; task: Task; selected
       )}
       <div className="col-span-full">
         {active || task.progress?.percent !== undefined
-          ? <TaskProgress percent={task.progress?.percent} message={message} />
+          ? <TaskProgress percent={task.progress?.indeterminate ? undefined : task.progress?.percent} message={message} />
           : message && <p className="text-secondary-text">{message}</p>}
         <InlineError message={error} onDismiss={dismissError} />
       </div>
@@ -215,9 +215,9 @@ function LogFilter({ label, value, options, onChange }: {
   onChange: (value: string) => void;
 }) {
   return (
-    <label>
+    <label className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-secondary-text">
       {label}
-      <NativeSelect size="sm" className="w-full min-w-0" value={value} onChange={(event) => onChange(event.target.value)}>
+      <NativeSelect size="sm" className="w-full min-w-0 [&_select]:truncate" value={value} onChange={(event) => onChange(event.target.value)}>
         <NativeSelectOption value="all">All</NativeSelectOption>
         {options.map((option) => (
           <NativeSelectOption key={option} value={option}>
@@ -229,73 +229,75 @@ function LogFilter({ label, value, options, onChange }: {
   );
 }
 
-function Logs({ active }: { active: boolean }) {
+function LogControls({ pinOnUpdate }: { pinOnUpdate: () => void }) {
   const logs = useActivityPanel((state) => state.logs);
   const pending = useActivityPanel((state) => state.pending.length);
   const paused = useActivityPanel((state) => state.paused);
   const { source, stream, level, text } = useActivityPanel((state) => state.logFilters);
   const setFilter = useActivityPanel((state) => state.setLogFilter);
-  const list = useRef<HTMLUListElement>(null);
-  const pinned = useRef(true);
   const sources = Array.from(new Set(logs.map((entry) => entry.source))).sort();
   const streams = Array.from(new Set(logs.map((entry) => entry.stream))).sort();
   if (source !== 'all' && !sources.includes(source)) sources.push(source);
   if (stream !== 'all' && !streams.includes(stream)) streams.push(stream);
-  const visibleLogs = logs.filter((entry) => matchesLog(entry, source, stream, level, text));
-
-  useLayoutEffect(() => {
-    const element = list.current;
-    if (active && pinned.current && element) element.scrollTop = element.scrollHeight;
-  }, [active, logs, level, source, stream, text]);
-
   function togglePause() {
-    if (paused && pending > 0) pinned.current = true;
+    if (paused && pending > 0) pinOnUpdate();
     useActivityPanel.getState().togglePause();
     toastResult('Logs', paused ? 'resumed.' : 'paused.');
   }
 
   function clearLogs() {
-    pinned.current = true;
+    pinOnUpdate();
     useActivityPanel.getState().clearLogs();
     toastResult('Logs', 'cleared.');
   }
 
   return (
-    <div className="flex h-full flex-col gap-1.5 px-1 pt-1 pb-0.5">
-      <div className="flex items-end justify-between gap-3">
-        <div className="grid flex-1 grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.5fr)] gap-2 [&_label]:grid [&_label]:gap-0.5 [&_label]:text-[0.85em] [&_label]:text-secondary-text">
-          <LogFilter label="Source" value={source} options={sources} onChange={(value) => setFilter('source', value)} />
-          <LogFilter label="Stream" value={stream} options={streams} onChange={(value) => setFilter('stream', value)} />
-          <LogFilter label="Level" value={level} options={LOG_SEVERITIES} onChange={(value) => setFilter('level', value)} />
-          <label>Text<Input type="search" className="h-7" value={text} placeholder="Filter raw logs" onChange={(event) => setFilter('text', event.target.value)} /></label>
-        </div>
-        <div className="flex gap-1.5">
-          <Button variant="outline" size="sm" onClick={togglePause}>
-            {paused ? <Play data-icon="inline-start" aria-hidden="true" /> : <Pause data-icon="inline-start" aria-hidden="true" />}
-            {paused ? `Follow (${pending} pending)` : 'Pause'}
-          </Button>
-          <Button variant="outline" size="sm" onClick={clearLogs}>
-            <FileX2 data-icon="inline-start" aria-hidden="true" />
-            Clear
-          </Button>
-        </div>
-      </div>
-      <LogList
-        ref={list}
-        aria-label="Log lines"
-        onScroll={({ currentTarget }) => {
-          const { scrollTop, scrollHeight, clientHeight } = currentTarget;
-          pinned.current = scrollHeight - scrollTop - clientHeight <= 24;
-        }}
-      >
-        {visibleLogs.length === 0 ? <li>No buffered log lines match these filters.</li> : visibleLogs.map((entry) => (
-          <li key={entry.key}>
-            <code>{entry.source} · {entry.stream} · {entry.severity}</code>
-            <span>{entry.line}</span>
-          </li>
-        ))}
-      </LogList>
+    <div role="group" aria-label="Log controls"
+      className="grid min-w-0 flex-1 grid-cols-[minmax(0,1.4fr)_repeat(2,minmax(0,1fr))_minmax(0,1.4fr)_auto_auto] items-center gap-2">
+      <LogFilter label="Source" value={source} options={sources} onChange={(value) => setFilter('source', value)} />
+      <LogFilter label="Stream" value={stream} options={streams} onChange={(value) => setFilter('stream', value)} />
+      <LogFilter label="Level" value={level} options={LOG_SEVERITIES} onChange={(value) => setFilter('level', value)} />
+      <Input aria-label="Text" type="search" className="h-7 min-w-0" value={text} placeholder="Filter logs" onChange={(event) => setFilter('text', event.target.value)} />
+      <Button variant="outline" size="sm" onClick={togglePause}>
+        {paused ? <Play data-icon="inline-start" aria-hidden="true" /> : <Pause data-icon="inline-start" aria-hidden="true" />}
+        {paused ? `Follow (${pending} pending)` : 'Pause'}
+      </Button>
+      <Button variant="outline" size="sm" onClick={clearLogs}>
+        <FileX2 data-icon="inline-start" aria-hidden="true" />
+        Clear
+      </Button>
     </div>
+  );
+}
+
+function LogLines({ active, pinnedRef }: { active: boolean; pinnedRef: RefObject<boolean> }) {
+  const logs = useActivityPanel((state) => state.logs);
+  const { source, stream, level, text } = useActivityPanel((state) => state.logFilters);
+  const list = useRef<HTMLUListElement>(null);
+  const visibleLogs = logs.filter((entry) => matchesLog(entry, source, stream, level, text));
+
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (active && pinnedRef.current && element) element.scrollTop = element.scrollHeight;
+  }, [active, logs, level, pinnedRef, source, stream, text]);
+
+  return (
+    <LogList
+      ref={list}
+      aria-label="Log lines"
+      className="h-full px-1"
+      onScroll={({ currentTarget }) => {
+        const { scrollTop, scrollHeight, clientHeight } = currentTarget;
+        pinnedRef.current = scrollHeight - scrollTop - clientHeight <= 24;
+      }}
+    >
+      {visibleLogs.length === 0 ? <li>No buffered log lines match these filters.</li> : visibleLogs.map((entry) => (
+        <li key={entry.key}>
+          <code>{entry.source} · {entry.stream} · {entry.severity}</code>
+          <span>{entry.line}</span>
+        </li>
+      ))}
+    </LogList>
   );
 }
 
@@ -304,12 +306,13 @@ function taskPriority(task: Task): number {
   return task.status === 'pending' ? 1 : 2;
 }
 
-export function ActivityPanel({ api, tasks, events }: { api: ApiClient; tasks: readonly Task[]; events: readonly CommittedEvent[] }) {
+function ActivityPanel({ api, tasks, events }: { api: ApiClient; tasks: readonly Task[]; events: readonly CommittedEvent[] }) {
   const open = useActivityPanel((state) => state.open);
   const height = useActivityPanel((state) => state.height);
   const tab = useActivityPanel((state) => state.tab);
   const setTab = useActivityPanel((state) => state.setTab);
   const selectedTask = useActivityPanel((state) => state.selectedTask);
+  const logsPinned = useRef(true);
   const [maximum, setMaximum] = useState(() => maxActivityHeight(window.innerHeight));
   const effectiveHeight = Math.min(height, maximum);
   const sortedTasks = [...tasks].sort((left, right) => taskPriority(left) - taskPriority(right));
@@ -321,27 +324,48 @@ export function ActivityPanel({ api, tasks, events }: { api: ApiClient; tasks: r
   }, []);
 
   return (
-    <section className="glass-chrome col-start-2 row-start-3 flex min-w-0 flex-col overflow-hidden rounded-surface px-[var(--card-pad)] pb-2 motion-safe:animate-in motion-safe:fade-in"
-      id="activity-panel" aria-label="Activity" hidden={!open} style={{ height: effectiveHeight }}>
-      <ActivityResize height={effectiveHeight} maximum={maximum} />
-      <Tabs className="min-h-0 flex-1" id="activity-tabs" value={tab} onValueChange={setTab}>
-        <TabsList className="shrink-0" aria-label="Activity views" variant="line" activateOnFocus>
-          <TabsTrigger value="tasks">Tasks and events</TabsTrigger>
-          <TabsTrigger value="logs">Logs</TabsTrigger>
-        </TabsList>
-        <TabsContent value="tasks" className="grid min-h-0 content-start gap-3 overflow-auto px-1 pt-1 pb-0.5" keepMounted>
-          <section aria-label="Tasks">
-            <h2 className="mb-1 font-[650]">Tasks</h2>
-            {sortedTasks.length === 0 ? <p className="text-secondary-text">No tasks yet.</p> : sortedTasks.map((task) => (
-              <TaskRow key={task.id} api={api} task={task} selected={open && tab === 'tasks' && selectedTask === task.id} />
-            ))}
-          </section>
-          <EventList events={events} />
-        </TabsContent>
-        <TabsContent value="logs" className="min-h-0" keepMounted>
-          <Logs active={open && tab === 'logs'} />
-        </TabsContent>
-      </Tabs>
+    <section id="activity-panel" aria-label="Activity" inert={!open} aria-hidden={!open} data-open={open}
+      className="grid grid-rows-[0fr] data-[open=true]:grid-rows-[1fr] motion-safe:transition-[grid-template-rows] motion-safe:duration-200">
+      <div className="flex min-h-0 min-w-0 flex-col justify-end overflow-clip">
+        <div className="flex min-w-0 shrink-0 flex-col border-b border-[color:var(--hairline)] px-[var(--card-pad)] pb-2" style={{ height: effectiveHeight }}>
+          <ActivityResize height={effectiveHeight} maximum={maximum} />
+          <Tabs className="min-h-0 flex-1 gap-1.5" id="activity-tabs" value={tab} onValueChange={setTab}>
+            <div className="flex min-w-0 shrink-0 items-center gap-3">
+              <TabsList className="shrink-0" aria-label="Activity views" variant="line" activateOnFocus>
+                <TabsTrigger value="tasks">Tasks and events</TabsTrigger>
+                <TabsTrigger value="logs">Logs</TabsTrigger>
+              </TabsList>
+              {tab === 'logs' && <LogControls pinOnUpdate={() => { logsPinned.current = true; }} />}
+            </div>
+            <TabsContent value="tasks" className="grid min-h-0 content-start gap-3 overflow-auto px-1 pt-1 pb-0.5" keepMounted>
+              <section aria-label="Tasks">
+                <h2 className="mb-1 font-[650]">Tasks</h2>
+                {sortedTasks.length === 0 ? <p className="text-secondary-text">No tasks yet.</p> : sortedTasks.map((task) => (
+                  <TaskRow key={task.id} api={api} task={task} selected={open && tab === 'tasks' && selectedTask === task.id} />
+                ))}
+              </section>
+              <EventList events={events} />
+            </TabsContent>
+            <TabsContent value="logs" className="min-h-0" keepMounted>
+              <LogLines active={open && tab === 'logs'} pinnedRef={logsPinned} />
+            </TabsContent>
+          </Tabs>
+        </div>
+      </div>
     </section>
+  );
+}
+
+export function ActivityDock({ api, tasks, events, snapshotReady }: {
+  api: ApiClient;
+  tasks: readonly Task[];
+  events: readonly CommittedEvent[];
+  snapshotReady: boolean;
+}) {
+  return (
+    <div className="glass-chrome col-start-2 min-w-0 overflow-clip rounded-surface">
+      <ActivityPanel api={api} tasks={tasks} events={events} />
+      <ActivityBar tasks={tasks} snapshotReady={snapshotReady} />
+    </div>
   );
 }

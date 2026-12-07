@@ -1,6 +1,10 @@
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
+if ($env:OS -ne "Windows_NT") {
+  throw "Use ./build-all.sh on macOS or Linux."
+}
+
 $RepoRoot = $PSScriptRoot
 Set-Location $RepoRoot
 
@@ -25,10 +29,10 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
 	}
 }
 
-& (Join-Path $RepoRoot "desktop-build.ps1")
+& (Join-Path $RepoRoot "scripts/build-release.ps1") -OutDir (Join-Path $RepoRoot "dist")
 if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }
 
-Write-Host '.\launch-g0litellama.ps1'
-exit 0
+& (Join-Path $RepoRoot "build-release-desktop.ps1")
+exit $LASTEXITCODE

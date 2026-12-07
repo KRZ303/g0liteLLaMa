@@ -1,3 +1,5 @@
+import { mkdir, rm, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { expect, type Locator, type Page } from '@playwright/test';
 import type { LaunchDiscovery } from '../src/features/launch/launch';
 import { prefix, seedBrowserSession, test } from './headless-core.fixture';
@@ -9,6 +11,7 @@ const runtime = (page: Page, name: string) => page.getByRole('region', { name, e
 const candidate = (card: Locator, name: string) => card.getByRole('article', { name, exact: true });
 const backend = (card: Locator, name: string) => card.getByRole('article', { name: `${name} backend`, exact: true });
 const modelRow = (page: Page, name: string) => page.getByRole('row').filter({ has: page.getByText(name, { exact: true }) });
+const suggestions = (page: Page) => page.getByRole('tab', { name: 'Suggestions', exact: true });
 
 const onlineModel = {
   id: 'fixture-main', filename: 'Fixture Main.gguf', repo: 'fixture/main', runtime: 'litert', role: 'main',
@@ -60,7 +63,7 @@ test('keeps both Library addresses and opens the hardware details destination', 
   } }));
   await page.goto(`${core.origin}/library`);
   await expect(page).toHaveURL(`${core.origin}/library/models`);
-  await expect(tab(page, 'Models')).toHaveAccessibleName('Models 1 missing');
+  await expect(tab(page, 'Models')).toHaveAccessibleName('Models');
   await page.reload();
   await expect(tab(page, 'Models')).toHaveAttribute('aria-selected', 'true');
   await tab(page, 'Runtimes').click();
@@ -94,6 +97,7 @@ test('filters Julia-1 as an optional Decision model', async ({ page, core }) => 
     role: 'decision', state: 'missing', required: false };
   await page.route(native(core.origin, '/models'), (route) => route.fulfill({ json: { models: [onlineModel, julia], defaultSetupModelIDs: [onlineModel.id] } }));
   await page.goto(`${core.origin}/library/models`);
+  await suggestions(page).click();
   await page.getByLabel('Role', { exact: true }).selectOption('decision');
   const row = modelRow(page, julia.filename);
   await expect(row.getByRole('cell', { name: 'Decision', exact: true })).toBeVisible();
@@ -370,14 +374,14 @@ test('probes one backend, applies each revisioned override, and offers the probe
   await capture(page, 'runtime-readiness-results.png');
   await page.getByRole('link', { name: 'Runners', exact: true }).click();
   await button(page, 'New runner').click();
-  const panel = page.getByRole('dialog', { name: 'New runner', exact: true });
+  const panel = page.getByRole('region', { name: 'New runner', exact: true });
   const picker = panel.getByRole('combobox', { name: 'Backend', exact: true });
   await picker.click();
   await page.getByRole('option', { name: /^gpu\b/i }).click();
   await expect(picker).toContainText(/gpu/i);
 });
 
-test('downloads only missing defaults and keeps model state, source, and delete feedback on the model panel', async ({ page, core }) => {
+test('downloads only missing defaults and keeps model state, source, and delete feedback in Suggestions', async ({ page, core }) => {
   test.setTimeout(45_000);
   await seedBrowserSession(page, core.origin, core.credentials);
   const gated = { ...onlineModel, id: 'fixture-gated', filename: 'Fixture Gated.gguf', state: 'error',
@@ -400,6 +404,7 @@ test('downloads only missing defaults and keeps model state, source, and delete 
     await route.fulfill({ json: { models } });
   });
   await page.goto(`${core.origin}/library/models`);
+  await suggestions(page).click();
   const ready = modelRow(page, onlineModel.filename);
   const embedding = modelRow(page, defaultEmbedding.filename);
   const reranking = modelRow(page, defaultRerank.filename);
@@ -416,7 +421,7 @@ test('downloads only missing defaults and keeps model state, source, and delete 
   await expect(failure).toContainText(gated.lastError);
   await expect(failure).toContainText('HF_TOKEN');
   await expect(button(page, 'Download source · Hugging Face')).toHaveAttribute('aria-expanded', 'false');
-  await capture(page, 'model-catalog.png');
+  await capture(page, 'model-suggestions.png');
 
   await page.getByLabel('Find', { exact: true }).fill('fixture main');
   await expect(ready).toBeVisible();
@@ -462,6 +467,7 @@ test('downloads only missing defaults and keeps model state, source, and delete 
   const rerankNotice = page.getByText(`${defaultRerank.filename} task completed.`, { exact: true });
   await expect(rerankNotice).toBeVisible();
   await rail.getByRole('link', { name: 'Library', exact: true }).click();
+  await suggestions(page).click();
   await expect(recommended).toHaveCount(0);
   await expect(rerankNotice).toHaveCount(1);
   const note = embedding.getByText('Download completed.', { exact: true });
@@ -489,6 +495,7 @@ test('downloads only missing defaults and keeps model state, source, and delete 
   await expect(url).toHaveValue('');
   await url.fill('https://cloud.example/s/disposable');
   await page.reload();
+  await suggestions(page).click();
   await button(page, 'Download source · Hugging Face').click();
   await expect(page.getByLabel('Nextcloud public share URL', { exact: true })).toHaveValue('');
   const cancelled = page.waitForResponse(native(core.origin, `/tasks/download-${gated.id}/cancel`));
@@ -497,7 +504,7 @@ test('downloads only missing defaults and keeps model state, source, and delete 
   await expect(button(failure, 'Retry')).toBeEnabled();
 });
 
-test('shows catalog error details and marks a complete mismatched model as downloaded', async ({ page, core }) => {
+test('shows inventory error details and marks a complete mismatched model as on disk', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
   await page.route(native(core.origin, '/state/runners'), (route) => route.fulfill({ json: { runners: [] } }));
   const detail = [
@@ -511,7 +518,7 @@ test('shows catalog error details and marks a complete mismatched model as downl
     ? route.fulfill({ status: 403, json: { error: { message: detail } } })
     : route.fulfill({ json: { models: [{ ...onlineModel, verification: 'mismatch', actualSha256: 'a'.repeat(64) }] } }));
   await page.goto(`${core.origin}/library/models`);
-  const alert = page.getByRole('alert').filter({ hasText: 'The model catalog could not be loaded.' });
+  const alert = page.getByRole('alert').filter({ hasText: 'The model inventory could not be loaded.' });
   await expect(alert).toContainText(detail);
   const serverText = alert.getByText(detail, { exact: true });
   await expect(serverText).toHaveCSS('-webkit-line-clamp', '3');
@@ -520,9 +527,149 @@ test('shows catalog error details and marks a complete mismatched model as downl
   fail = false;
   await button(page, 'Retry').click();
   const row = modelRow(page, onlineModel.filename);
-  await expect(row.getByText('Downloaded', { exact: true })).toBeVisible();
+  await expect(row.getByText('On disk', { exact: true })).toBeVisible();
   await expect(row.getByText('Unverified', { exact: true })).toBeVisible();
   await expect(row).toContainText('This file differs from the pinned checksum. The publisher can have replaced it.');
-  await expect(button(row, 'Download again')).toBeEnabled();
+  await expect(button(row, 'Download again')).toHaveCount(0);
   await expect(button(row, 'Delete')).toBeEnabled();
+});
+
+test('refreshes real files in the configured folder and offers a loose LiteRT-LM model to New runner', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const folder = join(core.home, '.g0liteLLaMa', 'models');
+  const lite = 'Copied.LITERTLM';
+  const unknown = 'weights.safetensors';
+  const firstShard = 'pack-00001-of-00002.gguf';
+  const secondShard = 'pack-00002-of-00002.gguf';
+  const builtIn = 'gemma-4-E2B-it.litertlm';
+  const nested = join(folder, 'copied-subdirectory');
+  const standardLocation = join(folder, 'litert', 'main');
+  const fixtureFiles: string[] = [];
+  async function writeFixture(path: string, content: string) {
+    await writeFile(path, content, { flag: 'wx' });
+    fixtureFiles.push(path);
+  }
+
+  try {
+    await mkdir(folder, { recursive: true });
+    await page.goto(`${core.origin}/library/models`);
+    await expect(page.getByRole('tab', { name: 'Inventory', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText(folder, { exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Storage settings', exact: true })).toHaveAttribute('href', '/settings/storage');
+    await expect(page.getByText('No model files are present in this folder.', { exact: true })).toBeVisible();
+
+    await mkdir(nested, { recursive: true });
+    await writeFixture(join(folder, lite), 'fixture litert model');
+    await writeFixture(join(nested, unknown), 'unknown format');
+    await writeFixture(join(nested, firstShard), 'GGUF fixture first shard');
+    await writeFixture(join(nested, secondShard), 'GGUF fixture second shard');
+    await mkdir(standardLocation, { recursive: true });
+    await writeFixture(join(standardLocation, builtIn), 'manually copied to the suggestion path');
+    const liteRow = modelRow(page, lite);
+    await expect(liteRow).toBeVisible({ timeout: 12_000 });
+    await expect(liteRow).toContainText('LiteRT-LM');
+    await expect(liteRow).toContainText('Install or select a LiteRT-LM runtime.');
+    await expect(button(liteRow, 'Delete')).toHaveCount(0);
+    const unsupported = modelRow(page, unknown);
+    await expect(unsupported).toContainText('copied-subdirectory');
+    await expect(unsupported).toContainText('14 B');
+    await expect(unsupported).toContainText('No supported runtime can load this file format.');
+    await expect(button(unsupported, 'Delete')).toHaveCount(0);
+    const builtInRow = modelRow(page, builtIn);
+    await expect(builtInRow).toContainText('On disk');
+    await expect(button(builtInRow, 'Delete')).toHaveCount(0);
+    await expect(button(builtInRow, 'Download again')).toHaveCount(0);
+    await suggestions(page).click();
+    await expect(builtInRow).toContainText('Downloaded');
+    await expect(button(builtInRow, 'Delete')).toHaveCount(0);
+    await expect(button(builtInRow, 'Download again')).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Inventory', exact: true }).click();
+    const packageRow = page.getByRole('row').filter({ hasText: '2 files' });
+    await expect(packageRow).toHaveCount(1);
+    await packageRow.getByText('2 files', { exact: true }).click();
+    await expect(packageRow.getByText(new RegExp(secondShard))).toBeVisible();
+    await capture(page, 'model-inventory.png');
+
+    const response = await page.request.get(native(core.origin, '/models'));
+    const first = await response.json() as { inventory: Array<{ id: string; filename: string }> };
+    const modelID = first.inventory.find(({ filename }) => filename === lite)?.id;
+    expect(modelID).toBeTruthy();
+
+    await page.goto(`${core.origin}/runners/new`);
+    const runnerPage = page.getByRole('region', { name: 'New runner', exact: true });
+    const radio = runnerPage.getByRole('radio', { name: lite, exact: true });
+    await expect(radio).toBeVisible();
+    await radio.click();
+    await expect(radio).toBeChecked();
+    await expect(runnerPage.getByRole('radio', { name: unknown, exact: true })).toHaveCount(0);
+    await core.restart();
+    await seedBrowserSession(page, core.origin, core.credentials);
+    await page.goto(`${core.origin}/library/models`);
+    await expect(liteRow).toBeVisible();
+
+    const fresh = await page.request.get(native(core.origin, '/models'));
+    const second = await fresh.json() as typeof first;
+    expect(second.inventory.find(({ filename }) => filename === lite)?.id).toBe(modelID);
+    await unlink(join(folder, lite));
+    await button(page, 'Rescan').click();
+    await expect(liteRow).toHaveCount(0);
+    await expect(unsupported).toBeVisible();
+  } finally {
+    await Promise.all(fixtureFiles.map((path) => rm(path, { force: true })));
+  }
+});
+
+test('lists Hugging Face repository files, preselects a linked file, and cancels selected-file downloads', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const repo = 'fixture/model';
+  const revision = 'a'.repeat(40);
+  const shard = 'main-00001-of-00002.gguf';
+  const token = 'tokenizer.json';
+  const fileLink = `https://huggingface.co/${repo}/blob/main/${shard}`;
+  const repoLink = `https://huggingface.co/${repo}`;
+  const taskId = 'custom-hf-download';
+  const files = [{ path: shard, sizeBytes: 1024 ** 3 }, { path: token, sizeBytes: 512 }];
+  const requested: unknown[] = [];
+  await page.route(native(core.origin, '/models/huggingface/resolve'), (route) => {
+    const { url } = route.request().postDataJSON() as { url: string };
+    expect([fileLink, repoLink]).toContain(url);
+    return route.fulfill({ json: { repo, revision, files, ...(url === fileLink && { selectedPath: shard }) } });
+  });
+  await page.route(native(core.origin, '/models/huggingface/download'), async (route) => {
+    requested.push(route.request().postDataJSON());
+    const receipt = await task(page, core.origin, taskId, 'modelDownload', 'models.hf-disposable.download', 'Downloading fixture files');
+    await route.fulfill({ status: 202, json: { ...receipt, taskId } });
+  });
+
+  await page.goto(`${core.origin}/library/models`);
+  await button(page, 'Download from Hugging Face').click();
+  const dialog = page.getByRole('dialog', { name: 'Download from Hugging Face', exact: true });
+  const link = dialog.getByLabel('Hugging Face link', { exact: true });
+  await link.fill(fileLink);
+  await button(dialog, 'Find files').click();
+  await expect(dialog.getByRole('checkbox', { name: shard })).toBeChecked();
+  await expect(dialog.getByRole('checkbox', { name: token })).not.toBeChecked();
+  await link.fill(repoLink);
+  await button(dialog, 'Find files').click();
+  await expect(dialog.getByRole('checkbox', { name: shard })).not.toBeChecked();
+  await expect(dialog.getByText('1.0 GiB', { exact: true })).toBeVisible();
+  await dialog.getByRole('checkbox', { name: shard }).click();
+  await dialog.getByLabel('Filter repository files', { exact: true }).fill('tokenizer');
+  await expect(dialog.getByRole('checkbox', { name: shard })).toHaveCount(0);
+  await dialog.getByText(token, { exact: true }).click();
+  await expect(dialog.getByRole('checkbox', { name: token })).toBeChecked();
+  await dialog.getByLabel('Filter repository files', { exact: true }).fill('');
+  await expect(dialog.getByRole('checkbox', { name: shard })).toBeChecked();
+  await dialog.getByLabel('Runner role', { exact: true }).selectOption('embedding');
+  await capture(page, 'huggingface-file-picker.png');
+  await button(dialog, 'Download 2 files').click();
+  await expect(dialog).toBeHidden();
+  expect(requested).toEqual([{ repo, revision, paths: [shard, token], role: 'embedding' }]);
+
+  const transfer = page.getByRole('region', { name: 'Hugging Face downloads', exact: true });
+  await expect(transfer.getByRole('progressbar')).toHaveAttribute('value', '42');
+  await page.reload();
+  await expect(transfer).toContainText('Downloading fixture files');
+  await button(transfer, 'Cancel').click();
+  await expect(transfer).toHaveCount(0);
 });

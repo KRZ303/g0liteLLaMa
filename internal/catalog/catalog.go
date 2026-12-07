@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -64,6 +65,11 @@ type Entry struct {
 	Verification    string `json:"verification,omitempty"`
 	ActualSHA256    string `json:"actualSha256,omitempty"`
 	LastError       string `json:"lastError,omitempty"`
+	Managed         bool   `json:"managed"`
+
+	RelativePath            string          `json:"relativePath,omitempty"`
+	Files                   []InventoryFile `json:"files,omitempty"`
+	LaunchUnavailableReason string          `json:"launchUnavailableReason,omitempty"`
 
 	InputModalities []string `json:"inputModalities,omitempty"`
 	// Companions are extra files, such as a tokenizer, that the model needs.
@@ -147,9 +153,8 @@ type Catalog struct {
 }
 
 type fileDigest struct {
-	size    int64
-	modTime int64
-	sum     string
+	sum  string
+	info os.FileInfo
 }
 
 type Option func(*Catalog)
@@ -357,11 +362,7 @@ func FindModelRoot() string {
 }
 
 func (c *Catalog) Entries() []Entry {
-	c.refresh()
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.entriesLocked()
+	return c.Inventory().Models
 }
 
 func (c *Catalog) Download(ctx context.Context, id string, options ...DownloadOption) (Entry, error) {
@@ -410,8 +411,20 @@ func (c *Catalog) Download(ctx context.Context, id string, options ...DownloadOp
 // PreflightDownload rejects a model before an operation creates its task.
 func (c *Catalog) PreflightDownload(id string) (Entry, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.preflightDownloadLocked(id)
+	entry, err := c.preflightDownloadLocked(id)
+	c.mu.Unlock()
+	if err != nil {
+		return entry, err
+	}
+	root, err := os.OpenRoot(c.modelRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return entry, nil
+	}
+	if err != nil {
+		return entry, err
+	}
+	defer root.Close()
+	return entry, c.checkDownloadTargets(root, entry)
 }
 
 func (c *Catalog) preflightDownloadLocked(id string) (Entry, error) {
@@ -430,83 +443,86 @@ func (c *Catalog) Delete(ctx context.Context, id string) (Entry, error) {
 		return Entry{}, err
 	}
 	c.mu.Lock()
-	entry, ok := c.entries[id]
-	if !ok {
+	entry, err := c.preflightDownloadLocked(id)
+	if err != nil {
 		c.mu.Unlock()
-		return Entry{}, fmt.Errorf("model catalog entry %q not found", id)
-	}
-	if c.downloading[id] {
-		c.mu.Unlock()
-		return entry, fmt.Errorf("model catalog entry %q is downloading", id)
-	}
-	targetPaths := []string{entry.TargetPath}
-	for _, file := range companionEntries(entry) {
-		targetPaths = append(targetPaths, file.TargetPath)
-	}
-	for _, targetPath := range targetPaths {
-		if err := ensureInside(c.modelRoot, targetPath); err != nil {
-			c.mu.Unlock()
-			return entry, err
-		}
-	}
-	c.mu.Unlock()
-
-	for _, targetPath := range targetPaths {
-		if stat, err := os.Lstat(targetPath); err == nil {
-			if stat.IsDir() {
-				return entry, fmt.Errorf("refuse to delete model directory %q", targetPath)
-			}
-			if err := os.Remove(targetPath); err != nil {
-				return entry, err
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return entry, err
-		}
-	}
-	if err := ctx.Err(); err != nil {
 		return entry, err
 	}
-
-	c.mu.Lock()
-	for _, targetPath := range targetPaths {
-		delete(c.digests, targetPath)
-	}
+	c.downloading[id] = true
 	c.versions[id]++
 	c.mu.Unlock()
+
+	err = c.deleteManagedModel(ctx, entry)
+	c.mu.Lock()
+	delete(c.downloading, id)
+	c.versions[id]++
+	c.mu.Unlock()
+	if err != nil {
+		return entry, err
+	}
 	c.refresh()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.entries[id], nil
+	entry = c.entries[id]
+	entry.Managed = false
+	return entry, nil
+}
+
+func (c *Catalog) deleteManagedModel(ctx context.Context, entry Entry) error {
+	root, err := os.OpenRoot(c.modelRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	files, err := c.managedFiles(root, entry, true)
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		current, err := root.Lstat(file.relative)
+		if err != nil || !sameModelFile(file.info, current) {
+			return fmt.Errorf("%q changed during deletion", file.relative)
+		}
+		if err := root.Remove(file.relative); err != nil {
+			return err
+		}
+		_ = root.Remove(modelReceiptPath(file.relative))
+		c.mu.Lock()
+		delete(c.digests, filepath.Join(c.modelRoot, file.relative))
+		c.mu.Unlock()
+	}
+	return nil
 }
 
 func (c *Catalog) ValidateDeletes(ctx context.Context, ids []string) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
+	root, err := os.OpenRoot(c.modelRoot)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if root != nil {
+		defer root.Close()
+	}
 	entries := make([]Entry, 0, len(ids))
 	for _, id := range ids {
-		entry, ok := c.entries[id]
-		if !ok {
-			return nil, fmt.Errorf("model catalog entry %q not found", id)
+		c.mu.Lock()
+		entry, err := c.preflightDownloadLocked(id)
+		c.mu.Unlock()
+		if err != nil {
+			return nil, err
 		}
-		if c.downloading[id] {
-			return nil, fmt.Errorf("model catalog entry %q is downloading", id)
-		}
-		for _, file := range companionEntries(entry) {
-			if err := ensureInside(c.modelRoot, file.TargetPath); err != nil {
+		if root != nil {
+			if _, err := c.managedFiles(root, entry, false); err != nil {
 				return nil, err
 			}
-		}
-		if err := ensureInside(c.modelRoot, entry.TargetPath); err != nil {
-			return nil, err
-		}
-		if stat, err := os.Lstat(entry.TargetPath); err == nil && stat.IsDir() {
-			return nil, fmt.Errorf("refuse to delete model directory %q", entry.TargetPath)
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
 		}
 		entries = append(entries, entry)
 	}
@@ -599,8 +615,8 @@ func resolveEntry(entry Entry, cached map[string]fileDigest) refreshResult {
 		if i == 0 {
 			entry.State = StatePresent
 			entry.LastError = ""
-			entry.SizeBytes = digest.size
-			entry.BytesDownloaded = digest.size
+			entry.SizeBytes = digest.info.Size()
+			entry.BytesDownloaded = entry.SizeBytes
 		}
 		if digest.sum != pinnedDigest(file) && entry.ActualSHA256 == "" {
 			entry.ActualSHA256 = digest.sum
@@ -614,6 +630,7 @@ func (c *Catalog) entriesLocked() []Entry {
 	entries := make([]Entry, 0, len(c.order))
 	for _, id := range c.order {
 		entry := c.entries[id]
+		entry.Managed = false
 		entry.InputModalities = append([]string(nil), entry.InputModalities...)
 		entry.Companions = append([]Companion(nil), entry.Companions...)
 		entries = append(entries, entry)
@@ -622,50 +639,62 @@ func (c *Catalog) entriesLocked() []Entry {
 }
 
 func (c *Catalog) download(ctx context.Context, entry Entry, options DownloadOptions) (Entry, error) {
+	if err := os.MkdirAll(c.modelRoot, 0o755); err != nil {
+		return Entry{}, err
+	}
+	root, err := os.OpenRoot(c.modelRoot)
+	if err != nil {
+		return Entry{}, err
+	}
+	defer root.Close()
+	if err := c.checkDownloadTargets(root, entry); err != nil {
+		return Entry{}, err
+	}
 	var companionMismatch string
 	for _, file := range companionEntries(entry) {
-		actual, err := c.verifyExisting(file)
-		if err != nil {
-			return Entry{}, err
-		}
-		if actual != "" && actual == pinnedDigest(file) {
-			continue
-		}
-		downloaded, err := c.downloadFile(ctx, file, options)
+		companion, err := c.downloadFile(ctx, root, file, options)
 		if err != nil {
 			return Entry{}, err
 		}
 		if companionMismatch == "" {
-			companionMismatch = downloaded.ActualSHA256
+			companionMismatch = companion.ActualSHA256
 		}
 	}
-	if _, err := c.verifyExisting(entry); err != nil {
+	downloaded, err := c.downloadFile(ctx, root, entry, options)
+	if err != nil {
 		return Entry{}, err
 	}
-	downloaded, err := c.downloadFile(ctx, entry, options)
-	if err == nil && downloaded.ActualSHA256 == "" {
+	if downloaded.ActualSHA256 == "" {
 		downloaded.ActualSHA256 = companionMismatch
 		downloaded.setVerification()
 	}
-	return downloaded, err
+	files, err := c.managedFiles(root, downloaded, false)
+	downloaded.Managed = err == nil && len(files) > 0
+	return downloaded, nil
 }
 
-func (c *Catalog) downloadFile(ctx context.Context, entry Entry, options DownloadOptions) (Entry, error) {
+func (c *Catalog) downloadFile(ctx context.Context, root *os.Root, entry Entry, options DownloadOptions) (Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return Entry{}, err
+	}
+	if digest, err := c.reusableModel(root, entry); err != nil {
+		return Entry{}, err
+	} else if digest.sum != "" {
+		entry.State = StatePresent
+		entry.SizeBytes = digest.info.Size()
+		entry.BytesDownloaded = entry.SizeBytes
+		entry.setVerification()
+		return entry, nil
+	}
 	expected, err := expectedSHA256(entry)
 	if err != nil {
 		return Entry{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(entry.TargetPath), 0o755); err != nil {
+	relative := c.modelRelativePath(entry)
+	if err := root.MkdirAll(filepath.Dir(relative), 0o755); err != nil {
 		return Entry{}, fmt.Errorf("create model directory: %w", err)
 	}
-
-	partialPath := entry.TargetPath + ".part"
-	completed := false
-	defer func() {
-		if !completed {
-			_ = os.Remove(partialPath)
-		}
-	}()
+	partialPath := filepath.Join(filepath.Dir(relative), ".g0litellama-"+rand.Text()+".part")
 
 	requestURL, authUser, authPassword, err := c.downloadURL(entry, options.Source)
 	if err != nil {
@@ -697,10 +726,11 @@ func (c *Catalog) downloadFile(ctx context.Context, entry Entry, options Downloa
 		)
 	}
 
-	file, err := os.OpenFile(partialPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	file, err := root.OpenFile(partialPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		return Entry{}, fmt.Errorf("open partial model file: %w", err)
 	}
+	defer root.Remove(partialPath)
 	total := contentLength(response, 0)
 	lastPercent := int64(-1)
 	report := func(completed int64) {
@@ -744,10 +774,23 @@ func (c *Catalog) downloadFile(ctx context.Context, entry Entry, options Downloa
 		return Entry{}, errors.New("model download returned an empty file")
 	}
 	actual := hex.EncodeToString(hash.Sum(nil))
-	if err := os.Rename(partialPath, entry.TargetPath); err != nil {
-		return Entry{}, fmt.Errorf("rename partial model file: %w", err)
+	if err := ctx.Err(); err != nil {
+		return Entry{}, err
 	}
-	completed = true
+	info, err := root.Lstat(partialPath)
+	if err != nil {
+		return Entry{}, err
+	}
+	if err := moveModelFile(root, partialPath, relative); err != nil {
+		return Entry{}, fmt.Errorf("publish model file: %w", err)
+	}
+	if err := recordManagedModel(root, relative, info, actual); err != nil {
+		recordErr := fmt.Errorf("record model ownership: %w", err)
+		if current, statErr := root.Lstat(relative); statErr == nil && sameModelFile(info, current) {
+			return Entry{}, errors.Join(recordErr, root.Remove(relative))
+		}
+		return Entry{}, recordErr
+	}
 
 	entry.State = StatePresent
 	entry.BytesDownloaded = written
@@ -759,7 +802,9 @@ func (c *Catalog) downloadFile(ctx context.Context, entry Entry, options Downloa
 		entry.ActualSHA256 = actual
 	}
 	entry.setVerification()
-	c.cacheDigest(entry.TargetPath, written, actual)
+	c.mu.Lock()
+	c.digests[entry.TargetPath] = fileDigest{sum: actual, info: info}
+	c.mu.Unlock()
 	return entry, nil
 }
 
@@ -812,18 +857,6 @@ func logChecksumMismatch(entry Entry, expected, actual string) {
 	log.Printf("model checksum mismatch: model=%q file=%q expected=%s actual=%s", entry.ID, entry.Filename, expected, actual)
 }
 
-func (c *Catalog) verifyExisting(entry Entry) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	digest, err := existingModelDigest(entry, c.digests[entry.TargetPath])
-	if digest.sum == "" {
-		delete(c.digests, entry.TargetPath)
-	} else {
-		c.digests[entry.TargetPath] = digest
-	}
-	return digest.sum, err
-}
-
 func existingModelDigest(entry Entry, cached fileDigest) (fileDigest, error) {
 	stat, err := os.Stat(entry.TargetPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -835,30 +868,37 @@ func existingModelDigest(entry Entry, cached fileDigest) (fileDigest, error) {
 	if !stat.Mode().IsRegular() {
 		return fileDigest{}, fmt.Errorf("existing model target %q is not a regular file", entry.TargetPath)
 	}
+	file, err := os.Open(entry.TargetPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return fileDigest{}, nil
+	}
+	if err != nil {
+		return fileDigest{}, fmt.Errorf("open existing model file: %w", err)
+	}
+	return digestModelFile(file, entry, cached)
+}
+
+func digestModelFile(file *os.File, entry Entry, cached fileDigest) (fileDigest, error) {
+	defer file.Close()
+	stat, err := file.Stat()
+	if err != nil {
+		return fileDigest{}, fmt.Errorf("stat existing model file: %w", err)
+	}
+	if !stat.Mode().IsRegular() {
+		return fileDigest{}, fmt.Errorf("existing model target %q is not a regular file", entry.TargetPath)
+	}
 	expected, err := expectedSHA256(entry)
 	if err != nil {
 		return fileDigest{}, err
 	}
-	file, err := os.Open(entry.TargetPath)
-	if err != nil {
-		return fileDigest{}, fmt.Errorf("open existing model file: %w", err)
-	}
-	digest := fileDigest{size: stat.Size(), modTime: stat.ModTime().UnixNano()}
-	if cached.sum != "" && cached.size == digest.size && cached.modTime == digest.modTime {
-		if err := file.Close(); err != nil {
-			return fileDigest{}, fmt.Errorf("close existing model file: %w", err)
-		}
+	digest := fileDigest{info: stat}
+	if cached.matches(stat) {
 		return cached, nil
 	}
 
 	hash := sha256.New()
-	_, copyErr := io.Copy(hash, file)
-	closeErr := file.Close()
-	if copyErr != nil {
-		return fileDigest{}, fmt.Errorf("hash existing model file: %w", copyErr)
-	}
-	if closeErr != nil {
-		return fileDigest{}, fmt.Errorf("close existing model file: %w", closeErr)
+	if _, err := io.Copy(hash, file); err != nil {
+		return fileDigest{}, fmt.Errorf("hash existing model file: %w", err)
 	}
 	digest.sum = hex.EncodeToString(hash.Sum(nil))
 	if digest.sum != expected {
@@ -867,14 +907,8 @@ func existingModelDigest(entry Entry, cached fileDigest) (fileDigest, error) {
 	return digest, nil
 }
 
-func (c *Catalog) cacheDigest(targetPath string, size int64, checksum string) {
-	stat, err := os.Stat(targetPath)
-	if err != nil || !stat.Mode().IsRegular() || stat.Size() != size {
-		return
-	}
-	c.mu.Lock()
-	c.digests[targetPath] = fileDigest{size: size, modTime: stat.ModTime().UnixNano(), sum: checksum}
-	c.mu.Unlock()
+func (digest fileDigest) matches(info os.FileInfo) bool {
+	return digest.sum != "" && sameModelFile(digest.info, info)
 }
 
 func (c *Catalog) downloadURL(entry Entry, source DownloadSource) (string, string, string, error) {

@@ -24,7 +24,7 @@ Playwright builds a release core, creates a disposable account, and signs in. To
 a current release build, run:
 
 ```bash
-scripts/build-release.sh dist
+./build-release.sh
 G0LITELLAMA_E2E_RELEASE_DIR=dist bun run web:e2e
 ```
 
@@ -37,16 +37,16 @@ Open Settings, Account and API key. Capture the page with the key hidden. Keep c
 
 ## Start development
 
-Run from the repository root:
+From the repository root, run the macOS development script.
 
 ```bash
-bun install --frozen-lockfile
-bun run desktop:dev
+./run-desktop.sh
 ```
 
-The launcher builds without `webassets`, starts Vite, and boots the shell.
-A fresh checkout needs no prior `web/dist` build. Vite serves the UI and the
-core uses the fixed address `127.0.0.1:9379`.
+On Windows, run `.\run-desktop.ps1` in PowerShell. The script starts Vite and
+runs the debug executable in `dist/debug/`. If the executable is missing, the
+script builds it without `webassets`. Vite serves the UI and the core uses
+`127.0.0.1:9379`.
 
 To run the pieces separately:
 
@@ -74,7 +74,7 @@ arbitrary shell deadline, and native Quit remains available during startup.
 ### Verify the React foundation
 
 Set `G0LITELLAMA_HOME` to a new disposable directory.
-Run `bun run desktop:dev` on macOS.
+Run `./run-desktop.sh` on macOS.
 If you run the processes separately, use `bun run web:dev` with the same fixed core origin.
 Open the WebKit inspector with the macOS procedure below.
 Confirm that the document has the `react` UI marker.
@@ -176,12 +176,12 @@ that already holds the catalog model. Use that folder read-only.
 
 1. Open Runners from the rail. Capture API routes and the empty list.
 2. Open Chat. Run New runner from the command palette.
-3. Confirm the panel opens over Chat. Change a selection and cancel.
-4. Reopen the panel. Confirm it kept the selection.
+3. Confirm New runner opens at `/runners/new`. Change a selection and use Back to return to Chat.
+4. Reopen New runner. Confirm it kept the selection.
 5. Open Runners. Select an installed llama.cpp runtime and an existing Main model.
-6. Confirm Review shows the command and the automatic route sentence for the first Main runner. Capture the panel.
-7. Select Launch. Confirm the panel shows progress and the runner becomes the Main route.
-8. Confirm the panel closes and the address selects the new runner. Capture the list and detail.
+6. Confirm Review shows the command and automatic route for the first Main runner. Capture New runner.
+7. Select Launch. Confirm the page shows progress and the runner becomes the Main route.
+8. Confirm Runners selects the new runner. Capture its list and detail.
 9. Open Logs. Filter by Level and text. Toggle Pause and confirm the Activity filters stay the same.
 10. Select Stop. Capture the confirmation that names Main. Cancel the confirmation.
 11. Sign in to the disposable core with a loopback HTTP client.
@@ -330,6 +330,50 @@ Settle paused entry transitions before exporting both themes through `WKWebView.
 Record the window visibility and activation state. Keep the overlay out of the production build.
 [WU-34 capture manifest](screenshots/current/README.md#november-20-windows-and-review-corrections)
 
+### Verify the desktop frame and scrollbars
+
+Use the hidden Wails development procedure and a disposable home.
+Record the platform, display, usable bounds, viewport, and scale.
+
+1. Open the account gate. Capture the window controls before entering credentials.
+2. Open the workspace. Check the window controls and keyboard focus in the header.
+   Verify that the title bar spans the window above the rail and workspace.
+   Inspect all four outer edges in the light and dark themes.
+3. Use Maximize and Restore. Check the button label after each window state change.
+4. On a visible test window, drag the title area and resize from a corner.
+5. Close the window. Verify that the core still answers and the tray can show the window again.
+6. Add enough disposable LiteRT-LM files to make the New runner model list scroll.
+7. Open New runner from Setup. Scroll the model list and capture the thumb.
+8. Leave the list idle. Verify that the thumb disappears and the list width stays constant.
+9. Open the same page in a browser. Check the scrolling behavior and the browser's own window controls.
+
+### Verify inventory, runner setup, API explorer, and Activity
+
+Use the hidden Wails development shell and the background overlay described above.
+Give the overlay a unique instance identifier and a fixed loopback core port, such as 19379.
+Set Vite's `VITE_G0LITELLAMA_ORIGIN` to that core address and serve Vite on port 5173.
+Point the bootstrap configuration at disposable storage settings. Setting `G0LITELLAMA_HOME` alone can retain previously selected folders.
+Verify the effective model, runtime, and cache folders before placing fixtures.
+Create the test account in the disposable home. Record the native display, usable bounds, viewport, and device scale.
+
+1. Open Library, Models and read the effective folder shown in Inventory.
+2. Copy a disposable `.litertlm` file and a file with an unfamiliar extension into that folder.
+3. Wait for Inventory to show both filenames. Capture Inventory and Suggestions separately.
+4. Open Download from Hugging Face. Paste `https://huggingface.co/hf-internal-testing/tiny-random-bert/resolve/main/tokenizer_config.json` and resolve the link.
+5. Capture the selected file. Download it and confirm its filename appears in Inventory.
+6. Open New runner from Setup. Select the copied LiteRT-LM file and inspect Review.
+7. Return to Setup using Back. Reopen New runner and confirm it kept the selection.
+8. Configure a disposable external Main runner that serves `demo-chat` from its model list.
+9. Open API explorer and select `GET /v1/models`. Inspect the cURL example and close the disclosure.
+10. Send the request and scroll until the full response fits. Capture the model list and HTTP status.
+11. Send the public health request. Select an operator endpoint, clear its credentials, and confirm the displayed `401`.
+12. Expand Activity and select Logs. Verify the tabs and filters share a row.
+13. Collapse Activity. Verify the ticker stays in place and the log rows leave the keyboard focus order.
+
+Export the six captures through the hidden webview.
+Record each capture's provenance and the observed window visibility in the capture manifest.
+Use a Windows Wails session to verify native WebView2 behavior and Windows runtime installation.
+
 ### Verify WU-35
 
 Use the background Wails development procedure from WU-34. Set a unique
@@ -389,8 +433,8 @@ for the export names. Run the headless integration tests for actual file I/O.
 Start the React Wails development shell with disposable application data.
 Detach the inspector. Record the display, usable area, viewport, and scale.
 
-1. Open Library. Confirm that Models shows the missing default count and one action per row.
-2. Capture the catalog. Enter `reranker` in Find and confirm that only the reranker remains.
+1. Open Library. Confirm Models opens on Inventory and displays the effective folder.
+2. Open Suggestions. Enter `reranker` in Find and confirm that only matching suggestions remain.
 3. Open Download source. Capture the empty Nextcloud field and Clear source.
 4. Open Runtimes. Confirm that the llama.cpp candidate shows `v1.1.0 (b12774)`.
    Capture the hardware line, candidates, and backend states.
@@ -410,7 +454,7 @@ Start the React Wails development shell with disposable application and user hom
 Detach the inspector. Record the display, usable area, viewport, and scale.
 
 1. Open Tools. Select Launch one and capture the New runner sheet with Role set to Embedding.
-2. Close the sheet. Paste the fixture below into the WebKit Console.
+2. Use Back to return to Tools. Paste the fixture below into the WebKit Console.
 3. Return to Embeddings. Enter `A disposable image` and select a disposable PNG with Add files.
 4. Select Create embedding. Capture the selected file and three-dimensional result.
 5. Open Chat and return to Tools. Confirm that the prompt, file, and result remain.

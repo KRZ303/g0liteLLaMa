@@ -10,7 +10,7 @@ import type { LaunchRole } from '@/features/launch/launch';
 import type { ApiClient } from '@/lib/api/client';
 import type { Runner, WorkspaceSnapshot } from '@/lib/workspace';
 import { ConfirmDialog, InlineError, feedbackError } from './feedback';
-import { openNewRunner } from './new-runner-draft';
+import { useOpenNewRunner } from './new-runner-navigation';
 import { RunnerBadge, RunnerProgress, RunnerSourceBadge } from './RunnerDisplay';
 import { RunnerDetail } from './RunnerDetail';
 import { runnerActionText, type RunnerActions } from './runner-actions';
@@ -40,6 +40,7 @@ function RoleRoute({ api, role, runners, selection, serving, actions }: {
   serving?: string;
   actions: RunnerActions;
 }) {
+  const openNewRunner = useOpenNewRunner();
   const options = runnerOptionsByRole(runners, role);
   const selected = options.find(({ id }) => id === (selection || serving));
   const label = runnerRoleLabel(role);
@@ -200,6 +201,7 @@ export function Runners({ api, projection, selectedRoutes, queryError, actions }
   queryError?: Error | null;
   actions: RunnerActions;
 }) {
+  const openNewRunner = useOpenNewRunner();
   const [parameters, setParameters] = useSearchParams();
   const [editingId, setEditingId] = useState<string>();
   const rows = visibleRunners(projection?.runners ?? []);

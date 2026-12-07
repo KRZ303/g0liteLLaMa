@@ -51,7 +51,8 @@ try {
   Pop-Location
 }
 
-if (-not (Test-Path (Join-Path $Bundle "g0litellama-desktop.exe"))) {
+$Application = Join-Path $Bundle "g0litellama-desktop.exe"
+if (-not (Test-Path $Application)) {
   throw "desktop shell binary is missing: $Bundle"
 }
 if (-not (Test-Path (Join-Path $Bundle "g0litellama.exe"))) {
@@ -59,3 +60,4 @@ if (-not (Test-Path (Join-Path $Bundle "g0litellama.exe"))) {
 }
 Write-Host "Desktop artifacts ($Target):"
 Get-ChildItem -Recurse -File $Stage | ForEach-Object { Write-Host $_.FullName }
+Write-Host "Run: & '$($Application.Replace("'", "''"))'"

@@ -215,6 +215,7 @@ type Operations interface {
 	RunnerAction(context.Context, OperationRequest, string, string) (Operation, error)
 	CreateAndStartRunner(context.Context, OperationRequest, RunnerSpec) (Operation, error)
 	DownloadModel(context.Context, OperationRequest, catalog.DownloadRequest) (Operation, error)
+	DownloadHuggingFace(context.Context, OperationRequest, catalog.HuggingFaceDownloadRequest) (Operation, error)
 	InstallRuntime(context.Context, OperationRequest, string) (Operation, error)
 	DeleteRuntime(context.Context, OperationRequest, string) (Operation, error)
 	ProbeBackends(context.Context, OperationRequest, backendprobe.Request) (Operation, error)

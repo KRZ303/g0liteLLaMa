@@ -237,10 +237,11 @@ func validatePublicAction(env store.ActionEnvelope) error {
 type taskProgressActionPayload struct {
 	TaskID   store.TaskID `json:"taskId"`
 	Progress *struct {
-		Percent   *float64 `json:"percent"`
-		Completed *int     `json:"completed,omitempty"`
-		Total     *int     `json:"total,omitempty"`
-		Message   string   `json:"message,omitempty"`
+		Percent       *float64 `json:"percent"`
+		Completed     *int     `json:"completed,omitempty"`
+		Total         *int     `json:"total,omitempty"`
+		Message       string   `json:"message,omitempty"`
+		Indeterminate bool     `json:"indeterminate,omitempty"`
 	} `json:"progress"`
 	Message string `json:"message,omitempty"`
 }
@@ -1107,7 +1108,7 @@ func (s *Server) projectionRefreshPayload() (store.ProjectionRefreshPayload, boo
 		ok = true
 	}
 	if s.modelCatalog != nil {
-		payload.Models = &store.ModelsState{Models: s.modelCatalog.Entries()}
+		payload.Models = &store.ModelsState{Models: s.modelCatalog.Suggestions()}
 		ok = true
 	}
 	if status, hasStatus := s.runtimeStatus(); hasStatus {

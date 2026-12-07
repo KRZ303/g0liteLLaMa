@@ -42,14 +42,22 @@ function setupRunnerDone(runners: readonly Runner[], tasks: readonly Task[]) {
 export function setupRunnerChoice(
   models: readonly Model[], ids: readonly string[], candidates: readonly RuntimeCandidate[], discovery?: LaunchDiscovery,
 ) {
-  const model = ids.map((id) => models.find((item) => item.id === id && item.role === 'main' && item.state === 'present'))
-    .find((item) => item !== undefined);
-  const installed = model !== undefined && candidates.some((candidate) => candidate.kind === model.runtime && candidate.installed);
-  const selection = discovery && model && installed
-    ? resolveLaunchDraft(discovery, launchModels(discovery, models), candidates, {
+  const present = new Map(models.filter((model) => model.role === 'main' && model.state === 'present' &&
+    !model.launchUnavailableReason).map((model) => [model.id, model]));
+  const ordered = [...new Set([...ids, ...present.keys()])].flatMap((id) => present.get(id) ?? []);
+  const installed = new Set(candidates.filter(({ installed }) => installed).map(({ kind }) => kind));
+  const launchableModels = discovery ? launchModels(discovery, models) : [];
+  let firstInstalled: { model: Model; installed: true; selection?: LaunchSelection } | undefined;
+  for (const model of ordered) {
+    if (!installed.has(model.runtime)) continue;
+    const selection = discovery ? resolveLaunchDraft(discovery, launchableModels, candidates, {
       preset: { role: 'main', runtime: model.runtime, modelId: model.id }, choices: { portAuto: true },
     }) : undefined;
-  return { model, installed, selection };
+    const choice = { model, installed: true as const, selection };
+    if (discovery && selection && canPlanLaunch(discovery, selection)) return choice;
+    firstInstalled ??= choice;
+  }
+  return firstInstalled ?? { model: ordered[0], installed: false, selection: undefined };
 }
 
 export function setupLaunchTask(tasks: readonly Task[], runners: readonly Runner[], model: Model, receiptId?: string) {

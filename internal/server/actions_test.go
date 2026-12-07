@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1833,16 +1834,25 @@ func TestMaintenanceResetBlocksActiveManagedRunners(t *testing.T) {
 	}
 }
 
+func managedModelFixture(t *testing.T, root string) (*catalog.Catalog, catalog.Entry) {
+	t.Helper()
+	const body = "model"
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(source.Close)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	models := catalog.NewDefault(root, catalog.WithBaseURL(source.URL), catalog.WithEntrySHA256("gemma4-litert", digest))
+	entry, err := models.Download(t.Context(), "gemma4-litert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return models, entry
+}
+
 func TestModelDeleteRouteRequiresConfirmationAndDeletesCatalogTargets(t *testing.T) {
 	root := t.TempDir()
-	modelCatalog := catalog.NewDefault(root)
-	entry := catalogEntryByID(t, modelCatalog, "gemma4-litert")
-	if err := os.MkdirAll(filepath.Dir(entry.TargetPath), 0o755); err != nil {
-		t.Fatalf("create model dir: %v", err)
-	}
-	if err := os.WriteFile(entry.TargetPath, []byte("model"), 0o644); err != nil {
-		t.Fatalf("write model: %v", err)
-	}
+	modelCatalog, entry := managedModelFixture(t, root)
 	readme := filepath.Join(root, "README.md")
 	if err := os.WriteFile(readme, []byte("placeholder"), 0o644); err != nil {
 		t.Fatalf("write readme: %v", err)
@@ -1882,14 +1892,7 @@ func TestModelDeleteRouteRequiresConfirmationAndDeletesCatalogTargets(t *testing
 
 func TestModelDeleteRouteValidatesAllIDsBeforeDeletingAnyTarget(t *testing.T) {
 	root := t.TempDir()
-	modelCatalog := catalog.NewDefault(root)
-	entry := catalogEntryByID(t, modelCatalog, "gemma4-litert")
-	if err := os.MkdirAll(filepath.Dir(entry.TargetPath), 0o755); err != nil {
-		t.Fatalf("create model dir: %v", err)
-	}
-	if err := os.WriteFile(entry.TargetPath, []byte("model"), 0o644); err != nil {
-		t.Fatalf("write model: %v", err)
-	}
+	modelCatalog, entry := managedModelFixture(t, root)
 	handler := New(Options{
 		ModelCatalog:     modelCatalog,
 		RunnerController: staticRunnerController{},

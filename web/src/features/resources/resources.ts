@@ -1,5 +1,5 @@
 import type { ApiClient } from '../../lib/api';
-import type { Model, Runner, Task } from '../../lib/workspace';
+import { MAX_WORKSPACE_COLLECTION_BYTES, type Model, type Runner, type Task } from '../../lib/workspace';
 
 export interface HostPathSetting {
   current: string;
@@ -103,6 +103,33 @@ export interface TaskMutation {
   actionId: string;
   taskId: string;
   revision: number;
+}
+
+export interface HuggingFaceFiles {
+  repo: string;
+  revision: string;
+  files: Array<{ path: string; sizeBytes: number }>;
+  selectedPath?: string;
+}
+
+export function resolveHuggingFaceFiles(api: ApiClient, url: string): Promise<HuggingFaceFiles> {
+  return api.request('/g0litellama/v1/models/huggingface/resolve', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url }),
+    maxResponseBytes: MAX_WORKSPACE_COLLECTION_BYTES,
+  });
+}
+
+export function downloadHuggingFaceFiles(api: ApiClient, selection: Pick<HuggingFaceFiles, 'repo' | 'revision'> & {
+  paths: string[];
+  role: string;
+}): Promise<TaskMutation> {
+  return api.request('/g0litellama/v1/models/huggingface/download', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(selection),
+  });
 }
 
 export async function readRuntimeInventory(api: ApiClient, signal?: AbortSignal) {
@@ -226,7 +253,8 @@ export function formatBytes(value = 0): string {
 
 export function modelMatches(model: Model, query: string, role: string, runtime: string, state: string): boolean {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const text = [model.id, model.repo, model.filename, model.role, model.runtime, model.variant, model.state].join(' ').toLowerCase();
+  const text = [model.id, model.repo, model.filename, model.relativePath, model.role, model.runtime, model.variant, model.state,
+    ...model.files?.map(({ relativePath }) => relativePath) ?? []].join(' ').toLowerCase();
   return (role === 'all' || model.role === role) &&
     (runtime === 'all' || model.runtime === runtime) &&
     (state === 'all' || model.state === state) && terms.every((term) => text.includes(term));

@@ -25,4 +25,4 @@ if ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Ru
 }
 
 Write-Host "Binary folder: $(Split-Path -Parent $Binary)"
-Write-Host "Run: $PSScriptRoot/launch-g0litellama.ps1 -Headless"
+Write-Host "Run: & '$($Binary.Replace("'", "''"))'"

@@ -18,7 +18,7 @@ case "$(go env GOOS)/$(go env GOARCH)" in
     ;;
 esac
 
-"$root/desktop-build.sh"
+"$root/build-release-desktop.sh"
 app="$root/dist/desktop-$target/g0liteLLaMa.app"
 [[ -d "$app" ]] || {
   printf 'Desktop application is missing: %s\n' "$app" >&2

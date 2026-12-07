@@ -1,22 +1,16 @@
 #!/usr/bin/env bash
-# Run the desktop shell from source against the Vite dev server.
-#
-# The shell is one process: it boots the core in-process and loads the dev
-# origin, so no sidecar or bundle step is needed. Vite stops when the shell
-# exits. The shell is compiled from source into a temporary directory so the
-# launched process is the shell itself rather than a `go run` parent.
+# Run the debug desktop shell against the Vite dev server.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$root"
 [[ "$(uname -s)" == Darwin ]] || {
-  printf 'Use desktop.sh on macOS or desktop.ps1 on Windows. On Linux, run ./launch-g0litellama.sh.\n' >&2
+  printf 'Use run-desktop.sh on macOS or run-desktop.ps1 on Windows. On Linux, run ./run.sh.\n' >&2
   exit 1
 }
 
 dev_origin="http://127.0.0.1:5173"
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/g0litellama-desktop-dev.XXXXXX")"
-binary="$scratch/g0litellama-desktop"
+binary="$root/dist/debug/g0litellama-desktop"
 vite_pid=0
 shell_pid=0
 
@@ -30,19 +24,17 @@ cleanup() {
     kill "$vite_pid" 2>/dev/null || true
     wait "$vite_pid" 2>/dev/null || true
   fi
-  rm -rf "$scratch"
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-command -v go >/dev/null 2>&1 || {
-  printf 'The Go toolchain is not installed.\n' >&2
-  exit 1
-}
-
-printf 'Building the desktop shell from source.\n'
-(cd "$root/desktop/wails" && GOWORK=off go build -trimpath -o "$binary" .)
+if [[ ! -x "$binary" ]]; then
+  "$root/build-debug-desktop.sh"
+fi
+if [[ ! -f node_modules/vite/bin/vite.js ]]; then
+  bun install --frozen-lockfile
+fi
 
 VITE_G0LITELLAMA_ORIGIN="http://127.0.0.1:9379" bun run web:dev &
 vite_pid=$!

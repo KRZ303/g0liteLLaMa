@@ -141,6 +141,7 @@ Use HTTP for account operations. WebSocket `api.request` returns `501` for these
 
 These routes require a registered desktop native host and a desktop session.
 The headless core returns `404` for both routes.
+The desktop title bar sends window controls directly to the Wails shell.
 
 | Command | Route | Body |
 | --- | --- | --- |
@@ -516,8 +517,10 @@ Response:
 | `POST` | `/g0litellama/v1/launch/profiles/reset` | Reset one runtime/backend/device/role profile. |
 | `GET` | `/g0litellama/v1/launch/recovery` | Inspect only configured/default runner ports for bounded recovery candidates. |
 | `POST` | `/g0litellama/v1/launch/recovery/{confirmationId}` | Consume one opaque recovery confirmation; request body must be empty. |
-| `GET` | `/g0litellama/v1/models` | Local model catalog. |
+| `GET` | `/g0litellama/v1/models` | List the effective model folder, its inventory, and built-in suggestions. |
 | `POST` | `/g0litellama/v1/models/download` | Download one catalog model through a cancellable `modelDownload` task. |
+| `POST` | `/g0litellama/v1/models/huggingface/resolve` | Resolve a Hugging Face model link to a revision and file list. |
+| `POST` | `/g0litellama/v1/models/huggingface/download` | Download selected files from the resolved revision through a cancellable task. |
 | `POST` | `/g0litellama/v1/models/delete` | Delete confirmed catalog model files under the model root. |
 | `POST` | `/g0litellama/v1/maintenance/reset` | Confirmed factory reset for app state and backend probe config. |
 | `GET` | `/g0litellama/v1/runtime-installs` | List platform runtime install candidates. |
@@ -897,8 +900,7 @@ failed/missing evidence into proven green.
 
 ### `POST /g0litellama/v1/backend-probes`
 
-Starts a cancellable `backendProbe` task from the release executable. This route
-does not call `install.sh`, `install.ps1`, `configure.sh`, or `configure.ps1`.
+Starts a cancellable `backendProbe` task from the release executable.
 Use `managed` for authoritative LiteRT CPU, GPU, or NPU evidence. The application
 selects the configured runtime executable, model file, and model ID. Callers
 cannot supply a managed command or replace that tuple.
@@ -918,8 +920,9 @@ These actions do not install runtimes, download models, or change operator overr
 
 Use `diagnostics` for arbitrary operator commands. The legacy `probes` field is
 an alias for `diagnostics`. Diagnostic results remain in `runtimes`, but never
-create backend readiness or capability evidence. Repo install and configure
-scripts remain rejected.
+create backend readiness or capability evidence. The probe rejects
+`build-all.sh`, `build-all.ps1`, `configure.sh`, and `configure.ps1` as commands.
+The legacy build script names are also rejected.
 
 ```json
 {
@@ -1123,8 +1126,20 @@ Without a saved cache folder or an override, the app uses the runtime's own defa
 
 ### `GET /g0litellama/v1/models`
 
-Returns the live Go-owned catalog when configured. A command-bus-only process
-falls back to `/g0litellama/v1/state/models`.
+The core scans the effective model folder recursively. The response includes these fields.
+
+- `modelFolder` gives the active directory on the core host.
+- If the core cannot read the entire folder, `inventoryError` describes the scan failure.
+- `inventory` lists files in that directory, including models without a compatible runtime.
+- `suggestions` lists the built-in downloads and their installation states.
+- `models` preserves the list for existing Setup and launch clients. It includes compatible local models.
+- `defaultSetupModelIDs` identifies the suggested downloads for first-run Setup.
+
+Inventory entries identify their location with `relativePath`.
+Grouped entries list member paths and sizes in `files`.
+An entry can report a `launchUnavailableReason` independently of its presence on disk.
+The `managed` flag identifies entries eligible for the managed file actions.
+An existing file without a matching download receipt remains available for discovery and launch.
 The optional `julia-1-gguf` entry uses the `decision` role and the managed
 llama.cpp runtime. It is available for individual download.
 
@@ -1154,7 +1169,6 @@ Returns:
 }
 ```
 
-`defaultSetupModelIDs` gives Setup's recommended model IDs in catalog order.
 Known model states are `missing`, `present`, `downloading`, and `error`.
 An entry with `companions`, such as a tokenizer or the EmbeddingGemma 2 projector,
 downloads, checks, and deletes those files with the model. The entry is
@@ -1165,8 +1179,9 @@ This declaration does not prove hardware execution or a runtime's context capaci
 Optional `revision` pins the Hugging Face source revision used for model and companion downloads.
 An omitted revision retains the existing `main` resolution behavior.
 `source` reports the source used for the current attempt (`huggingface` or
-`nextcloud`). `sha256` is the pinned expected digest. Downloads check that digest
-before atomically replacing the final file. An incomplete download fails.
+`nextcloud`). `sha256` is the pinned expected digest. The downloader checks the file before publication.
+An incomplete download fails. A conflicting existing file returns `409` during preflight.
+The downloader reuses an existing file with the expected digest without taking ownership of it.
 Present entries report `verification` as `verified` when every digest matches,
 or `mismatch` when at least one differs. `actualSha256` appears only on a
 mismatch and gives the first mismatching digest, in model then companion order.
@@ -1215,6 +1230,29 @@ The route returns `202 Accepted`. Observe progress through
 `POST /g0litellama/v1/tasks/{id}/cancel`. Reload the catalog after terminal
 state for final size, source, integrity, and error evidence.
 
+### Hugging Face links
+
+Both operations require an operator session.
+Send a repository, tree, file, or download URL to `POST /g0litellama/v1/models/huggingface/resolve`.
+
+```json
+{"url":"https://huggingface.co/ggml-org/Julia-1-GGUF"}
+```
+
+The response contains the repository name, the resolved commit, and files with `path` and `sizeBytes`.
+A file link also returns `selectedPath`. The core reads Hugging Face credentials from the environment.
+
+Pass the returned commit and selected paths to `POST /g0litellama/v1/models/huggingface/download`.
+
+```json
+{"repo":"ggml-org/Julia-1-GGUF","revision":"28ada03933a77bd332c197dc86fc2cb24e43b8f9","paths":["Julia-1-Q8_0.gguf"],"role":"decision"}
+```
+
+The optional role defaults to `main`. The endpoint accepts files independently of runtime compatibility.
+Files from different commits occupy separate directories. Partial selections from different revisions cannot combine into a model.
+It returns `202` with the usual task receipt. Use the task ID to follow progress or cancel the transfer.
+Existing destination files are preserved. Refresh the inventory to see completed files.
+
 ### `POST /g0litellama/v1/models/delete`
 
 Request:
@@ -1223,7 +1261,7 @@ Request:
 { "confirm": "DELETE MODELS", "ids": ["gemma4-litert"] }
 ```
 
-Deletes only catalog target files under the configured model root. It rejects
+Deletes unchanged files with application download receipts under the configured model root. It rejects
 unknown IDs, paths outside the model root, directories, missing confirmation,
 and active managed runners. Placeholder files such as `models/README.md` are
 preserved. Deleted entries refresh to `state: "missing"`.
@@ -1377,6 +1415,11 @@ POST /g0litellama/v1/runtime-installs/{key}/install
 Returns an action/task response. The task kind is `runtimeInstall`; cancel with
 `POST /g0litellama/v1/tasks/{id}/cancel`. A second install or delete for the
 same runtime state path returns `409` while the first operation is active.
+
+For llama.cpp, progress identifies the current archive, transferred bytes, and installation phase.
+When the transfer length is available, the task reports a percentage.
+`progress.indeterminate` marks work with no measurable percentage, including extraction.
+Terminal success marks the completed installation.
 
 ```json
 { "actionId": "action-id", "taskId": "task-id", "revision": 12 }
@@ -2077,8 +2120,8 @@ They return the same metadata shape as `POST /g0litellama/v1/actions`:
 Read routes return the same projections as `/g0litellama/v1/state` slices.
 `GET /g0litellama/v1/runners` returns the same projection as
 `GET /g0litellama/v1/state/runners` when the action bus is configured.
-`GET /g0litellama/v1/models` returns the same projection as
-`GET /g0litellama/v1/state/models` when the action bus is configured.
+The persisted `/g0litellama/v1/state/models` projection tracks the built-in suggestions.
+Read `/g0litellama/v1/models` for the live folder inventory and compatible local models.
 
 Chat session routes:
 

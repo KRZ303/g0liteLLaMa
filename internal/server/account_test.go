@@ -340,8 +340,12 @@ func TestLoginSessionsRevokedAcrossTransports(t *testing.T) {
 				t.Fatalf("password-revoked session status %d, want 401", rec.Code)
 			}
 		}
-		if _, err := io.Copy(io.Discard, stream.Body); err != nil {
-			t.Fatal("password-revoked event stream did not close")
+		// Bound closure after revocation, independently of password hashing time.
+		deadline := time.AfterFunc(4*time.Second, func() { _ = stream.Body.Close() })
+		_, readErr := io.Copy(io.Discard, stream.Body)
+		closedInTime := deadline.Stop()
+		if !closedInTime || readErr != nil {
+			t.Fatalf("password-revoked event stream did not close in time: %v", readErr)
 		}
 		_ = stream.Body.Close()
 		if err := ws.conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
@@ -363,7 +367,9 @@ func openLoginTestEventStream(t *testing.T, addr string, cookie *http.Cookie) *h
 		t.Fatal("create event stream request")
 	}
 	req.AddCookie(cookie)
-	client := &http.Client{Timeout: 4 * time.Second}
+	transport := &http.Transport{ResponseHeaderTimeout: 4 * time.Second}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := &http.Client{Transport: transport}
 	response, err := client.Do(req)
 	if err != nil {
 		t.Fatal("start authenticated event stream")

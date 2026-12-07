@@ -17,6 +17,41 @@ were captured through the removed Tauri debug bridge. Treat those files as histo
 Use screenshots from Playwright and the release-built core for the browser target.
 Use live Wails captures for the macOS and Windows app.
 
+## December 7 desktop frame and scrollbars
+
+- The account gate shows the full-width title bar and the app outline on all four edges. [Create account](wails-window-controls-account.png)
+- The New runner page shows the same frame and a scrollbar thumb in the nested model list. [New runner](wails-window-controls-workspace.png)
+
+The macOS arm64 Wails development shell ran hidden with prohibited activation and a disposable core on port 19379.
+Vite used port 5173. The display measured 1512×982 logical pixels and 3024×1964 physical pixels. Usable bounds were (59, 0, 1453, 949).
+WebKit rendered the account gate at 1280×820 CSS pixels and the workspace at 1360×880 CSS pixels, both at 2× scale.
+`WKWebView.takeSnapshot` exported 2560×1640 and 2720×1760 PNGs.
+
+The WebKit surface matched the borderless native window bounds. Pixel scans confirmed the outline's color across all four edges and corners.
+The window could become the AppKit key and main window while the test left it inactive.
+The scrollbar appeared for a WebKit scroll event. It hid after inactivity with the same list dimensions and scroll position.
+The custom Maximize and Restore controls changed the native zoom state. The desktop core stayed available after Close.
+The native frame returned when the page signaled it was leaving. The custom controls returned when the page became available.
+[Native reproduction steps](../../desktop-debugging.md#verify-the-desktop-frame-and-scrollbars)
+
+## December 7 model inventory and workbench
+
+- Inventory shows the configured test folder, copied LiteRT-LM files, expanded GGUF shards, and launch availability. [Model inventory](wails-model-inventory.png)
+- Suggestions shows the built-in choices. The copied file at the Gemma suggestion path has a checksum warning. [Model suggestions](wails-model-suggestions.png)
+- The Hugging Face dialog lists files and sizes. The direct link selected `tokenizer_config.json`. [Hugging Face download](wails-download-hugging-face.png)
+- The New runner page shows a selected LiteRT-LM file marked On disk beside Runtime and backend and Review. [New runner](wails-new-runner-page.png)
+- The API explorer shows the test Main route, callable model, example controls, and the complete HTTP 200 response. [API explorer](wails-api-explorer.png)
+- Activity is expanded on Logs. The tabs, filters, and actions share one row above real hardware scan output. [Activity logs](wails-activity-logs.png)
+
+The macOS arm64 Wails development shell ran hidden with prohibited activation.
+Vite used port 5173. The in-process core used port 19379 and a disposable account, database, model folder, and runtime folder.
+The display measured 1512×982 logical pixels and 3024×1964 physical pixels. Usable bounds were (59, 0, 1453, 949).
+WebKit rendered at 1441×867 CSS pixels and 2× scale. `WKWebView.takeSnapshot` exported 2882×1734 PNGs without window chrome.
+
+The model files were discovery fixtures. The Hugging Face file list and its 321-byte download used the live public repository.
+The API explorer used the real core and a disposable external runner with scripted responses.
+The shell and window stayed inactive and hidden throughout. [Native reproduction steps](../../desktop-debugging.md#verify-inventory-runner-setup-api-explorer-and-activity)
+
 ## November 30 Decision runners and Tools
 
 - [Decision runner](wails-decision-runner.png). The Decision card routes to `LM-D-1`. The runner list shows Julia-1 running and healthy.

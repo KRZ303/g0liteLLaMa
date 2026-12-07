@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
-import { ApiError, type ApiClient } from '@/lib/api/client';
+import { ApiError, createApiClient, type ApiClient } from '@/lib/api/client';
 import {
   activityEvent,
   applyEventToQueries,
@@ -27,6 +27,31 @@ test('an Activity serialization failure preserves the action for query updates',
   const event = { kind: 'event' as const, revision: 4, action: { id: 'invalid', type: 'runner:start', payload } };
   expect(activityEvent(event).action).toEqual({ ...event.action, payload: 'Payload omitted (could not be serialized)' });
   expect(event.action.payload).toBe(payload);
+});
+
+test('opens inventory, activity, and launch discovery when model collections exceed 1 MiB', async () => {
+  const models = Array.from({ length: 1_200 }, (_, index) => ({
+    id: String(index),
+    relativePath: `${'a'.repeat(1_000)}/${index}.gguf`,
+    role: 'main',
+    runtime: 'llamacpp',
+    state: 'present',
+  }));
+  const api = createApiClient({ baseOrigin: 'http://127.0.0.1:9379', fetch: async (url) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/models')) return Response.json({ models, inventory: models, suggestions: [] });
+    if (path.endsWith('/state')) return Response.json({ revision: 1, models: { models } });
+    if (path.endsWith('/launch/discovery')) return Response.json({ discovery: { models, defaultSelection: {} } });
+    throw new Error(`Unexpected request path: ${path}`);
+  } });
+  const query = createQueries(api);
+  const cache = new QueryClient();
+  const [inventory, tasks, discovery] = await Promise.all([
+    cache.fetchQuery(query.models), cache.fetchQuery(query.tasks), cache.fetchQuery(query.discovery),
+  ]);
+  expect(inventory.inventory).toHaveLength(models.length);
+  expect(tasks.revision).toBe(1);
+  expect(discovery.models).toHaveLength(models.length);
 });
 
 test('a peer Chat action refreshes the transcript while the Chat observer unmounts', async () => {
@@ -300,7 +325,9 @@ describe('task events', () => {
     const fixture = setup(() => ({ id, kind: 'modelDownload', status: 'completed' }));
     await fixture.event('task:create', { taskId: id });
     expect(fixture.invalidated()).toEqual(['discovery', 'models']);
-    fixture.client.setQueryData(fixture.queries.models.queryKey, { models: [], defaultSetupModelIDs: [] });
+    fixture.client.setQueryData(fixture.queries.models.queryKey, {
+      models: [], inventory: [], suggestions: [], modelFolder: undefined, inventoryError: undefined, defaultSetupModelIDs: [],
+    });
     fixture.client.setQueryData(['discovery'], {});
     await fixture.event('task:complete', { taskId: id });
     expect(fixture.invalidated()).toEqual([]);

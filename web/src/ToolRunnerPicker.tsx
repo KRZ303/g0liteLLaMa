@@ -4,7 +4,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { LaunchRole } from '@/features/launch/launch';
 import type { Runner } from '@/lib/workspace';
-import { openNewRunner } from './new-runner-draft';
+import { useOpenNewRunner } from './new-runner-navigation';
 import { toolRunnerState, type toolRunnerSelection } from './tool-decisions';
 
 export function ToolRunnerPicker({ candidates, selected, retained, unavailable, remember, launchRole, disabled, onChange }:
@@ -14,6 +14,7 @@ export function ToolRunnerPicker({ candidates, selected, retained, unavailable, 
   disabled: boolean;
   onChange: (id: string) => void;
 }) {
+  const openNewRunner = useOpenNewRunner();
   const selectedId = selected?.id ?? retained;
   const rememberChoice = useEffectEvent((id: string) => onChange(id));
   useEffect(() => {

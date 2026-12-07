@@ -1,8 +1,12 @@
 import { matchRoutes } from 'react-router';
 
+export const newRunnerPath = '/runners/new';
+
 export const destinations = {
   '/': { page: 'Runners', unit: 'WU-26' },
+  [newRunnerPath]: { page: 'New runner', unit: 'WU-26' },
   '/chat': { page: 'Chat', unit: 'WU-27' },
+  '/api-explorer': { page: 'API explorer' },
   '/tools/embeddings': { page: 'Tools', section: 'Embeddings', unit: 'WU-29' },
   '/tools/rerank': { page: 'Tools', section: 'Rerank', unit: 'WU-29' },
   '/tools/decisions': { page: 'Tools', section: 'Decisions', unit: 'WU-29' },
@@ -22,7 +26,7 @@ const redirects = {
   '/library': '/library/models',
   '/settings': '/settings/account',
   '/runners': '/',
-  '/launch': '/',
+  '/launch': newRunnerPath,
   '/benchmarks': '/tools/benchmark',
   '/resources': '/library/models',
   '/system': '/settings/account',
@@ -30,7 +34,7 @@ const redirects = {
 
 type ResolvedAddress =
   | { destination: (typeof destinations)[keyof typeof destinations] }
-  | { redirect: string; state?: { newRunner: true } }
+  | { redirect: string }
   | { pending: true };
 
 const routes = [
@@ -41,11 +45,7 @@ const routes = [
 export function resolveAddress(pathname: string, setupIncomplete: boolean | null): ResolvedAddress {
   const route = matchRoutes(routes, pathname)?.[0]?.route;
   if (!route) return { redirect: '/' };
-  if ('redirect' in route) {
-    return route.path === '/launch'
-      ? { redirect: route.redirect, state: { newRunner: true } }
-      : { redirect: route.redirect };
-  }
+  if ('redirect' in route) return { redirect: route.redirect };
   if (route.path === '/') {
     if (setupIncomplete === null) return { pending: true };
     if (setupIncomplete) return { redirect: '/setup' };

@@ -101,12 +101,12 @@ func (i *Installer) installManagedUV(ctx context.Context, archive Archive, execu
 	defer os.RemoveAll(stage)
 	client := *i.httpClient
 	client.CheckRedirect = checkUVRedirect
-	asset, err := download(ctx, &client, stage, archive)
+	asset, err := download(ctx, &client, stage, archive, nil)
 	if err != nil {
 		return "", err
 	}
 	extracted := filepath.Join(stage, "archive")
-	if err := extractArchive(asset, archive.Archive, extracted); err != nil {
+	if err := extractArchive(ctx, asset, archive.Archive, extracted); err != nil {
 		return "", err
 	}
 	source := filepath.Join(extracted, executable)

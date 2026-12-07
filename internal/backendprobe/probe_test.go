@@ -455,13 +455,15 @@ func TestRejectsSetupScriptsAsProbeCommands(t *testing.T) {
 		},
 	})
 
-	err := prober.Run(context.Background(), Request{Probes: []Probe{{
-		Runtime: "litert",
-		Backend: "cpu",
-		Command: []string{"./configure.sh"},
-	}}})
-	if err == nil || !strings.Contains(err.Error(), "setup scripts") {
-		t.Fatalf("error = %v, want setup script rejection", err)
+	for _, script := range []string{"build-all.sh", "build-all.ps1", "install.sh", "install.ps1", "configure.sh", "configure.ps1"} {
+		err := prober.Run(context.Background(), Request{Probes: []Probe{{
+			Runtime: "litert",
+			Backend: "cpu",
+			Command: []string{"./" + script},
+		}}})
+		if err == nil || !strings.Contains(err.Error(), "setup scripts") {
+			t.Errorf("%s: error = %v, want setup script rejection", script, err)
+		}
 	}
 }
 

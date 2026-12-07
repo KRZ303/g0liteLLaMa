@@ -8,7 +8,7 @@ WU-31 completed the React UI rebuild on November 20, 2026.
 | Document | Use |
 | --- | --- |
 | [target-layout.md](target-layout.md) | The target structure, wording, and behaviour. Every item has an identifier. This file is the reference. |
-| [target-layout.html](target-layout.html) | The same content with wireframes, for reading. |
+| [target-layout.html](target-layout.html) | The original November 19 wireframes. The current layout documents later changes. |
 | [current-ui.md](current-ui.md) | The Svelte UI that the rebuild replaces: every view and control, the findings, and the backend surface. |
 | This plan | The decisions, the structure during the rebuild, the query keys, the units, and the rules. |
 | The specs | One unit each. A spec cites the identifiers of the two documents above. |
@@ -30,6 +30,8 @@ I accepted the layout and this stack on November 19. Claude owns the plan and th
 | Language | TypeScript 7 only in the React UI. |
 | Build | Vite with the React plugin. Tailwind 4 stays. |
 | Components | shadcn/ui, themed with the current tokens. |
+| Desktop window | Use the shared React header for window controls. Wails handles native window actions. |
+| Scrollbars | Style the native thumb. Reveal it while its own pane scrolls and hide it after scrolling stops. |
 | Data that the server owns | TanStack Query. An event invalidates the query keys that it changes. |
 | State that the browser owns across pages | zustand. Examples: the New runner draft, tool inputs, the Activity panel state. |
 | Navigation state | The address, through `react-router`. Each page, tab, and settings section has one. |

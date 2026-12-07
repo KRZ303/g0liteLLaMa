@@ -12,6 +12,7 @@ import (
 	"g0litellama/internal/backendprobe"
 	"g0litellama/internal/benchmark"
 	"g0litellama/internal/catalog"
+	"g0litellama/internal/runtimeinstaller"
 	"g0litellama/internal/store"
 )
 
@@ -370,6 +371,16 @@ func (s *operationsService) InstallRuntime(ctx context.Context, request Operatio
 	}
 	taskID := store.TaskID(request.ID)
 	return s.start(ctx, taskID, request.ID, taskCreateEnvelope(request, store.TaskKindRuntimeInstall, "runtimeInstalls."+key, "runtimeInstall "+key, "runtime install accepted"), func(taskCtx context.Context) OperationResult {
+		if installer, ok := s.runtimeInstaller.(interface {
+			InstallWithProgress(context.Context, string, func(runtimeinstaller.InstallProgress)) (runtimeinstaller.Candidate, error)
+		}); ok {
+			candidate, err := installer.InstallWithProgress(taskCtx, key, func(progress runtimeinstaller.InstallProgress) {
+				s.dispatchProgress(taskID, store.TaskProgressPayload{TaskID: taskID, Progress: store.TaskProgress{
+					Percent: progress.Percent, Indeterminate: progress.Indeterminate, Message: progress.Message,
+				}})
+			})
+			return OperationResult{Candidate: candidate, Err: err}
+		}
 		candidate, err := s.runtimeInstaller.Install(taskCtx, key)
 		return OperationResult{Candidate: candidate, Err: err}
 	}, taskTerminal{

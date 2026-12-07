@@ -36,12 +36,21 @@ const (
 	devModeEnv         = "G0LITELLAMA_DESKTOP_DEV"
 	backgroundTestEnv  = "G0LITELLAMA_BACKGROUND_TEST"
 	startupFailureText = "The local desktop core failed to start."
+	initialFrameWait   = 2 * time.Second
 )
 
 // shell owns the window, tray, and in-process core for the desktop app.
 type shell struct {
 	app    *application.App
 	window atomic.Pointer[application.WebviewWindow]
+	// Written before window is published and read by the native message handler.
+	windowOrigin string
+	// Window chrome state belongs to the native UI thread.
+	windowRuntimeReady bool
+	windowDocument     windowChromeDocument
+	windowFrameless    bool
+	windowVisibility   mainWindowVisibility
+	initialFrameReady  chan struct{}
 
 	// targetReady receives the final window URL once the core is listening, or
 	// an empty string when the core fails before readiness.
@@ -67,10 +76,11 @@ type shell struct {
 func newShell() *shell {
 	ctx, cancel := context.WithCancel(context.Background())
 	result := &shell{
-		ctx:         ctx,
-		cancel:      cancel,
-		coreDone:    make(chan struct{}),
-		targetReady: make(chan string, 1),
+		ctx:               ctx,
+		cancel:            cancel,
+		coreDone:          make(chan struct{}),
+		targetReady:       make(chan string, 1),
+		initialFrameReady: make(chan struct{}, 1),
 	}
 	if os.Getenv(devModeEnv) == "1" {
 		result.devOrigin = devOrigin
@@ -83,8 +93,9 @@ func newShell() *shell {
 // cannot freeze native Quit or strand a late ready core behind a blank window.
 func (s *shell) build() *application.App {
 	s.app = application.New(application.Options{
-		Name:        windowTitle,
-		Description: "g0liteLLaMa desktop shell",
+		Name:              windowTitle,
+		Description:       "g0liteLLaMa desktop shell",
+		RawMessageHandler: s.handleWindowChrome,
 		Mac: application.MacOptions{
 			ActivationPolicy: application.ActivationPolicyRegular,
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
@@ -130,7 +141,7 @@ func (s *shell) startCoreAndWindow() {
 		return
 	}
 	s.createWindow(target)
-	s.showMain()
+	s.showInitialWindow()
 }
 
 func waitForTarget(ctx context.Context, ready <-chan string) (string, bool) {
@@ -222,11 +233,19 @@ func (s *shell) inspectorEnabled() bool {
 	return s.devOrigin != "" && os.Getenv("G0LITELLAMA_DESKTOP_INSPECTOR") == "1"
 }
 
+func initialWindowState(platform string) application.WindowState {
+	if platform == "windows" {
+		// SW_MAXIMIZE also shows the HWND, even when Wails starts hidden.
+		return application.WindowStateNormal
+	}
+	return application.WindowStateMaximised
+}
+
 func (s *shell) windowOptions(target string) application.WebviewWindowOptions {
 	if target == "" {
 		target = "about:blank"
 	}
-	return application.WebviewWindowOptions{
+	options := application.WebviewWindowOptions{
 		Name:                   windowName,
 		Title:                  windowTitle,
 		URL:                    target,
@@ -235,17 +254,29 @@ func (s *shell) windowOptions(target string) application.WebviewWindowOptions {
 		Height:                 820,
 		MinWidth:               1280,
 		MinHeight:              800,
-		StartState:             application.WindowStateMaximised,
+		StartState:             initialWindowState(runtime.GOOS),
+		Mac:                    application.MacWindow{CornerType: application.MacWindowCornerTypeSquare, DisableShadow: true},
+		Windows:                application.WindowsWindow{DisableFramelessWindowDecorations: true},
 		OpenInspectorOnStartup: s.inspectorEnabled(),
 	}
+	if runtime.GOOS == "darwin" {
+		// AppKit's performClose requires a Closable style bit, which the
+		// borderless mask lacks. Route Cmd+W through our normal close hook.
+		options.KeyBindings = map[string]func(application.Window){
+			"Cmd+W": func(window application.Window) { window.Close() },
+		}
+	}
+	return options
 }
 
 func (s *shell) createWindow(target string) {
 	window := application.NewWindow(s.windowOptions(target))
+	s.windowOrigin = windowPageOrigin(target)
 	s.window.Store(window)
 
 	// Register handlers before Run starts the first navigation.
 	window.RegisterHook(events.Common.WindowClosing, s.onWindowClosing)
+	s.observeWindowChrome(window)
 	if runtime.GOOS == "darwin" && s.inspectorEnabled() {
 		var opened sync.Once
 		window.OnWindowEvent(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
@@ -268,10 +299,62 @@ func (s *shell) onWindowClosing(event *application.WindowEvent) {
 	s.hideMain()
 }
 
-func (s *shell) showMain() {
-	window := s.window.Load()
-	if window == nil || backgroundTest() {
+type mainWindowVisibility struct {
+	frameDecided bool
+	hidden       bool
+	shown        bool
+}
+
+func (visibility *mainWindowVisibility) reveal() (show, first bool) {
+	if !visibility.frameDecided || visibility.hidden {
+		return false, false
+	}
+	first = !visibility.shown
+	visibility.shown = true
+	return true, first
+}
+
+// Keep the window hidden until the page takes over its frame. If rendering
+// fails, show the normal system window so the user can still operate it.
+func (s *shell) showInitialWindow() {
+	if backgroundTest() {
 		return
+	}
+	timer := time.NewTimer(initialFrameWait)
+	defer timer.Stop()
+	select {
+	case <-s.ctx.Done():
+		return
+	case <-s.initialFrameReady:
+	case <-timer.C:
+	}
+	application.InvokeSync(func() {
+		s.windowVisibility.frameDecided = true
+		s.showMainWindow()
+	})
+}
+
+func (s *shell) showMain() {
+	if s.app == nil || backgroundTest() {
+		return
+	}
+	application.InvokeSync(func() {
+		s.windowVisibility.hidden = false
+		s.showMainWindow()
+	})
+}
+
+func (s *shell) showMainWindow() {
+	window := s.window.Load()
+	if window == nil || s.quitting.Load() {
+		return
+	}
+	show, first := s.windowVisibility.reveal()
+	if !show {
+		return
+	}
+	if first && runtime.GOOS == "windows" {
+		window.Maximise()
 	}
 	if window.IsMinimised() {
 		window.UnMinimise()
@@ -281,11 +364,15 @@ func (s *shell) showMain() {
 }
 
 func (s *shell) hideMain() {
-	window := s.window.Load()
-	if window == nil {
+	if s.app == nil {
 		return
 	}
-	window.Hide()
+	application.InvokeSync(func() {
+		s.windowVisibility.hidden = true
+		if window := s.window.Load(); window != nil {
+			window.Hide()
+		}
+	})
 }
 
 // requestQuit is the single shutdown path for the tray menu, the native quit

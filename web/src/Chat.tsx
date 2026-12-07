@@ -22,7 +22,7 @@ import { ChatGeneration, ChatTextarea } from './ChatGeneration';
 import { defaultChatRunner, mainChatRunner } from './chat-decisions';
 import { useChat } from './chat-store';
 import { ConfirmDialog, feedbackError, InlineError } from './feedback';
-import { openNewRunner } from './new-runner-draft';
+import { useOpenNewRunner } from './new-runner-navigation';
 import { RunnerBadge, RunnerProgress } from './RunnerDisplay';
 import type { RunnerActions } from './runner-actions';
 
@@ -114,6 +114,7 @@ function ChatRunnerBanner({ api, actions, availability, hasMainRunner }: {
   availability: RunnerAvailability;
   hasMainRunner: boolean;
 }) {
+  const openNewRunner = useOpenNewRunner();
   const runner = availability.runner;
   const operation = runner ? actions.operations.get(runner.id) : undefined;
   const task = runner ? actions.taskFor(runner.id) : undefined;

@@ -7,11 +7,16 @@ import { cn } from '@/lib/utils';
 import { ApiError, type ApiClient } from '@/lib/api/client';
 import { BrandMark } from './BrandMark';
 import { ConfirmDialog, InlineError, toastResult, useFeedbackMutation } from './feedback';
+import { WindowResizeEdges, WindowTitlebar, type DesktopWindow } from './WindowChrome';
 
 import { passwordHint, validNewPassword } from '@/features/account/account';
 
-export function GateLayout(props: ComponentProps<'main'>) {
-  return <main className="grid min-h-dvh place-items-center p-8" {...props} />;
+export function GateLayout({ desktopWindow, className, ...props }: ComponentProps<'main'> & { desktopWindow?: DesktopWindow }) {
+  return <div className={desktopWindow && 'desktop-window-frame aurora grid h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[var(--topbar-height)_minmax(0,1fr)] gap-(--shell-gap)'}>
+    <WindowResizeEdges desktopWindow={desktopWindow} />
+    {desktopWindow && <WindowTitlebar desktopWindow={desktopWindow} />}
+    <main className={cn('grid place-items-center p-8', desktopWindow ? 'min-h-0 overflow-auto' : 'min-h-dvh', className)} {...props} />
+  </div>;
 }
 
 export function ServiceNotice({ className, ...props }: ComponentProps<'section'>) {
@@ -21,11 +26,12 @@ export function ServiceNotice({ className, ...props }: ComponentProps<'section'>
   )} {...props} />;
 }
 
-export function AccountGate({ create, api, onComplete, passwordChanged }: {
+export function AccountGate({ create, api, onComplete, passwordChanged, desktopWindow }: {
   passwordChanged?: boolean;
   create: boolean;
   api: ApiClient;
   onComplete: () => Promise<void>;
+  desktopWindow?: DesktopWindow;
 }) {
   const title = create ? 'Create account' : 'Sign in';
   const [validationError, setValidationError] = useState('');
@@ -89,13 +95,13 @@ export function AccountGate({ create, api, onComplete, passwordChanged }: {
   }
 
   return (
-    <GateLayout aria-labelledby="account-form-title">
+    <GateLayout aria-labelledby="account-form-title" desktopWindow={desktopWindow}>
       <section className="w-full max-w-[420px] rounded-surface border border-border bg-surface p-8 [box-shadow:var(--glass-highlight),var(--glass-drop)]">
-        <header className="flex items-center gap-2.5">
+        {!desktopWindow && <header className="flex items-center gap-2.5">
           <BrandMark />
           <strong>g0liteLLaMa</strong>
-        </header>
-        <h1 id="account-form-title" className="mt-6 mb-[18px] font-display text-[28px] font-[650]">{title}</h1>
+        </header>}
+        <h1 id="account-form-title" className={cn('mb-[18px] font-display text-[28px] font-[650]', !desktopWindow && 'mt-6')}>{title}</h1>
         {passwordChanged && <p className="mb-3 text-secondary-text" role="status">Your password changed. Sign in with your new password.</p>}
         <form className={cn(
           'grid gap-5',

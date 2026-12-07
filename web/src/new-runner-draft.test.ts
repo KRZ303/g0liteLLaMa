@@ -4,7 +4,6 @@ import type { RuntimeCandidate } from '@/features/resources/resources';
 import {
   applyLaunchPreset,
   canPlanLaunch,
-  closeNewRunner,
   discardNewRunner,
   editNewRunner,
   editNewRunnerContext,
@@ -13,8 +12,8 @@ import {
   launchPortRecovery,
   launchResponseMatchesRunner,
   launchRouteChoice,
-  openNewRunner,
-  openPreparedNewRunner,
+  prepareNewRunner,
+  prepareNewRunnerFromSelection,
   orderLaunchModels,
   resolveLaunchDraft,
   shouldRouteLaunchedRunner,
@@ -64,8 +63,8 @@ test('preselects llama.cpp and Julia-1 for a Decision launch', () => {
   expect(canPlanLaunch(withDecision, selection)).toBe(true);
 });
 
-function applyPreset(preset: Parameters<typeof openNewRunner>[0]) {
-  openNewRunner(preset);
+function applyPreset(preset: Parameters<typeof prepareNewRunner>[0]) {
+  prepareNewRunner(preset);
   useNewRunnerDraft.setState((current) => applyLaunchPreset(discovery, launchModels(discovery), [recommended], current));
 }
 
@@ -85,14 +84,36 @@ test('uses a ready recommendation and keeps the latest saved profile first', () 
   expect(resolveLaunchDraft(changed, models, [recommended], empty).backend).toBe('cpu');
 });
 
+test('uses a GPU or verified OpenVINO CPU target without the standalone CPU package', () => {
+  const { port: _port, portAuto: _portAuto, ...cpuProfile }: LaunchSelection = defaults;
+  const cpu = { id: 'OPENVINO0', target: 'CPU', description: 'OpenVINO CPU', verified: true };
+  const windows: LaunchDiscovery = {
+    ...discovery,
+    profiles: [cpuProfile],
+    variants: [
+      { name: 'windows-vulkan', backend: 'vulkan', ready: true, error: '',
+        devices: [{ id: 'Vulkan0', target: '', description: 'Vulkan GPU', verified: true }] },
+      { name: 'windows-openvino', backend: 'openvino', ready: true, error: '', devices: [cpu] },
+    ],
+    runtimes: [{ ...discovery.runtimes[0], backends: ['vulkan', 'openvino'] }],
+  };
+  const models = launchModels(windows);
+  const gpu = resolveLaunchDraft(windows, models, [], { preset: {}, choices: {} });
+  expect(gpu).toMatchObject({ backend: 'vulkan', variant: 'windows-vulkan', device: 'Vulkan0' });
+  expect(canPlanLaunch(windows, gpu)).toBe(true);
+
+  const alternate = resolveLaunchDraft(windows, models, [], { preset: {}, choices: { backend: 'openvino', device: 'CPU' } });
+  expect(alternate).toMatchObject({ backend: 'openvino', variant: 'windows-openvino', device: 'CPU' });
+  expect(canPlanLaunch(windows, alternate)).toBe(true);
+  expect(canPlanLaunch(windows, { ...alternate, device: 'GPU' })).toBe(false);
+});
+
 test('keeps edited fields when discovery changes and across close, until discarded', () => {
   applyPreset({ runtime: 'llamacpp', role: 'main' });
   editNewRunner({ backend: 'metal', variant: 'arm64-metal', device: 'Metal', portAuto: false, port: 9009,
     optionOverrides: { 'ctx-size': '4096' } }, 300);
-  closeNewRunner();
   applyPreset({ runtime: 'llamacpp', role: 'main' });
   const draft = useNewRunnerDraft.getState();
-  expect(draft.open).toBe(true);
   expect(draft.planDelay).toBe(300);
   const variant = { name: 'another-metal', backend: 'metal', ready: true, error: '', devices: [] };
   const changed = { ...discovery, variants: [variant], defaultSelection: { ...defaults, port: 9099 } };
@@ -103,19 +124,17 @@ test('keeps edited fields when discovery changes and across close, until discard
   });
   expect(canPlanLaunch(changed, selected)).toBe(false);
   discardNewRunner();
-  expect(useNewRunnerDraft.getState()).toMatchObject({ open: false, preset: {}, choices: {}, route: undefined });
+  expect(useNewRunnerDraft.getState()).toMatchObject({ preset: {}, choices: {}, route: undefined });
 });
 
 test('applies each requested role and retains valid edited fields', () => {
   applyPreset({ role: 'main' });
   editNewRunner({ role: 'embedding', runtime: 'llamacpp', backend: 'metal', modelId: 'embedding', portAuto: false, port: 9099,
     offloadMode: 'offload-all', optionOverrides: { 'ctx-size': '2048' } });
-  closeNewRunner();
-  openNewRunner();
+  prepareNewRunner();
   expect(useNewRunnerDraft.getState().choices).toMatchObject({
     role: 'embedding', runtime: 'llamacpp', modelId: 'embedding', portAuto: false, port: 9099,
   });
-  closeNewRunner();
   applyPreset({ role: 'main' });
   expect(useNewRunnerDraft.getState().choices).toMatchObject({
     role: 'main', runtime: 'llamacpp', backend: 'metal', portAuto: false, port: 9099,
@@ -123,17 +142,15 @@ test('applies each requested role and retains valid edited fields', () => {
   });
   expect(useNewRunnerDraft.getState().choices).not.toHaveProperty('modelId');
   expect(resolveLaunchDraft(discovery, launchModels(discovery), [recommended], useNewRunnerDraft.getState()).modelId).toBe('main');
-  closeNewRunner();
   applyPreset({ role: 'reranking' });
   expect(useNewRunnerDraft.getState()).toMatchObject({
-    open: true, preset: { role: 'reranking' }, choices: { role: 'reranking', runtime: 'llamacpp',
+    preset: { role: 'reranking' }, choices: { role: 'reranking', runtime: 'llamacpp',
       backend: 'metal', portAuto: false, port: 9099, offloadMode: 'offload-all', optionOverrides: { 'ctx-size': '2048' } },
   });
 });
 
 test('keeps a role from an earlier preset when a runtime-only preset still supports it', () => {
   applyPreset({ role: 'embedding' });
-  closeNewRunner();
   applyPreset({ runtime: 'llamacpp' });
   const result = resolveLaunchDraft(discovery, launchModels(discovery), [recommended], useNewRunnerDraft.getState());
   expect(result).toMatchObject({ role: 'embedding', runtime: 'llamacpp' });
@@ -157,14 +174,13 @@ test('keeps Embedding for a runtime with a downloadable model but no advertised 
 test('a runtime-only preset replaces an unsupported role and clears old Advanced options', () => {
   applyPreset({ role: 'reranking' });
   editNewRunner({ optionOverrides: { 'ctx-size': '2048' }, removedDefaults: ['ctx-size'], portAuto: false, port: 9099 });
-  closeNewRunner();
   applyPreset({ runtime: 'litert' });
   const draft = useNewRunnerDraft.getState();
   expect(draft.choices).toMatchObject({ role: 'main', runtime: 'litert', optionOverrides: {}, removedDefaults: [], port: 9099 });
 
   const rerankingDefault = { ...discovery, defaultSelection: { ...defaults, role: 'reranking' as const } };
   discardNewRunner();
-  openNewRunner({ runtime: 'litert' });
+  prepareNewRunner({ runtime: 'litert' });
   const models = launchModels(rerankingDefault);
   const first = applyLaunchPreset(rerankingDefault, models, [], useNewRunnerDraft.getState());
   expect(resolveLaunchDraft(rerankingDefault, models, [], first)).toMatchObject({ role: 'main', runtime: 'litert' });
@@ -249,13 +265,12 @@ test('Use another port keeps only a launchable fallback and suppresses its match
 test('Setup Change applies its choice and keeps valid fields from the New runner draft', () => {
   const models = launchModels(discovery);
   const selection = resolveLaunchDraft(discovery, models, [recommended], { preset: {}, choices: { portAuto: true } });
-  openPreparedNewRunner(selection, discovery, [], [recommended]);
-  expect(useNewRunnerDraft.getState()).toMatchObject({ open: true, choices: { backend: 'metal', modelId: 'main', portAuto: true } });
+  prepareNewRunnerFromSelection(selection, discovery, [], [recommended]);
+  expect(useNewRunnerDraft.getState()).toMatchObject({ choices: { backend: 'metal', modelId: 'main', portAuto: true } });
 
   editNewRunner({ backend: 'cpu', port: 9011, portAuto: false, optionOverrides: { 'ctx-size': '2048' } });
-  closeNewRunner();
-  openPreparedNewRunner(selection, discovery, [], [recommended]);
+  prepareNewRunnerFromSelection(selection, discovery, [], [recommended]);
   expect(useNewRunnerDraft.getState()).toMatchObject({
-    open: true, choices: { backend: 'metal', modelId: 'main', port: 9011, portAuto: false, optionOverrides: { 'ctx-size': '2048' } },
+    choices: { backend: 'metal', modelId: 'main', port: 9011, portAuto: false, optionOverrides: { 'ctx-size': '2048' } },
   });
 });

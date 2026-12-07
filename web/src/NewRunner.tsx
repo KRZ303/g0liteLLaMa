@@ -1,8 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BaseUIEvent } from '@base-ui/react/types';
 import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { useNavigate } from 'react-router';
-import { ChevronDown } from 'lucide-react';
+import { ArrowLeft, ChevronDown } from 'lucide-react';
 import {
   applicableLaunchOptions,
   createLaunchAPI,
@@ -26,13 +25,11 @@ import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/componen
 import { Input } from '@/components/ui/input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { cn } from '@/lib/utils';
 import { InlineError, TaskButton, TaskProgress, feedbackError, toastResult, useFeedbackMutation, useTaskProgress } from './feedback';
 import {
   applyLaunchPreset,
   canPlanLaunch,
-  closeNewRunner,
   discardNewRunner,
   editNewRunner,
   editNewRunnerContext,
@@ -43,12 +40,14 @@ import {
   launchResponseMatchesRunner,
   launchRouteChoice,
   launchRuntimeOffersRole,
+  launchVariantReady,
   orderLaunchModels,
   recommendedLaunchRuntime,
   resolveLaunchDraft,
   shouldRouteLaunchedRunner,
   useNewRunnerDraft,
 } from './new-runner-draft';
+import { useReturnFromNewRunner } from './new-runner-navigation';
 import { createQueries, readRunnerQueryState, refreshAfterLocalChange } from './queries';
 import { routeRunner, runnerRoleLabel, runnerRoles } from '@/features/runners/runners';
 import { useLaunchPlan } from './use-launch-plan';
@@ -100,22 +99,22 @@ function SelectField({ label, value, onChange, options, title, disabled, hideLab
   );
 }
 
-function AdvancedOptions({ options, selection, filter, onFilter, onChange, disabled }: {
+function AdvancedOptions({ options, selection, filter, onFilter, onChange, disabled, open, onOpenChange }: {
   options: LaunchOption[]; selection: LaunchSelection; filter: string; onFilter: (value: string) => void;
   onChange: (patch: Partial<LaunchSelection>, delay?: number) => void; disabled: boolean;
+  open: boolean; onOpenChange: (open: boolean) => void;
 }) {
   const visible = filterLaunchOptions(options, filter);
   if (!selection.backend) return <Button variant="outline" disabled>Advanced options</Button>;
   return (
-    <Collapsible className="rounded-surface border border-border p-2">
-      {/* The fieldset disables the settings while the disclosure stays operable. */}
-      <CollapsibleTrigger nativeButton={false} render={<span />}
+    <Collapsible open={open} onOpenChange={onOpenChange} className="rounded-surface border border-border p-2">
+      <CollapsibleTrigger
         className={cn(buttonVariants({ variant: 'ghost' }), 'group w-full cursor-pointer justify-between')}>
         Advanced options
         <ChevronDown className="group-data-[panel-open]:rotate-180" data-icon="inline-end" aria-hidden="true" />
       </CollapsibleTrigger>
       <CollapsibleContent hiddenUntilFound className="grid gap-3 data-open:mt-3">
-        {options.length > 3 && <Input aria-label="Filter advanced options" placeholder="Filter flags…"
+        {options.length > 3 && <Input aria-label="Filter advanced options" placeholder="Filter flags…" disabled={disabled}
           value={filter} onChange={(event) => onFilter(event.currentTarget.value)} />}
         <span role="status" className="sr-only">{visible.length} of {options.length} options shown.</span>
         {visible.map((option) => {
@@ -140,7 +139,7 @@ function AdvancedOptions({ options, selection, filter, onFilter, onChange, disab
                       ? [{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }]
                       : option.enums.map((choice) => ({ value: choice, label: choice })))]} /> :
                   <Input type={option.kind === 'int' ? 'number' : 'text'} aria-label={option.id}
-                    placeholder={option.defaultText || 'Use default'} value={value}
+                    placeholder={option.defaultText || 'Use default'} value={value} disabled={disabled}
                     onChange={(event) => set(event.currentTarget.value, 300)} />}
               </>}
               {!!option.defaultText && selection.runtime === 'llamacpp' && <label className="flex items-center gap-2">
@@ -156,21 +155,28 @@ function AdvancedOptions({ options, selection, filter, onFilter, onChange, disab
   );
 }
 
-export function NewRunner({ api }: { api: ApiClient }) {
+export function NewRunner({ api, active }: { api: ApiClient; active: boolean }) {
   const draft = useNewRunnerDraft();
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
+  const returnFromNewRunner = useReturnFromNewRunner();
   const queries = createQueries(api);
-  const discoveryQuery = useQuery({ ...queries.discovery, enabled: draft.open });
-  const modelsQuery = useQuery({ ...queries.models, enabled: draft.open });
-  const runtimeQuery = useQuery({ ...queries.runtimeInstalls, enabled: draft.open, select: ({ candidates }) => candidates });
-  const runnersQuery = useQuery({ ...queries.runners, enabled: draft.open });
+  const discoveryQuery = useQuery({ ...queries.discovery, enabled: active });
+  const modelsQuery = useQuery({ ...queries.models, enabled: active });
+  const runtimeQuery = useQuery({ ...queries.runtimeInstalls, enabled: active, select: ({ candidates }) => candidates });
+  const runnersQuery = useQuery({ ...queries.runners, enabled: active });
+  const refreshDiscovery = useEffectEvent(() => {
+    void discoveryQuery.refetch({ cancelRefetch: false });
+    void modelsQuery.refetch({ cancelRefetch: false });
+  });
+  useEffect(() => {
+    if (active) refreshDiscovery();
+  }, [active]);
   const selectedRoutes = useQuery({ ...queries.tasks, enabled: false, select: (state) => state.selectedRoutes }).data;
-  const discovery = discoveryQuery.data;
+  const discovery = active ? discoveryQuery.data : undefined;
   const recommendedModels = modelsQuery.data?.defaultSetupModelIDs ?? [];
   const models = discovery ? launchModels(discovery, modelsQuery.data?.models) : [];
   const candidates = runtimeQuery.data ?? [];
-  const effectiveDraft = discovery && draft.pendingPreset && !modelsQuery.isPending && !runtimeQuery.isPending
+  const effectiveDraft = active && discovery && draft.pendingPreset && !modelsQuery.isPending && !runtimeQuery.isPending
     ? applyLaunchPreset(discovery, models, candidates, draft) : draft;
   const selection = discovery ? resolveLaunchDraft(discovery, models, candidates, effectiveDraft) : undefined;
   useEffect(() => {
@@ -179,24 +185,28 @@ export function NewRunner({ api }: { api: ApiClient }) {
   }, [draft, effectiveDraft]);
   const runtime = discovery?.runtimes.find((item) => item.id === selection?.runtime);
   const recommendedCandidate = recommendedLaunchRuntime(candidates, selection?.runtime ?? '');
-  const runtimeCheckError = recommendedCandidate && runtimeCheckFailure(recommendedCandidate);
+  const runtimeCandidates = candidates.filter((item) => item.kind === selection?.runtime);
+  const [packageKey, setPackageKey] = useState('');
+  const selectedPackage = runtimeCandidates.find(({ key }) => key === packageKey) ?? recommendedCandidate ?? runtimeCandidates[0];
+  const runtimeCheckError = selectedPackage && runtimeCheckFailure(selectedPackage);
   const route = selection && launchRouteChoice(selection.role, runnersQuery.data, selectedRoutes, effectiveDraft.route);
 
   const [filter, setFilter] = useState('');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [inlineError, setInlineError] = useState<string>();
   const [dismissedPlanError, setDismissedPlanError] = useState<string>();
   const [skippedPort, setSkippedPort] = useState<number>();
   const [staleRecoveryId, setStaleRecoveryId] = useState<string>();
   const model = models.find((item) => item.id === selection?.modelId);
   const verificationWarning = modelVerificationWarning(model);
-  const plannedSelection = draft.open && discovery && selection && model?.state === 'present' && canPlanLaunch(discovery, selection)
+  const plannedSelection = active && discovery && selection && model?.state === 'present' && canPlanLaunch(discovery, selection)
     ? selection : undefined;
   const planning = useLaunchPlan(api, plannedSelection, draft.planDelay);
   const plan = planning.plan;
   const { port: blockedPort, fallback, visible: showRecovery } = launchPortRecovery(plan, planning.recovery?.port, skippedPort);
   const recoveryQuery = useQuery({
     ...queries.recovery,
-    enabled: draft.open && !!blockedPort && !planning.recovery,
+    enabled: active && !!blockedPort && !planning.recovery,
   });
   const recovery = planning.recovery ?? recoveryQuery.data?.find((candidate) => candidate.port === blockedPort);
   const recoveryMutation = useFeedbackMutation({
@@ -249,6 +259,23 @@ export function NewRunner({ api }: { api: ApiClient }) {
   const busy = launchMutation.isPending || activeTask;
   const busyConfig = busy || saveProfile.isPending || resetProfile.isPending || recoveryMutation.isPending;
 
+  function resetDraftState() {
+    discardNewRunner();
+    setPackageKey('');
+    setFilter('');
+    setAdvancedOpen(false);
+    setInlineError(undefined);
+    setDismissedPlanError(undefined);
+    setSkippedPort(undefined);
+    launchMutation.reset();
+    saveProfile.reset();
+    resetProfile.reset();
+    recoveryMutation.reset();
+  }
+
+  const returnAfterLaunch = useEffectEvent((href: string) => {
+    if (active) returnFromNewRunner(href);
+  });
   const settle = useEffectEvent(async () => {
     if (launched === undefined || reportedTask.current === launched.taskId) return;
     if (task.state !== 'completed' && task.state !== 'failed' && task.state !== 'cancelled') return;
@@ -284,18 +311,10 @@ export function NewRunner({ api }: { api: ApiClient }) {
         toastResult(object, `set as ${role} route.`);
       }
     }
-    discardNewRunner();
-    setFilter('');
-    setInlineError(undefined);
-    setDismissedPlanError(undefined);
-    setSkippedPort(undefined);
-    launchMutation.reset();
-    saveProfile.reset();
-    resetProfile.reset();
-    recoveryMutation.reset();
+    resetDraftState();
     planning.refresh();
     toastResult(object, 'launched.', { link: { href, label: 'Open runner' } });
-    if (window.location.pathname === '/') void navigate({ pathname: '/', search });
+    returnAfterLaunch(href);
   });
   useEffect(() => {
     if (task.state !== 'completed' && task.state !== 'failed' && task.state !== 'cancelled') return;
@@ -308,6 +327,7 @@ export function NewRunner({ api }: { api: ApiClient }) {
     setDismissedPlanError(undefined);
     recoveryMutation.reset();
     setSkippedPort(undefined);
+    if (patch.runtime && patch.runtime !== selection?.runtime) setAdvancedOpen(false);
     if (discovery && ('runtime' in patch || 'role' in patch || 'modelId' in patch)) {
       editNewRunnerContext(discovery, models, candidates, patch);
     } else {
@@ -379,252 +399,252 @@ export function NewRunner({ api }: { api: ApiClient }) {
   const options = discovery && selection
     ? applicableLaunchOptions(discovery.options, selection, discovery.models.find((item) => item.id === selection.modelId)) : [];
 
+  if (!active) return null;
+
   return (
-    <Sheet open={draft.open} onOpenChange={(open) => { if (!open) closeNewRunner(); }}>
-      <SheetContent keepMounted className="grid grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 outline-none
-        data-[side=right]:w-[min(42rem,calc(100%_-_2_*_var(--shell-pad)))] data-[side=right]:sm:max-w-none
-        [&>[data-slot=sheet-close]]:top-2 [&>[data-slot=sheet-close]]:right-2">
-        <SheetHeader className="gap-2 px-5 py-4">
-          <SheetTitle className="font-display text-xl">New runner</SheetTitle>
-        </SheetHeader>
-        <div className="overflow-y-auto px-5 py-4">
-          {initialError && <div className="mb-4 flex flex-wrap items-start gap-2">
-            <InlineError message={feedbackError(initialError, 'Launch discovery failed.')} />
-            <Button variant="outline" size="sm" onClick={() => {
-              void discoveryQuery.refetch();
-              void modelsQuery.refetch();
-              void runtimeQuery.refetch();
-            }}>Retry discovery</Button>
-          </div>}
-          {!selection && !initialError && <p role="status" className="text-secondary-text">Discovering runtimes and models…</p>}
-          {selection && discovery && (
-            <div className="grid gap-4">
-              <fieldset disabled={busyConfig}>
-                <FieldSet className="glass-card rounded-lg p-4 has-[>[data-slot=radio-group]]:gap-4">
-                  <FieldLegend className="sr-only">Model</FieldLegend>
-                  <h2 className="font-display text-lg font-medium">Model</h2>
-                  <SelectField label="Role" value={selection.role} disabled={busyConfig}
-                    options={runnerRoles.map((role) => ({ value: role, label: runnerRoleLabel(role) }))} onChange={(role) => {
-                    change(launchContextPatch(discovery, models, selection, { role: role as LaunchRole }));
-                    useNewRunnerDraft.setState({ route: undefined });
-                  }} />
-                  {roleModels.length === 0 && <p className="text-secondary-text">No models for this role.</p>}
-                  <RadioGroup aria-label="Model" value={selection.modelId} disabled={busyConfig} hidden={roleModels.length === 0}
-                    onKeyDownCapture={keepModelArrowsOnRadios} onKeyDown={keepModelArrowsOnRadios}
-                    className="block" onValueChange={(modelId: string) => change(launchContextPatch(discovery, models, selection, { modelId }))}>
-                    <ul className="grid max-h-[28.875rem] gap-1.5 overflow-y-auto">
-                      {orderLaunchModels(models, recommendedModels).map((item) => {
-                        const name = item.filename || item.id;
-                        const visible = item.role === selection.role;
-                        const warning = modelVerificationWarning(item);
-                        return (
-                          <li key={item.id} hidden={!visible} data-selected={selection.modelId === item.id || undefined}
-                            className="group/model grid min-h-[4.5rem] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-surface border border-border px-2.5 py-2 data-selected:border-(--border-strong) [&>[data-task-active]]:col-span-full [&>[data-task-error]]:col-span-full">
-                            {visible && <label className="flex min-w-0 flex-1 items-center gap-2">
-                              <RadioGroupItem value={item.id} aria-label={name} className="size-[13px]" />
-                              <span className="min-w-0 truncate leading-tight" title={name}>{name}</span>
-                              <span className="shrink-0 text-xs text-secondary-text">
-                                {discovery.runtimes.find((candidate) => candidate.id === item.runtime)?.label ?? item.runtime}
-                                {' · '}
-                                <span className="group-has-[[data-task-active]]/model:hidden">
-                                  {modelStates[item.state as keyof typeof modelStates]?.label ?? item.state}
-                                </span>
-                                <span className="hidden group-has-[[data-task-active]]/model:inline">Downloading</span>
-                                {recommendedModels.includes(item.id) ? ' · Recommended' : ''}
-                              </span>
-                              {warning && <Badge className="shrink-0 text-warning" variant="outline">Unverified</Badge>}
-                            </label>}
-                            <TaskButton api={api} object={name} start={() => downloadModel(api, item.id)}
-                              taskIdentity={{ statePath: modelTaskPath(item.id), kind: 'modelDownload' }}
-                              alreadyAvailable={item.state === 'present'} variant="outline" size="sm" disabled={busyConfig}
-                              hideActionWhileActive failureMessage="The model download failed.">
-                              Download
-                            </TaskButton>
-                            {visible && warning && <p className="col-span-full text-xs text-warning">{warning}</p>}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </RadioGroup>
-                </FieldSet>
-                <section aria-labelledby="new-runner-runtime" className="glass-card mt-4 grid gap-3 rounded-lg p-4">
-                  <h2 id="new-runner-runtime" className="font-display text-lg font-medium">Runtime and backend</h2>
-                  <FieldGroup className="grid grid-cols-2 gap-3">
-                    <SelectField label="Runtime" value={selection.runtime} disabled={busyConfig} onChange={(value) => change(
-                      launchContextPatch(discovery, models, selection, { runtime: value }),
-                    )} options={discovery.runtimes.filter((item) => item.id === selection.runtime ||
-                      launchRuntimeOffersRole(discovery, models, item.id, selection.role)).map((item) => ({ value: item.id, label: item.label }))} />
-                    <SelectField label="Backend" value={selection.backend} disabled={busyConfig}
-                      onChange={(backend) => change({ ...contextDefaults, backend })} options={[
-                        { value: '', label: 'Select a backend' },
-                        ...(selection.backend && !backends.some((item) => item.backend === selection.backend)
-                          ? [{ value: selection.backend, label: `${selection.backend} · unavailable`, disabled: true }] : []),
-                        ...backends.map(({ backend, state }) => ({ value: backend,
-                          label: `${backend} · ${state === 'unknown' ? 'Not checked' : state}${recommendedCandidate?.backend === backend ? ' · recommended' : ''}` })),
-                      ]} />
-                    {selection.runtime === 'llamacpp' && (
-                      <SelectField label="Installed variant" value={selection.variant} disabled={busyConfig} onChange={(value) => change({
-                        ...contextDefaults, variant: value,
-                      })} options={[
-                        { value: '', label: 'Select a variant' },
-                        ...(selection.variant && !variants.some((item) => item.name === selection.variant)
-                          ? [{ value: selection.variant, label: `${selection.variant} · unavailable`, disabled: true }] : []),
-                        ...variants.map((item) => ({ value: item.name, disabled: !item.ready,
-                          label: `${item.name} · ${item.ready ? 'ready' : item.error || 'unavailable'}` })),
-                      ]} />
-                    )}
-                    {!!variant?.devices.length && (
-                      <SelectField label="Device" value={selection.device} title={activeDevice?.description} disabled={busyConfig} onChange={(device) => change({
-                        offloadMode: undefined, optionOverrides: undefined, removedDefaults: undefined, device,
-                      })} options={[
-                        ...(selection.device && !variant.devices.some((item) => (item.target || item.id) === selection.device)
-                          ? [{ value: selection.device, label: `${selection.device} · unavailable`, disabled: true }] : []),
-                        ...variant.devices.map((device) => ({ value: device.target || device.id, disabled: !device.verified, title: device.description,
-                          label: `${device.description?.replace(/\s*\([^)]* MiB[^)]*\)$/, '') || device.id} · ${device.verified ? 'verified' : 'unverified'}` })),
-                      ]} />
-                    )}
-                    <SelectField label="Offload" value={selection.offloadMode} disabled={busyConfig}
-                      onChange={(offloadMode) => change({ offloadMode })}
-                      options={[{ value: 'fit-to-memory', label: 'Fit to memory' }, { value: 'offload-all', label: 'Offload all' }]} />
-                    <Field>
-                      <FieldLabel htmlFor="new-runner-port">Port</FieldLabel>
-                      <Input id="new-runner-port" type={selection.portAuto ? 'text' : 'number'} min="1" max="65535"
-                        value={selection.portAuto ? 'Automatic' : selection.port || ''} disabled={selection.portAuto}
-                        onChange={(event) => change({ port: event.currentTarget.valueAsNumber || 0 }, 300)} />
-                      <label className="flex items-center gap-2">
-                        <Checkbox className="size-[13px]" disabled={busyConfig} checked={selection.portAuto}
-                          onCheckedChange={(portAuto) => change({ portAuto })} />
-                        Choose an available port automatically
-                      </label>
-                    </Field>
-                  </FieldGroup>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-secondary-text">{runtime?.installed ? 'Runtime installed.' : 'Runtime is not installed.'}</span>
-                    {candidates.filter((item) => item.recommended).map((item) => (
-                      <div key={item.key} hidden={item.key !== recommendedCandidate?.key}>
-                        <TaskButton api={api} object={item.label || discovery.runtimes.find(({ id }) => id === item.kind)?.label || item.kind}
-                          taskIdentity={{ statePath: runtimeTaskPath(item.key), kind: 'runtimeInstall' }}
-                          alreadyAvailable={discovery.runtimes.some(({ id, installed }) => id === item.kind && installed)}
-                          start={() => installRuntime(api, item.key)} variant="outline" size="sm"
-                          failureMessage="The runtime could not be installed." outputSource={operationLogSource('runtime', item.key)}
-                          onShowOutput={closeNewRunner}
-                          disabled={busyConfig || !!item.unavailableReason || !!item.missingPrerequisites?.length}>
-                          Install
-                        </TaskButton>
-                      </div>
-                    ))}
-                    {!runtime?.installed && recommendedCandidate && (!runtimeCheckError || runtimeCheckError !== recommendedCandidate.unavailableReason) &&
-                      (recommendedCandidate.unavailableReason || !!recommendedCandidate.missingPrerequisites?.length) &&
-                      <span className="text-secondary-text">
-                        {recommendedCandidate.unavailableReason || recommendedCandidate.missingPrerequisites?.join(', ')}
-                      </span>}
-                    {!runtime?.installed && runtimeQuery.isSuccess && !recommendedCandidate &&
-                      <span className="text-secondary-text">No recommended runtime is available.</span>}
-                  </div>
-                  {recommendedCandidate?.kind === 'litert' && runtimeCheckError && <InlineError message="LiteRT-LM did not pass its check."
-                    detail={runtimeCheckError} outputSource={operationLogSource('runtime', recommendedCandidate.key)} onShowOutput={closeNewRunner} />}
-                  {variant?.error && <InlineError message="The selected variant did not pass its check." detail={variant.error} />}
-                  <AdvancedOptions options={options} selection={selection} filter={filter} onFilter={setFilter} onChange={change} disabled={busyConfig} />
-                </section>
-              </fieldset>
-              <section aria-labelledby="new-runner-review" className="glass-card grid gap-3 rounded-lg p-4">
-                <h2 id="new-runner-review" className="font-display text-lg font-medium">Review</h2>
-                {!busy && planning.pending && <p role="status" className="text-secondary-text">Preparing launch plan…</p>}
-                {!busy && !plannedSelection && <p className="text-secondary-text">
-                  {!model ? 'Choose a model.' : model.state !== 'present' ? 'Download the selected model.' :
-                    !runtime?.installed ? 'Install the selected runtime.' :
-                    !backends.some(({ backend }) => backend === selection.backend) ? 'Choose a backend.' :
-                    selection.runtime === 'llamacpp' && !variant?.ready ? 'Choose a ready runtime variant.' :
-                    !selection.portAuto && (selection.port < 1 || selection.port > 65535 || !Number.isInteger(selection.port))
-                      ? 'Enter a whole port number from 1 to 65535.' : 'Waiting for launch discovery.'}
-                </p>}
-                {plan?.displayCommand && <div className="grid gap-2 rounded-md border bg-muted p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-medium">Exact command</h3>
-                    <Button variant="outline" size="sm" onClick={() => void copyCommand()}>Copy</Button>
-                  </div>
-                  <code className="break-all text-xs">{plan.displayCommand}</code>
-                </div>}
-                {(verificationWarning || !!plan?.warnings.length) && <ul aria-label="Plan warnings" className="list-disc space-y-1 pl-4 text-warning">
-                  {verificationWarning && <li><strong>Unverified.</strong> {verificationWarning}</li>}
-                  {plan?.warnings.map((warning) => <li key={warning}>{warning}</li>)}
-                </ul>}
-                {!!plan?.blockers.length && <ul aria-label="Plan blockers" className="list-disc space-y-1 pl-4 text-destructive">
-                  {plan.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}
-                </ul>}
-                {showRecovery && <div className="grid gap-2 rounded-md border p-3" aria-label="Busy port">
-                  <p>Port {blockedPort} is occupied.</p>
-                  {recovery?.reason && <p className="text-secondary-text">{recovery.reason}</p>}
-                  <div className="flex flex-wrap gap-2">
-                    <Button variant="outline" size="sm"
-                      disabled={busyConfig || !recovery?.killable || !recovery.confirmationId || recovery.confirmationId === staleRecoveryId}
-                      onClick={() => {
-                        if (recovery?.confirmationId) freePort(recovery.confirmationId);
-                      }}>Free the port</Button>
-                    <Button variant="outline" size="sm" disabled={busyConfig} onClick={chooseAnotherPort}>Use another port</Button>
-                  </div>
-                </div>}
-                <InlineError message={recoverError} onDismiss={recoveryMutation.reset} />
-                {planning.error && <div className="flex flex-wrap items-center gap-2">
-                  <InlineError message={dismissedPlanError === planning.error ? undefined : planning.error}
-                    onDismiss={() => setDismissedPlanError(planning.error)} />
-                  <Button variant="outline" size="sm" onClick={() => {
-                    setDismissedPlanError(undefined);
-                    planning.refresh();
-                  }}>Retry plan</Button>
-                </div>}
-                {route?.automatic ? <p>This runner becomes the {runnerRoleLabel(selection.role)} route when it is ready.</p> : route && (
-                  <label className="flex items-center gap-2">
-                    <Checkbox className="size-[13px]" checked={route.checked} disabled={busyConfig}
-                      onCheckedChange={(checked) => useNewRunnerDraft.setState({ route: checked })} />
-                    Route {runnerRoleLabel(selection.role)} to this runner
-                  </label>
+    <section aria-labelledby="workspace-heading" className="grid gap-3">
+      <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => returnFromNewRunner()}>
+        <ArrowLeft data-icon="inline-start" aria-hidden="true" />Back
+      </Button>
+      {initialError && <div className="mb-4 flex flex-wrap items-start gap-2">
+        <InlineError message={feedbackError(initialError, 'Launch discovery failed.')} />
+        <Button variant="outline" size="sm" onClick={() => {
+          void discoveryQuery.refetch();
+          void modelsQuery.refetch();
+          void runtimeQuery.refetch();
+        }}>Retry discovery</Button>
+      </div>}
+      {!selection && !initialError && <p role="status" className="text-secondary-text">Discovering runtimes and models…</p>}
+      {selection && discovery && (
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-start gap-4">
+          <FieldSet className="glass-card min-w-0 rounded-lg p-4 has-[>[data-slot=radio-group]]:gap-4">
+            <FieldLegend className="sr-only">Model</FieldLegend>
+            <h2 className="font-display text-lg font-medium">Model</h2>
+            <SelectField label="Role" value={selection.role} disabled={busyConfig}
+              options={runnerRoles.map((role) => ({ value: role, label: runnerRoleLabel(role) }))} onChange={(role) => {
+              change(launchContextPatch(discovery, models, selection, { role: role as LaunchRole }));
+              useNewRunnerDraft.setState({ route: undefined });
+            }} />
+            {roleModels.length === 0 && <p className="text-secondary-text">No models for this role.</p>}
+            <RadioGroup aria-label="Model" value={selection.modelId} disabled={busyConfig} hidden={roleModels.length === 0}
+              onKeyDownCapture={keepModelArrowsOnRadios} onKeyDown={keepModelArrowsOnRadios}
+              className="block" onValueChange={(modelId: string) => change(launchContextPatch(discovery, models, selection, { modelId }))}>
+              <ul className="grid max-h-[28.875rem] gap-1.5 overflow-y-auto">
+                {orderLaunchModels(models, recommendedModels).map((item) => {
+                  const name = item.filename || item.id;
+                  const visible = item.role === selection.role;
+                  const warning = modelVerificationWarning(item);
+                  const stateLabel = item.state === 'present' && item.managed === false
+                    ? 'On disk' : modelStates[item.state as keyof typeof modelStates]?.label ?? item.state;
+                  return (
+                    <li key={item.id} hidden={!visible} data-selected={selection.modelId === item.id || undefined}
+                      className="group/model grid min-h-[4.5rem] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-surface border border-border px-2.5 py-2 data-selected:border-(--border-strong) [&>[data-task-active]]:col-span-full [&>[data-task-error]]:col-span-full">
+                      {visible && <label className="flex min-w-0 items-center gap-2">
+                        <RadioGroupItem value={item.id} aria-label={name} className="size-[13px]" />
+                        <span className="grid min-w-0 gap-1">
+                          <span className="line-clamp-2 wrap-anywhere leading-tight" title={name}>{name}</span>
+                          <span className="flex flex-wrap items-center gap-x-1 text-xs text-secondary-text">
+                            <span>{discovery.runtimes.find((candidate) => candidate.id === item.runtime)?.label ?? item.runtime}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="group-has-[[data-task-active]]/model:hidden">
+                              {stateLabel}
+                            </span>
+                            <span className="hidden group-has-[[data-task-active]]/model:inline">Downloading</span>
+                            {recommendedModels.includes(item.id) && <span>· Recommended</span>}
+                            {warning && <Badge className="text-warning" variant="outline">Unverified</Badge>}
+                          </span>
+                        </span>
+                      </label>}
+                      <TaskButton api={api} object={name} start={() => downloadModel(api, item.id)}
+                        taskIdentity={{ statePath: modelTaskPath(item.id), kind: 'modelDownload' }}
+                        alreadyAvailable={item.state === 'present'} variant="outline" size="sm" disabled={busyConfig}
+                        hideActionWhileActive failureMessage="The model download failed.">
+                        Download
+                      </TaskButton>
+                      {visible && warning && <p className="col-span-full text-xs text-warning">{warning}</p>}
+                    </li>
+                  );
+                })}
+              </ul>
+            </RadioGroup>
+          </FieldSet>
+          <div className="grid min-w-0 gap-4">
+            <section aria-labelledby="new-runner-runtime" className="glass-card grid min-w-0 gap-3 rounded-lg p-4">
+              <h2 id="new-runner-runtime" className="font-display text-lg font-medium">Runtime and backend</h2>
+              <FieldGroup className="grid grid-cols-2 gap-3">
+                <SelectField label="Runtime" value={selection.runtime} disabled={busyConfig} onChange={(value) => change(
+                  launchContextPatch(discovery, models, selection, { runtime: value }),
+                )} options={discovery.runtimes.filter((item) => item.id === selection.runtime ||
+                  launchRuntimeOffersRole(discovery, models, item.id, selection.role)).map((item) => ({ value: item.id, label: item.label }))} />
+                <SelectField label="Backend" value={selection.backend} disabled={busyConfig}
+                  onChange={(backend) => change({ ...contextDefaults, backend })} options={[
+                    { value: '', label: 'Select a backend' },
+                    ...(selection.backend && !backends.some((item) => item.backend === selection.backend)
+                      ? [{ value: selection.backend, label: `${selection.backend} · unavailable`, disabled: true }] : []),
+                    ...backends.map(({ backend, state }) => ({ value: backend,
+                      label: `${backend} · ${state === 'unknown' ? 'Not checked' : state}${recommendedCandidate?.backend === backend ? ' · recommended' : ''}` })),
+                  ]} />
+                {selection.runtime === 'llamacpp' && (
+                  <SelectField label="Installed variant" value={selection.variant} disabled={busyConfig} onChange={(value) => change({
+                    ...contextDefaults, variant: value,
+                  })} options={[
+                    { value: '', label: 'Select a variant' },
+                    ...(selection.variant && !variants.some((item) => item.name === selection.variant)
+                      ? [{ value: selection.variant, label: `${selection.variant} · unavailable`, disabled: true }] : []),
+                    ...variants.map((item) => ({
+                      value: item.name,
+                      disabled: !launchVariantReady(item),
+                      label: `${item.name} · ${launchVariantReady(item) ? 'ready' : item.error || 'unavailable'}`,
+                    })),
+                  ]} />
                 )}
-                {activeTask && <div aria-label="Launch task" className="flex flex-wrap items-center gap-2" aria-live="polite">
-                  <TaskProgress percent={task.percent} message={task.message || 'Starting…'} />
-                  {task.state !== 'completed' && <Button variant="outline" size="sm" onClick={task.cancel} disabled={task.cancelling}>
-                    {task.cancelling ? 'Cancelling…' : 'Cancel'}
-                  </Button>}
-                </div>}
-                <InlineError message={inlineError} onDismiss={() => setInlineError(undefined)} />
-                <InlineError message={task.error} onDismiss={task.dismissError} />
-                <InlineError message={profileError} onDismiss={() => { saveProfile.reset(); resetProfile.reset(); }} />
-                <div className="flex flex-wrap gap-2">
-                  <Button disabled={busyConfig || !readyPlan || !route} onClick={() => void submitLaunch()}>
-                    {busy ? 'Launching…' : 'Launch'}
-                  </Button>
-                  <Button variant="outline" disabled={busyConfig || !plannedSelection}
-                    onClick={() => { resetProfile.reset(); saveProfile.mutate(selection); }}>
-                    {saveProfile.isPending ? 'Saving…' : 'Save as default'}
-                  </Button>
-                  <Button variant="outline" disabled={busyConfig || !selection.backend}
-                    onClick={async () => {
-                      saveProfile.reset();
-                      try {
-                        await resetProfile.mutateAsync(selection);
-                        change({ offloadMode: undefined, optionOverrides: undefined, removedDefaults: undefined });
-                      } catch { /* Inline feedback retains the server error. */ }
-                    }}>{resetProfile.isPending ? 'Resetting…' : 'Reset default'}</Button>
-                  <Button variant="ghost" disabled={busy || profileBusy} onClick={() => {
-                    discardNewRunner();
-                    setFilter('');
-                    setInlineError(undefined);
-                    setDismissedPlanError(undefined);
-                    setSkippedPort(undefined);
-                    launchMutation.reset();
-                    saveProfile.reset();
-                    resetProfile.reset();
-                    recoveryMutation.reset();
-                  }}>Discard</Button>
+                {!!variant?.devices.length && (
+                  <SelectField label="Device" value={selection.device} title={activeDevice?.description} disabled={busyConfig} onChange={(device) => change({
+                    offloadMode: undefined, optionOverrides: undefined, removedDefaults: undefined, device,
+                  })} options={[
+                    ...(selection.device && !variant.devices.some((item) => (item.target || item.id) === selection.device)
+                      ? [{ value: selection.device, label: `${selection.device} · unavailable`, disabled: true }] : []),
+                    ...variant.devices.map((device) => ({ value: device.target || device.id, disabled: !device.verified, title: device.description,
+                      label: `${device.description?.replace(/\s*\([^)]* MiB[^)]*\)$/, '') || device.id} · ${device.verified ? 'verified' : 'unverified'}` })),
+                  ]} />
+                )}
+                <SelectField label="Offload" value={selection.offloadMode} disabled={busyConfig}
+                  onChange={(offloadMode) => change({ offloadMode })}
+                  options={[{ value: 'fit-to-memory', label: 'Fit to memory' }, { value: 'offload-all', label: 'Offload all' }]} />
+                <Field>
+                  <FieldLabel htmlFor="new-runner-port">Port</FieldLabel>
+                  <Input id="new-runner-port" type={selection.portAuto ? 'text' : 'number'} min="1" max="65535"
+                    value={selection.portAuto ? 'Automatic' : selection.port || ''} disabled={busyConfig || selection.portAuto}
+                    onChange={(event) => change({ port: event.currentTarget.valueAsNumber || 0 }, 300)} />
+                  <label className="flex items-center gap-2">
+                    <Checkbox className="size-[13px]" disabled={busyConfig} checked={selection.portAuto}
+                      onCheckedChange={(portAuto) => change({ portAuto })} />
+                    Choose an available port automatically
+                  </label>
+                </Field>
+              </FieldGroup>
+              <div className="grid gap-2">
+                <span className="text-secondary-text">{runtime?.installed ? 'Runtime installed.' : 'Runtime is not installed.'}</span>
+                {selectedPackage && <SelectField label="Runtime package" value={selectedPackage.key} disabled={busyConfig}
+                  options={runtimeCandidates.map((item) => ({
+                    value: item.key,
+                    label: `${item.label || item.backend || item.key}${item.installed ? ' · installed' : ''}${item.recommended ? ' · recommended' : ''}`,
+                  }))}
+                  onChange={setPackageKey} />}
+                {candidates.map((item) => (
+                  <div key={item.key} hidden={item.key !== selectedPackage?.key}>
+                    <TaskButton api={api} object={item.label || discovery.runtimes.find(({ id }) => id === item.kind)?.label || item.kind}
+                      taskIdentity={{ statePath: runtimeTaskPath(item.key), kind: 'runtimeInstall' }}
+                      alreadyAvailable={item.installed}
+                      start={() => installRuntime(api, item.key)} variant="outline" size="sm"
+                      failureMessage="The runtime could not be installed." outputSource={operationLogSource('runtime', item.key)}
+                      disabled={busyConfig || !!item.unavailableReason || !!item.missingPrerequisites?.length}>
+                      Install
+                    </TaskButton>
+                  </div>
+                ))}
+                {selectedPackage && (!runtimeCheckError || runtimeCheckError !== selectedPackage.unavailableReason) &&
+                  (selectedPackage.unavailableReason || !!selectedPackage.missingPrerequisites?.length) &&
+                  <span className="text-secondary-text">
+                    {selectedPackage.unavailableReason || selectedPackage.missingPrerequisites?.join(', ')}
+                  </span>}
+                {!runtime?.installed && runtimeQuery.isSuccess && !selectedPackage &&
+                  <span className="text-secondary-text">No package is available for this runtime.</span>}
+              </div>
+              {selectedPackage && runtimeCheckError && <InlineError message={`${selectedPackage.kind === 'litert' ? 'LiteRT-LM' : selectedPackage.label} did not pass its check.`}
+                detail={runtimeCheckError} outputSource={operationLogSource('runtime', selectedPackage.key)} />}
+              {variant?.error && <InlineError message="The selected variant did not pass its check." detail={variant.error} />}
+              <AdvancedOptions options={options} selection={selection} filter={filter} onFilter={setFilter}
+                onChange={change} disabled={busyConfig} open={advancedOpen} onOpenChange={setAdvancedOpen} />
+            </section>
+            <section aria-labelledby="new-runner-review" className="glass-card grid min-w-0 gap-3 rounded-lg p-4">
+              <h2 id="new-runner-review" className="font-display text-lg font-medium">Review</h2>
+              {!busy && planning.pending && <p role="status" className="text-secondary-text">Preparing launch plan…</p>}
+              {!busy && !plannedSelection && <p className="text-secondary-text">
+                {!model ? 'Choose a model.' : model.state !== 'present' ? 'Download the selected model.' :
+                  !runtime?.installed ? 'Install the selected runtime.' :
+                  !backends.some(({ backend }) => backend === selection.backend) ? 'Choose a backend.' :
+                  selection.runtime === 'llamacpp' && (!variant || !launchVariantReady(variant)) ? 'Choose a ready runtime variant.' :
+                  variant && !launchVariantReady(variant, selection.device) ? 'Choose a verified device.' :
+                  !selection.portAuto && (selection.port < 1 || selection.port > 65535 || !Number.isInteger(selection.port))
+                    ? 'Enter a whole port number from 1 to 65535.' : 'Waiting for launch discovery.'}
+              </p>}
+              {plan?.displayCommand && <div className="grid gap-2 rounded-md border bg-muted p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-medium">Exact command</h3>
+                  <Button variant="outline" size="sm" onClick={() => void copyCommand()}>Copy</Button>
                 </div>
-              </section>
-            </div>
-          )}
-          {!activeTask && <div className="mt-4 flex justify-end">
-            <SheetClose render={<Button variant="outline" />}>Cancel</SheetClose>
-          </div>}
+                <code className="break-all text-xs">{plan.displayCommand}</code>
+              </div>}
+              {(verificationWarning || !!plan?.warnings.length) && <ul aria-label="Plan warnings" className="list-disc space-y-1 pl-4 text-warning">
+                {verificationWarning && <li><strong>Unverified.</strong> {verificationWarning}</li>}
+                {plan?.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+              </ul>}
+              {!!plan?.blockers.length && <ul aria-label="Plan blockers" className="list-disc space-y-1 pl-4 text-destructive">
+                {plan.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}
+              </ul>}
+              {showRecovery && <div className="grid gap-2 rounded-md border p-3" aria-label="Busy port">
+                <p>Port {blockedPort} is occupied.</p>
+                {recovery?.reason && <p className="text-secondary-text">{recovery.reason}</p>}
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" size="sm"
+                    disabled={busyConfig || !recovery?.killable || !recovery.confirmationId || recovery.confirmationId === staleRecoveryId}
+                    onClick={() => {
+                      if (recovery?.confirmationId) freePort(recovery.confirmationId);
+                    }}>Free the port</Button>
+                  <Button variant="outline" size="sm" disabled={busyConfig} onClick={chooseAnotherPort}>Use another port</Button>
+                </div>
+              </div>}
+              <InlineError message={recoverError} onDismiss={recoveryMutation.reset} />
+              {planning.error && <div className="flex flex-wrap items-center gap-2">
+                <InlineError message={dismissedPlanError === planning.error ? undefined : planning.error}
+                  onDismiss={() => setDismissedPlanError(planning.error)} />
+                <Button variant="outline" size="sm" onClick={() => {
+                  setDismissedPlanError(undefined);
+                  planning.refresh();
+                }}>Retry plan</Button>
+              </div>}
+              {route?.automatic ? <p>This runner becomes the {runnerRoleLabel(selection.role)} route when it is ready.</p> : route && (
+                <label className="flex items-center gap-2">
+                  <Checkbox className="size-[13px]" checked={route.checked} disabled={busyConfig}
+                    onCheckedChange={(checked) => useNewRunnerDraft.setState({ route: checked })} />
+                  Route {runnerRoleLabel(selection.role)} to this runner
+                </label>
+              )}
+              {activeTask && <div aria-label="Launch task" className="flex flex-wrap items-center gap-2" aria-live="polite">
+                <TaskProgress percent={task.percent} message={task.message || 'Starting…'} />
+                {task.state !== 'completed' && <Button variant="outline" size="sm" onClick={task.cancel} disabled={task.cancelling}>
+                  {task.cancelling ? 'Cancelling…' : 'Cancel'}
+                </Button>}
+              </div>}
+              <InlineError message={inlineError} onDismiss={() => setInlineError(undefined)} />
+              <InlineError message={task.error} onDismiss={task.dismissError} />
+              <InlineError message={profileError} onDismiss={() => { saveProfile.reset(); resetProfile.reset(); }} />
+              <div className="flex flex-wrap gap-2">
+                <Button disabled={busyConfig || !readyPlan || !route} onClick={() => void submitLaunch()}>
+                  {busy ? 'Launching…' : 'Launch'}
+                </Button>
+                <Button variant="outline" disabled={busyConfig || !plannedSelection}
+                  onClick={() => { resetProfile.reset(); saveProfile.mutate(selection); }}>
+                  {saveProfile.isPending ? 'Saving…' : 'Save as default'}
+                </Button>
+                <Button variant="outline" disabled={busyConfig || !selection.backend}
+                  onClick={async () => {
+                    saveProfile.reset();
+                    try {
+                      await resetProfile.mutateAsync(selection);
+                      change({ offloadMode: undefined, optionOverrides: undefined, removedDefaults: undefined });
+                    } catch { /* Inline feedback retains the server error. */ }
+                  }}>{resetProfile.isPending ? 'Resetting…' : 'Reset default'}</Button>
+                <Button variant="ghost" disabled={busy || profileBusy} onClick={() => {
+                  resetDraftState();
+                  returnFromNewRunner();
+                }}>Discard</Button>
+              </div>
+            </section>
+          </div>
         </div>
-      </SheetContent>
-    </Sheet>
+      )}
+    </section>
   );
 }

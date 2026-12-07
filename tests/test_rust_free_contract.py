@@ -25,8 +25,8 @@ class RustFreeContractTests(unittest.TestCase):
         self.assertIsNotNone(rust_free.violations(Path("web/src/App.tsx"), 'import { invoke } from "@tauri-apps/api/core"'))
 
     def test_live_toolchain_commands_are_rejected(self):
-        self.assertIsNotNone(rust_free.violations(Path("install.sh"), "cargo build --release"))
-        self.assertIsNone(rust_free.violations(Path("install.sh"), "# cargo was removed"))
+        self.assertIsNotNone(rust_free.violations(Path("build-all.sh"), "cargo build --release"))
+        self.assertIsNone(rust_free.violations(Path("build-all.sh"), "# cargo was removed"))
 
     def test_history_and_rust_built_tools_are_allowed(self):
         self.assertIsNone(rust_free.violations(Path("docs/history.md"), "cargo test; @tauri-apps/api"))

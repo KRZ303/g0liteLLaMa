@@ -8,6 +8,7 @@ import { readBenchmark } from '@/features/benchmarks/benchmarks';
 import { readRuntimeInventory, resourceTaskActive, type HostConfiguration } from '@/features/resources/resources';
 import { parseChatState, type ChatState } from '@/features/chat/chat';
 import {
+  MAX_WORKSPACE_COLLECTION_BYTES,
   modelsProjection,
   readinessProjection,
   runnerProjection,
@@ -122,7 +123,9 @@ function selectedRunnerRoutes(registry: unknown) {
 }
 
 async function readTaskState(api: ApiClient, signal: AbortSignal) {
-  const state = await api.request<Record<string, unknown>>(`${prefix}${paths.tasks}`, { signal });
+  const state = await api.request<Record<string, unknown>>(`${prefix}${paths.tasks}`, {
+    signal, maxResponseBytes: MAX_WORKSPACE_COLLECTION_BYTES,
+  });
   const revision = state?.revision;
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
     throw new Error('The core returned an invalid state revision.');
@@ -163,9 +166,20 @@ export function createQueries(api: ApiClient) {
       },
     }),
     models: query('models', async (signal) => {
-      const payload = await get<Record<string, unknown>>('models', signal);
+      const payload = await api.request<Record<string, unknown>>(`${prefix}${paths.models}`, {
+        signal, maxResponseBytes: MAX_WORKSPACE_COLLECTION_BYTES,
+      });
       const ids = payload?.defaultSetupModelIDs;
-      return { models: modelsProjection(payload), defaultSetupModelIDs: Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [] };
+      const models = modelsProjection(payload);
+      return {
+        models,
+        inventory: Array.isArray(payload.inventory)
+          ? modelsProjection({ models: payload.inventory }) : models.filter(({ state }) => state === 'present'),
+        suggestions: Array.isArray(payload.suggestions) ? modelsProjection({ models: payload.suggestions }) : models,
+        modelFolder: typeof payload.modelFolder === 'string' ? payload.modelFolder : undefined,
+        inventoryError: typeof payload.inventoryError === 'string' ? payload.inventoryError : undefined,
+        defaultSetupModelIDs: Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [],
+      };
     }),
     runtimeInstalls: query('runtime-installs', (signal) => readRuntimeInventory(api, signal)),
     readiness: query('readiness', async (signal) => readinessProjection(await get('readiness', signal))),

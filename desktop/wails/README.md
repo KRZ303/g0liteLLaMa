@@ -45,8 +45,9 @@ GOWORK=off go build -o bin/g0litellama-desktop .
 G0LITELLAMA_DESKTOP_DEV=1 ./bin/g0litellama-desktop
 ```
 
-Or run the whole dev loop from the repository root with `bun run desktop:dev`.
-It includes Vite and does not require an existing `web/dist`.
+From the repository root, run `./run-desktop.sh` on macOS or
+`.\run-desktop.ps1` on Windows. The script starts Vite and uses the debug
+executable in `dist/debug/`. If the executable is missing, the script builds it.
 
 The shell passes `http://127.0.0.1:5173` as the core's development origin and
 loads that origin. Start Vite with

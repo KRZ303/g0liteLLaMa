@@ -1,5 +1,5 @@
 import { ApiError, type ApiClient } from '../../lib/api';
-import { readinessProjection, type BackendReadinessReport } from '../../lib/workspace';
+import { MAX_WORKSPACE_COLLECTION_BYTES, readinessProjection, type BackendReadinessReport } from '../../lib/workspace';
 
 export type LaunchRole = 'main' | 'embedding' | 'reranking' | 'decision';
 
@@ -156,7 +156,9 @@ export function createLaunchAPI(client: ApiClient): LaunchAPI {
     body: JSON.stringify(body),
   });
   const discover = async (signal?: AbortSignal) => normalizeDiscovery(
-    (await client.request<{ discovery: LaunchDiscovery }>('/g0litellama/v1/launch/discovery', { signal })).discovery,
+    (await client.request<{ discovery: LaunchDiscovery }>('/g0litellama/v1/launch/discovery', {
+      signal, maxResponseBytes: MAX_WORKSPACE_COLLECTION_BYTES,
+    })).discovery,
   );
   return {
     discover,

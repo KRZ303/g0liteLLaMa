@@ -53,8 +53,15 @@ Changing the password ends browser login sessions. The desktop window keeps its 
 
 ## Native commands
 
-The page cannot use Wails bindings or shell IPC, because it is served by the
-core origin. Native commands are therefore ordinary authenticated core routes.
+The app draws the title bar and the border around the entire desktop window. The title bar spans the rail and workspace.
+The shell handles window movement, resizing, minimizing, maximizing, restoring, and closing.
+The shell keeps the system frame until the page confirms it has drawn its controls.
+Close hides the window and keeps the core running. The tray can show it again.
+Window controls send messages from the main webview to the shell. The shell checks the source against its loopback origin.
+On Windows 11, press Win+Z for Snap Layouts. The custom maximize button handles maximize and restore.
+On macOS, double-clicking the title area follows the system preference. Control+Command+F toggles full screen.
+
+Folder selection and application quit use authenticated HTTP routes.
 The core registers them in desktop mode with a `NativeHost`. The headless
 core returns `404` for both routes. In a browser, type paths in Settings, Storage.
 The Wails app offers Choose and Quit.
@@ -104,6 +111,12 @@ objects; they do not fail the build.
 
 ## Run
 
+Run `./run-release-desktop.sh` on macOS or `.\run-release-desktop.ps1` in
+Windows PowerShell from the repository root. The script opens the staged app
+under `dist/` and builds it if missing.
+
+To run the production shell from source on macOS, use Go.
+
 ```bash
 cd desktop/wails
 GOWORK=off go run -tags production,webassets .
@@ -134,12 +147,13 @@ The shell passes `#g0token=<token>` on the development origin too, so the
 session handoff is identical in both modes.
 
 **Development origin.** Both development and production use `127.0.0.1:9379`.
-The fixed port gives Vite and OpenAI API clients a stable address. `./desktop.sh` (also
-`bun run desktop:dev`) builds the shell, starts Vite with
-`VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379`, and launches the shell with
-`G0LITELLAMA_DESKTOP_DEV=1`. The page keeps hot reload, receives the same
-session token through the fragment, and reaches the native commands, because
-the core allows the Vite origin and answers its preflight.
+The fixed port gives Vite and OpenAI API clients a stable address. From the
+repository root, run `./run-desktop.sh` on macOS or `.\run-desktop.ps1` on Windows.
+The script uses the executable in `dist/debug/` and builds it if missing.
+It starts Vite with `VITE_G0LITELLAMA_ORIGIN=http://127.0.0.1:9379` and launches
+the shell with `G0LITELLAMA_DESKTOP_DEV=1`. The page keeps hot reload and
+receives the same session token through the fragment. The core allows the
+Vite origin and answers its preflight so the page can reach native commands.
 
 To run the pieces by hand:
 
@@ -192,17 +206,20 @@ on Windows. `g0litellama --desktop` resolves it in this order:
 
 The launcher starts the companion and exits without waiting for it.
 
-Build an unsigned desktop bundle on macOS or Windows:
+Run the macOS scripts from the repository root. Choose the action you need.
 
 ```bash
-scripts/build-desktop.sh dist aarch64-apple-darwin
-./desktop-build.sh                    # same builder, dist/ and the host target
-./desktop-install.sh                  # copy the .app to /Applications
-./desktop-release.sh                  # install, then open
+./build-release-desktop.sh     # Stage an unsigned bundle under dist/.
+./install-desktop.sh           # Build and copy the app to /Applications.
+./install-and-run-desktop.sh   # Install and open the app.
 ```
 
+Run the Windows scripts from the repository root in PowerShell.
+
 ```powershell
-.\scripts\build-desktop.ps1 -OutDir dist -Target x86_64-pc-windows-msvc
+.\build-release-desktop.ps1     # Stage an unsigned bundle under dist/.
+.\install-desktop.ps1           # Build and copy the app to %LOCALAPPDATA%.
+.\install-and-run-desktop.ps1   # Install and open the app.
 ```
 
 macOS produces `dist/desktop-<target>/g0liteLLaMa.app` with both executables,

@@ -87,12 +87,14 @@ func TestRuntimeInstallerListKeepsCandidatesWhenHardwareDetectionFails(t *testin
 func TestRuntimeInstallerInstallRouteReturnsCancellableTask(t *testing.T) {
 	bus := store.NewCommandBus(store.AppState{})
 	installer := newBlockingRuntimeInstaller()
-	handler := New(Options{
+	server := New(Options{
 		CommandBus:        bus,
 		RuntimeInstaller:  installer,
 		RunnerController:  &taskActionRunnerController{},
 		RuntimeController: nil,
-	}).Handler()
+	})
+	t.Cleanup(server.Close)
+	handler := server.Handler()
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/g0litellama/v1/runtime-installs/macos-arm64/install", bytes.NewReader([]byte(`{}`)))
@@ -110,7 +112,20 @@ func TestRuntimeInstallerInstallRouteReturnsCancellableTask(t *testing.T) {
 	if resp.TaskID == "" {
 		t.Fatal("taskId empty")
 	}
-	waitForTaskStatus(t, bus, resp.TaskID, store.TaskRunning)
+	select {
+	case <-installer.reported:
+	case <-time.After(5 * time.Second):
+		t.Fatal("installer did not report progress")
+	}
+	progressRec := httptest.NewRecorder()
+	handler.ServeHTTP(progressRec, httptest.NewRequest(http.MethodGet, "/g0litellama/v1/tasks/"+resp.TaskID, nil))
+	var running store.Task
+	if err := json.NewDecoder(progressRec.Body).Decode(&running); err != nil {
+		t.Fatal(err)
+	}
+	if progressRec.Code != http.StatusOK || running.Progress.Percent != 25 || running.Progress.Message != "Downloading llama.zip · 4 bytes / 16 bytes" {
+		t.Fatalf("progress status = %d, task = %+v", progressRec.Code, running)
+	}
 	duplicate := httptest.NewRecorder()
 	handler.ServeHTTP(duplicate, httptest.NewRequest(http.MethodPost, "/g0litellama/v1/runtime-installs/macos-arm64/install", nil))
 	if duplicate.Code != http.StatusConflict {
@@ -221,10 +236,11 @@ func (f *fakeRuntimeInstaller) Delete(_ context.Context, key string) error {
 
 type blockingRuntimeInstaller struct {
 	cancelled chan struct{}
+	reported  chan struct{}
 }
 
 func newBlockingRuntimeInstaller() *blockingRuntimeInstaller {
-	return &blockingRuntimeInstaller{cancelled: make(chan struct{})}
+	return &blockingRuntimeInstaller{cancelled: make(chan struct{}), reported: make(chan struct{})}
 }
 
 func (b *blockingRuntimeInstaller) UVState() string { return "first-install" }
@@ -237,6 +253,12 @@ func (b *blockingRuntimeInstaller) Install(ctx context.Context, key string) (run
 	<-ctx.Done()
 	close(b.cancelled)
 	return runtimeinstaller.Candidate{}, ctx.Err()
+}
+
+func (b *blockingRuntimeInstaller) InstallWithProgress(ctx context.Context, key string, report func(runtimeinstaller.InstallProgress)) (runtimeinstaller.Candidate, error) {
+	report(runtimeinstaller.InstallProgress{Percent: 25, Message: "Downloading llama.zip · 4 bytes / 16 bytes"})
+	close(b.reported)
+	return b.Install(ctx, key)
 }
 
 func (b *blockingRuntimeInstaller) Select(context.Context, string) (runtimeinstaller.Candidate, error) {

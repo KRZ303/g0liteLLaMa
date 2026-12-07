@@ -455,7 +455,7 @@ func rejectSetupScript(command []string) error {
 	}
 	name := strings.ToLower(filepath.Base(command[0]))
 	switch name {
-	case "install.sh", "install.ps1", "configure.sh", "configure.ps1":
+	case "build-all.sh", "build-all.ps1", "install.sh", "install.ps1", "configure.sh", "configure.ps1":
 		return fmt.Errorf("release backend probes cannot invoke repo setup scripts")
 	default:
 		return nil

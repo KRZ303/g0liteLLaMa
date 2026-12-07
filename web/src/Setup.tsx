@@ -14,7 +14,8 @@ import { ApiError, type ApiClient } from '@/lib/api/client';
 import type { Runner, Task } from '@/lib/workspace';
 import { feedbackError, InlineError, TaskProgress, trackTaskNotice, useFeedbackMutation } from './feedback';
 import { LibraryQueryError, useLibraryTask } from './LibraryFeedback';
-import { openPreparedNewRunner } from './new-runner-draft';
+import { prepareNewRunnerFromSelection } from './new-runner-draft';
+import { useOpenNewRunner } from './new-runner-navigation';
 import { createQueries } from './queries';
 import { SectionHeading } from './SectionHeading';
 import { activeMainStart, setupInstallDecision, setupLaunchDecision, setupLaunchProblem, setupLaunchTask, setupRunnerChoice, setupState } from './setup-decisions';
@@ -26,6 +27,7 @@ function installOutputSource(item: RecommendedItem) {
 }
 
 export function Setup({ api, tasks, runners, ready }: { api: ApiClient; tasks: readonly Task[]; runners?: Runner[]; ready: boolean }) {
+  const openNewRunner = useOpenNewRunner();
   const queries = createQueries(api);
   const inventory = useQuery({ ...queries.runtimeInstalls, enabled: false });
   const models = useQuery({ ...queries.models, enabled: false });
@@ -77,7 +79,13 @@ export function Setup({ api, tasks, runners, ready }: { api: ApiClient; tasks: r
       <LibraryQueryError error={discovery.error} message="Launch choices could not be loaded." retry={discovery.refetch} />
       <SetupLaunch api={api} choice={choice} tasks={tasks} runners={runners ?? []} runnerDone={runnerStep.done}
         discovery={discovery.data} onChange={(selection) => {
-        if (discovery.data) openPreparedNewRunner(selection, discovery.data, models.data?.models ?? [], candidates ?? []);
+        if (!discovery.data) return;
+        if (selection) {
+          prepareNewRunnerFromSelection(selection, discovery.data, models.data?.models ?? [], candidates ?? []);
+          openNewRunner();
+        } else {
+          openNewRunner({ role: 'main' });
+        }
       }} />
     </SetupStep>
     <SetupStep title="3. First message" done={runnerStep.done}>
@@ -167,7 +175,7 @@ function InstallRow({ item, row, task, start, unavailableReason, size, version }
         detail={failure} onDismiss={() => setDismissed(failure)}
         outputSource={row.state === 'Failed' && task?.status !== 'cancelled' ? installOutputSource(item) : undefined} />}
     </div>
-    {row.state === 'Running' ? <TaskProgress percent={task?.progress?.percent} message={task?.progress?.message ?? 'Starting…'} />
+    {row.state === 'Running' ? <TaskProgress percent={task?.progress?.indeterminate ? undefined : task?.progress?.percent} message={task?.progress?.message ?? 'Starting…'} />
       : <span className={row.state === 'Installed' ? 'text-success' : 'text-secondary-text'}>{row.state}</span>}
     {row.state === 'Failed' && !unavailableReason && <Button size="sm" variant="outline" aria-label={`Retry ${item.label}`}
       onClick={() => { setDismissed(undefined); start(item); }}>Retry</Button>}
@@ -186,7 +194,7 @@ function launchReceipt(modelId: string, taskId?: string) {
 
 function SetupLaunch({ api, choice: { model, installed, selection }, tasks, runners, runnerDone, discovery, onChange }: {
   api: ApiClient; choice: ReturnType<typeof setupRunnerChoice>; tasks: readonly Task[]; runners: readonly Runner[]; runnerDone: boolean; discovery?: LaunchDiscovery;
-  onChange: (selection: LaunchSelection) => void;
+  onChange: (selection?: LaunchSelection) => void;
 }) {
   const launch = useFeedbackMutation({
     mutationKey: ['setup-launch'],
@@ -208,18 +216,19 @@ function SetupLaunch({ api, choice: { model, installed, selection }, tasks, runn
   const { busy, canLaunch, failure } = setupLaunchDecision({
     discovery, selection, runnerDone, mainStarting: activeMainStart(tasks, runners), pending: launch.isPending, task, requestError: launch.error,
   });
+  const modelName = model?.filename || model?.id;
   return <>
     <p className="text-secondary-text">
-      {selection ? [selection.modelId, selection.runtime === 'litert' ? 'LiteRT-LM' : 'llama.cpp',
+      {selection ? [modelName, selection.runtime === 'litert' ? 'LiteRT-LM' : 'llama.cpp',
         selection.backend || 'No launchable backend'].join(' · ')
-        : model ? installed ? model.id : `${model.id} needs its runtime.`
-          : 'A default Main model is required.'}
+        : modelName ? installed ? modelName : `${modelName} needs its runtime.`
+          : 'Choose a compatible Main model.'}
     </p>
     <div className="flex items-center gap-2">
       <Button disabled={!canLaunch}
         onClick={() => { if (selection) { setDismissed(undefined); launch.mutate(selection); } }}>Launch</Button>
-      <Button variant="outline" disabled={!selection || busy}
-        onClick={() => { if (selection) onChange(selection); }}>Change</Button>
+      <Button variant="outline" disabled={!discovery || busy}
+        onClick={() => onChange(selection)}>Change</Button>
     </div>
     {busy && <TaskProgress percent={task.percent} message={task.message ?? 'Starting…'} />}
     <InlineError message={failure === dismissed ? undefined : failure} onDismiss={() => setDismissed(failure)} />

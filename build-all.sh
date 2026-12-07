@@ -5,8 +5,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$repo_root"
 
 # Release target set, kept in step with scripts/build-release.sh. A platform
-# outside this list has no artifact, so the install must refuse here rather
-# than run every later step and exit 0 with nothing to launch.
+# outside this list has no artifact, so refuse before running the build.
 supported_targets="darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64"
 
 host_goos() {
@@ -42,7 +41,7 @@ require_supported_platform() {
 
   printf 'g0liteLLaMa has no release artifact for %s.\n' "$target" >&2
   printf 'Supported targets: %s\n' "$supported_targets" >&2
-  printf 'Nothing was installed.\n' >&2
+  printf 'No artifacts were built.\n' >&2
   exit 1
 }
 
@@ -106,20 +105,13 @@ if ! command -v go >/dev/null 2>&1; then
   esac
 fi
 
-case "$(host_goos)" in
-  darwin)
-    "$repo_root/scripts/build-release.sh" "$repo_root/dist"
-    "$repo_root/desktop-build.sh"
-    ;;
-  linux) "$repo_root/scripts/build-release.sh" "$repo_root/dist" ;;
-  windows) "$repo_root/desktop-build.sh" ;;
-esac
+"$repo_root/scripts/build-release.sh" "$repo_root/dist"
 
 case "$(host_goos)" in
+  darwin|windows) "$repo_root/build-release-desktop.sh" ;;
   linux)
-    printf '%s\n' './launch-g0litellama.sh setup' './launch-g0litellama.sh -launch-runtime=false'
+    binary="./dist/g0litellama-linux-$(host_goarch)/g0litellama"
+    printf '%s setup\n%s -launch-runtime=false\n' "$binary" "$binary"
     printf 'Open http://127.0.0.1:9379/ in your browser.\n'
     ;;
-  darwin) printf '%s\n' './launch-g0litellama.sh' ;;
-  windows) printf '%s\n' '.\launch-g0litellama.ps1' ;;
 esac

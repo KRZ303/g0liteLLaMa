@@ -296,7 +296,7 @@ export function useTaskProgress(id: string | undefined, api: ApiClient, identity
     task,
     taskMissing,
     state: task?.status,
-    percent: task?.progress?.percent,
+    percent: task?.progress?.indeterminate ? undefined : task?.progress?.percent,
     message: task?.error ?? task?.progress?.message ?? task?.summary,
     ...useTaskCancellation(id, api, task ?? identity),
   };
@@ -313,7 +313,7 @@ export function TaskProgress({ percent, message }: { percent?: number; message?:
         value={value}
       />
       {(value !== undefined || message) && (
-        <span className="text-xs text-muted-foreground">{value === undefined ? '' : `${Math.round(value)}%`}{value !== undefined && message ? ' · ' : ''}{message}</span>
+        <span className="text-xs wrap-anywhere text-muted-foreground">{value === undefined ? '' : `${Math.round(value)}%`}{value !== undefined && message ? ' · ' : ''}{message}</span>
       )}
     </div>
   );

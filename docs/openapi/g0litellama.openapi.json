@@ -181,26 +181,16 @@
       "post": {
         "summary": "Establish the desktop browser session",
         "description": "Registered only when a desktop session exists. The Wails shell posts Authorization: Bearer <session token> to establish an HttpOnly SameSite=Strict g0litellama_session cookie with a host-only Path=/ scope. Returns 204 and Cache-Control: no-store. Reloaded documents authenticate through the cookie. Missing, invalid, and closed tokens return 401 without cookies. Compatibility sessions retain the bounded legacy one-time capability exchange. This route is unavailable through WebSocket api.request.",
-        "security": [],
-        "parameters": [
-          {
-            "name": "Authorization",
-            "in": "header",
-            "required": false,
-            "description": "Bearer followed by the current desktop session token; compatibility sessions accept their bootstrap capability.",
-            "schema": {
-              "type": "string",
-              "maxLength": 4096
-            }
-          }
-        ],
+        "security": [{ "DesktopSessionBearer": [] }],
+        "x-desktop-only": true,
         "requestBody": {
           "required": false,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DesktopSessionRequest"
-              }
+              },
+              "example": {"capability": "LEGACY_BOOTSTRAP_CAPABILITY"}
             }
           }
         },
@@ -256,13 +246,15 @@
       },
       "post": {
         "summary": "Create the account from the desktop session",
+        "x-desktop-only": true,
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AccountCredentials"
-              }
+              },
+              "example": {"username": "operator", "password": "YOUR_PASSWORD"}
             }
           }
         },
@@ -302,7 +294,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AccountCredentials"
-              }
+              },
+              "example": {"username": "operator", "password": "YOUR_PASSWORD"}
             }
           }
         },
@@ -340,6 +333,7 @@
     "/g0litellama/v1/account/trusted-login": {
       "post": {
         "summary": "Create a peer-bound trusted operator session",
+        "x-trusted-peer-only": true,
         "description": "Available only when the service policy trusts the admitted direct TCP peer. Use the numeric listener IP and port, or localhost on a loopback listener. Forwarded addresses have no effect. HTTP only. Responses carry Cache-Control: no-store.",
         "security": [],
         "responses": {
@@ -354,6 +348,7 @@
     "/g0litellama/v1/account/logout": {
       "post": {
         "summary": "End the current login session",
+        "x-login-session-only": true,
         "responses": {
           "204": {
             "description": "Login session ended.",
@@ -385,7 +380,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AccountPasswordChange"
-              }
+              },
+              "example": {"currentPassword": "CURRENT_PASSWORD", "newPassword": "NEW_PASSWORD"}
             }
           }
         },
@@ -516,7 +512,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/HostConfigurationUpdate"
-              }
+              },
+              "example": {"modelFolder": "ABSOLUTE_MODEL_FOLDER"}
             }
           }
         },
@@ -601,12 +598,13 @@
     "/g0litellama/v1/backend-probes": {
       "post": {
         "summary": "Run release-owned backend probes",
-        "description": "Creates a cancellable backendProbe task. The desktop System actions explicitly request managed LiteRT CPU and GPU checks even when readiness is missing or stale, preserving the chosen markFailed value. Managed LiteRT probes verify the configured registry ID against the exact application-selected model file before inference and can create sealed capability evidence. Missing registrations are imported under that ID. Mismatched registrations are deleted and replaced under that ID. Successful probes retain the registration. Evidence expires after 24 hours, rechecks current executable and model digests, and clears after failed authoritative probes. Caller-supplied diagnostics, including the legacy probes alias, never create authoritative evidence. Each command has a two-minute default deadline.",
+        "description": "Creates a cancellable backendProbe task. The desktop System actions explicitly request managed LiteRT CPU and GPU checks even when readiness is missing or stale, preserving the chosen markFailed value. Managed LiteRT probes verify the configured registry ID against the exact application-selected model file before inference and can create sealed capability evidence. Missing registrations are imported under that ID. Mismatched registrations are deleted and replaced under that ID. Successful probes retain the registration. Evidence expires after 24 hours, rechecks current executable and model digests, and clears after failed authoritative probes. Caller-supplied diagnostics, including the legacy probes alias, never create authoritative evidence. Diagnostics reject the repository build-all and configure scripts, including legacy names. Each command has a two-minute default deadline.",
         "requestBody": {
           "required": false,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/BackendProbeRequest" }
+              "schema": { "$ref": "#/components/schemas/BackendProbeRequest" },
+              "example": {"managed": [{"runtime": "litert", "backend": "cpu"}]}
             }
           }
         },
@@ -623,7 +621,7 @@
       "patch": {
         "summary": "Apply one revisioned backend operator override",
         "description": "Validates a known runtime/backend pair and atomically enables, disables, or clears only its operator override. Probe and hardware evidence remain unchanged. Manual enable changes Launch visibility but is not proof that a backend works.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackendOverrideRequest" } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackendOverrideRequest" }, "example": {"runtime": "litert", "backend": "cpu", "action": "clear", "revision": 0} } } },
         "responses": {
           "200": { "description": "Override applied", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackendOverrideResult" } } } },
           "400": { "$ref": "#/components/responses/StructuredError" },
@@ -646,7 +644,7 @@
       "post": {
         "summary": "Start the built-in retrieval benchmark",
         "description": "Validates one exact managed, running runner whose health is healthy or transiently degraded, then creates one cancellable benchmark task. The supervisor remains authoritative: reaching its failure threshold makes the runner unavailable and ineligible. A LiteRT main reranking benchmark uses /v1/chat/completions with LiteRT-LM fields and accepts JSON integer indexes or digit-only decimal strings. A dedicated reranking benchmark uses /v1/rerank. Only one benchmark runs at a time. Embedding requests may choose plain or retrieval formatting. Retrieval requires a recognized or explicit model family. Partial rankings are never published as final metrics.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BenchmarkStartRequest" } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BenchmarkStartRequest" }, "example": {"runnerId": "RUNNER_ID", "role": "embedding", "format": "plain"} } } },
         "responses": {
           "202": { "description": "Benchmark task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
           "400": { "$ref": "#/components/responses/StructuredError" },
@@ -684,7 +682,7 @@
       "post": {
         "summary": "Create one opaque executable launch plan",
         "description": "Accepts one typed selection directly. The response explicitly projects safe runner fields and never serializes control.RunnerSpec. argv and displayCommand are the exact server-generated preview. A recovery candidate may be attached only after bounded inspection of the server-validated blockedPort.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchSelection" } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchSelection" }, "example": {"runtime": "litert", "backend": "cpu", "role": "main", "modelId": "gemma4-litert", "offloadMode": "fit-to-memory", "optionOverrides": {}, "portAuto": true} } } },
         "responses": {
           "200": { "description": "Launch plan", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchPlanEnvelope" } } } },
           "400": { "$ref": "#/components/responses/StructuredError" },
@@ -698,7 +696,7 @@
       "post": {
         "summary": "Consume a launch plan and start its exact cached runner",
         "description": "Accepts only planId. The opaque plan is single-use and freshly revalidated before its exact cached RunnerSpec enters CreateAndStartRunner.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchRequest" } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchRequest" }, "example": {"planId": "PLAN_ID"} } } },
         "responses": {
           "202": { "description": "Runner launch task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchMutation" } } } },
           "400": { "$ref": "#/components/responses/StructuredError" },
@@ -720,7 +718,7 @@
       },
       "post": {
         "summary": "Validate and save one launch profile",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchProfile" } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchProfile" }, "example": {"runtime": "litert", "backend": "cpu", "role": "main", "modelId": "gemma4-litert", "offloadMode": "fit-to-memory", "optionOverrides": {}} } } },
         "responses": {
           "200": { "description": "Saved profile with a concrete verified GPU device target", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchProfileEnvelope" } } } },
           "400": { "$ref": "#/components/responses/StructuredError" },
@@ -733,7 +731,7 @@
     "/g0litellama/v1/launch/profiles/reset": {
       "post": {
         "summary": "Reset one scoped launch profile",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchProfileKey" } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LaunchProfileKey" }, "example": {"runtime": "litert", "backend": "cpu", "role": "main"} } } },
         "responses": {
           "204": { "description": "Profile reset" },
           "400": { "$ref": "#/components/responses/StructuredError" },
@@ -774,11 +772,11 @@
     },
     "/g0litellama/v1/models": {
       "get": {
-        "summary": "Read local model catalog",
-        "description": "Returns the live catalog when configured so byte progress is current; otherwise falls back to the command-bus /g0litellama/v1/state/models projection.",
+        "summary": "Read local model inventory and suggestions",
+        "description": "Scans the effective model folder and returns inventory, built-in suggestions, and the compatible models projection. Download progress stays current. Without a configured model folder, the models projection can fall back to command-bus state.",
         "responses": {
           "200": {
-            "description": "Model catalog",
+            "description": "Model inventory and suggestions",
             "content": {
               "application/json": {
                 "schema": {
@@ -806,7 +804,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ModelDownloadRequest"
-              }
+              },
+              "example": {"id": "gemma4-litert"}
             }
           }
         },
@@ -842,6 +841,109 @@
         }
       }
     },
+    "/g0litellama/v1/models/huggingface/resolve": {
+      "post": {
+        "summary": "Resolve a Hugging Face model link",
+        "description": "Lists repository files at the resolved commit. Files retain their repository-relative paths. A direct file link also returns its selected path. Authentication uses HF_TOKEN or HUGGING_FACE_HUB_TOKEN from the core environment.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HuggingFaceResolveRequest"
+              },
+              "example": {
+                "url": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Repository files resolved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HuggingFaceResolveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "404": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "502": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
+    "/g0litellama/v1/models/huggingface/download": {
+      "post": {
+        "summary": "Download selected Hugging Face files",
+        "description": "Downloads selected files at the resolved commit through one cancellable modelDownload task. Installed files become visible in model inventory.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HuggingFaceDownloadRequest"
+              },
+              "example": {
+                "repo": "litert-community/gemma-4-E2B-it-litert-lm",
+                "revision": "2e12bfd869b2962984f97a1f2a26807316d534cc",
+                "paths": [
+                  "gemma-4-E2B-it.litertlm"
+                ],
+                "role": "main"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Model download task accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "405": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "409": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/StructuredError"
+          },
+          "503": {
+            "$ref": "#/components/responses/StructuredError"
+          }
+        }
+      }
+    },
     "/g0litellama/v1/models/delete": {
       "post": {
         "summary": "Delete confirmed catalog model files",
@@ -852,7 +954,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ModelDeleteRequest"
-              }
+              },
+              "example": {"ids": ["MODEL_ID"], "confirm": "DELETE MODELS"}
             }
           }
         },
@@ -885,7 +988,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/MaintenanceResetRequest"
-              }
+              },
+              "example": {"confirm": "RESET APP STATE"}
             }
           }
         },
@@ -956,7 +1060,7 @@
         "description": "Requires confirm=DELETE RUNTIME. Creates a cancellable runtimeDelete task. Delete is confined to the candidate target folder under litert-runtimes or llama-runtimes and clears .selected only when it points at that folder. Rejects active managed runners.",
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RuntimeDeleteRequest" } } }
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RuntimeDeleteRequest" }, "example": {"confirm": "DELETE RUNTIME"} } }
         },
         "responses": {
           "200": { "description": "Runtime delete task accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } },
@@ -997,7 +1101,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RunnerSpec"
-              }
+              },
+              "example": {"id": "example-runner", "runtime": "litert", "backend": "cpu", "role": "main", "modelId": "gemma4-litert", "port": 9481, "launch": false}
             }
           }
         },
@@ -1044,7 +1149,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RunnerPatch"
-              }
+              },
+              "example": {"restartPolicy": "never"}
             }
           }
         },
@@ -1121,7 +1227,8 @@
               "revision": { "type": "string", "minLength": 64, "maxLength": 64 },
               "definition": { "$ref": "#/components/schemas/ServiceRunnerDefinition" }
             }
-          } } }
+          },
+              "example": {"revision": "REVISION_FROM_GET", "definition": {"id": "example-runner", "runtime": "litert", "backend": "cpu", "role": "main", "modelId": "gemma4-litert", "port": 9481}} } }
         },
         "responses": {
           "200": { "description": "Saved.", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false } } } },
@@ -1157,7 +1264,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RunnerInferenceRequest"
-              }
+              },
+              "example": {"messages": [{"role": "user", "content": "Reply with a short greeting."}], "stream": false}
             }
           }
         },
@@ -1219,7 +1327,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RunnerInferenceRequest"
-              }
+              },
+              "example": {"input": "A short text to embed."}
             }
           }
         },
@@ -1276,7 +1385,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RerankRequest"
-              }
+              },
+              "example": {"query": "Where is Kyoto?", "documents": ["Kyoto is in Japan.", "Lisbon is in Portugal."], "top_n": 1}
             }
           }
         },
@@ -1323,7 +1433,7 @@
       "post": {
         "summary": "Run a System One decision against one exact managed decision runner",
         "description": "Requires an operator session and a managed, running decision runner whose health is healthy or transiently degraded. Uses the fixed upstream /v1/systemone path. If model is present, it must match this runner's model ID. Available over direct HTTP and the authenticated WebSocket tunnel.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SystemOneRequest" } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SystemOneRequest" }, "example": {"state": "The parcel arrived today.", "questions": {"delivered": {"type": "choice", "criteria": {"yes": "The parcel arrived.", "no": "The parcel has not arrived."}}}} } } },
         "responses": {
           "200": { "description": "Decision answers and token usage", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SystemOneResponse" } } } },
           "400": { "$ref": "#/components/responses/StructuredError" },
@@ -1482,7 +1592,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RunnerRouteRequest"
-              }
+              },
+              "example": {"role": "main"}
             }
           }
         },
@@ -1521,7 +1632,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/MultimodalRequest"
-              }
+              },
+              "example": {"runnerId": "RUNNER_ID", "prompt": "Reply with a short greeting."}
             }
           }
         },
@@ -1597,7 +1709,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ActionEnvelope"
-              }
+              },
+              "example": {"type": "task:cancel", "payload": {"taskId": "TASK_ID"}}
             }
           }
         },
@@ -1721,7 +1834,7 @@
     },
     "/g0litellama/v1/state/models": {
       "get": {
-        "summary": "Read model catalog state projection",
+        "summary": "Read model state projection",
         "responses": {
           "200": {
             "$ref": "#/components/responses/ModelCatalogResponse"
@@ -1786,7 +1899,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/NewChatSessionRequest"
-              }
+              },
+              "example": {"label": "API example"}
             }
           }
         },
@@ -1854,7 +1968,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ChatSessionPatchRequest"
-              }
+              },
+              "example": {"expectedRevision": 1, "label": "Updated API example"}
             }
           }
         },
@@ -1894,7 +2009,8 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ChatSessionDeleteRequest"
-              }
+              },
+              "example": {"expectedRevision": 1}
             }
           }
         },
@@ -1963,7 +2079,7 @@
         }
       }
     },
-    "/g0litellama/v1/tasks/{id}/cancel": { "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } ], "post": { "summary": "Cancel a task through the native action bus", "description": "Changes pending or running tasks to terminal cancelled and cancels registered work. Later completion or failure does not overwrite cancellation; missing or terminal tasks retain their state.", "requestBody": { "required": false, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaskCancelRequest" } } } }, "responses": { "200": { "description": "Committed task cancel action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/tasks/{id}": {
+    "/g0litellama/v1/tasks/{id}/cancel": { "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } ], "post": { "summary": "Cancel a task through the native action bus", "description": "Changes pending or running tasks to terminal cancelled and cancels registered work. Later completion or failure does not overwrite cancellation; missing or terminal tasks retain their state.", "requestBody": { "required": false, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaskCancelRequest" }, "example": {"message": "Cancelled from the API explorer."} } } }, "responses": { "200": { "description": "Committed task cancel action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/tasks/{id}": {
       "parameters": [
         {
           "name": "id",
@@ -1993,9 +2109,10 @@
         }
       }
     },
-    "/g0litellama/v1/settings": { "get": { "summary": "Read persisted app settings", "responses": { "200": { "description": "Settings", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Settings" } } } } } }, "patch": { "summary": "Update persisted app settings through the native action bus", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SettingsUpdateRequest" } } } }, "responses": { "200": { "description": "Committed settings update action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/ws": {
+    "/g0litellama/v1/settings": { "get": { "summary": "Read persisted app settings", "responses": { "200": { "description": "Settings", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Settings" } } } } } }, "patch": { "summary": "Update persisted app settings through the native action bus", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SettingsUpdateRequest" }, "example": {"chatDefaults": {"stream": true}} } } }, "responses": { "200": { "description": "Committed settings update action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActionResponse" } } } }, "400": { "$ref": "#/components/responses/StructuredError" }, "413": { "$ref": "#/components/responses/RequestTooLarge" }, "503": { "$ref": "#/components/responses/StructuredError" } } } }, "/g0litellama/v1/ws": {
       "get": {
         "summary": "WebSocket control and API tunnel",
+        "x-websocket-example": { "type": "status.get" },
         "description": "Upgrade endpoint. Client and server message shapes are documented in WebSocketClientMessage and WebSocketServerMessage. The hand-rolled protocol supports JSON text frames plus RFC 6455 close, ping, and pong control frames. Binary, continuation, extension, and fragmented frames are unsupported; client frames must be masked. Text frames are bounded to 16 MiB and control frames to 125 bytes; oversized text frames receive an error message `websocket frame is too large`. The server sends periodic ping frames, expects pong before the missed-pong deadline, and closes the connection plus cancels active api.request/runtime.start/runtime.restart work on a missed pong. Client ping frames receive matching pong frames. Supported native targets tunneled through api.request use the same request body caps as direct native HTTP requests; GET /g0litellama/v1/events/stream returns 501 structured JSON and GET /g0litellama/v1/ws cannot be tunneled. Concurrent api.request work is bounded per connection; overflow receives api.error `too many active api requests`. api.cancel cancels active api.request work and id-bearing compatibility runtime.start/runtime.restart work. The runtime.* messages are deprecated compatibility messages for the default LiteRT runtime; prefer runner routes for lifecycle control.",
         "responses": {
           "101": {
@@ -2015,6 +2132,236 @@
       "x-unauthorized-response": { "$ref": "#/components/responses/OpenAIUnauthorized" },
       "summary": "Transparent OpenAI-compatible proxy root",
       "description": "Selected runner receives the original request body. Each request resolves its runner once; route changes affect later requests. Transparent routes preserve upstream status, headers, and body. See the dedicated contracts for GET /v1/models, POST /v1/systemone, and the main-model rerank adapter. Local adapter errors use OpenAIError. Runner upstream base paths are preserved. 502 means proxy unavailable, invalid selected runner target, or invalid main-model ranking output."
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "summary": "Create chat completions",
+        "description": "Proxied to the active main runner.",
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "DesktopSessionBearer": []
+          },
+          {
+            "OpenAIAPIKeyBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "model": "MODEL_ID",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Reply with a short greeting."
+                  }
+                ],
+                "stream": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Runner response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OpenAIUnauthorized"
+          },
+          "501": {
+            "description": "No matching role route"
+          },
+          "502": {
+            "$ref": "#/components/responses/OpenAIGatewayError"
+          }
+        }
+      }
+    },
+    "/v1/completions": {
+      "post": {
+        "summary": "Create text completions",
+        "description": "Proxied to the active main runner.",
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "DesktopSessionBearer": []
+          },
+          {
+            "OpenAIAPIKeyBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "model": "MODEL_ID",
+                "prompt": "Today is",
+                "max_tokens": 16
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Runner response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OpenAIUnauthorized"
+          },
+          "501": {
+            "description": "No matching role route"
+          },
+          "502": {
+            "$ref": "#/components/responses/OpenAIGatewayError"
+          }
+        }
+      }
+    },
+    "/v1/responses": {
+      "post": {
+        "summary": "Create a response",
+        "description": "Proxied to the active main runner when supported upstream.",
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "DesktopSessionBearer": []
+          },
+          {
+            "OpenAIAPIKeyBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "model": "MODEL_ID",
+                "input": "Reply with a short greeting."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Runner response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OpenAIUnauthorized"
+          },
+          "501": {
+            "description": "No matching role route"
+          },
+          "502": {
+            "$ref": "#/components/responses/OpenAIGatewayError"
+          }
+        }
+      }
+    },
+    "/v1/embeddings": {
+      "post": {
+        "summary": "Create embeddings",
+        "description": "Proxied to the active embedding runner. Managed LiteRT embeddings use native or legacy core LiteRT serving as documented in x-g0litellama-litert-embedding. Canonical media uses x-g0litellama-media-embedding.",
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "DesktopSessionBearer": []
+          },
+          {
+            "OpenAIAPIKeyBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "model": "MODEL_ID",
+                "input": "A short text to embed."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Runner response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OpenAIUnauthorized"
+          },
+          "501": {
+            "description": "No matching role route"
+          },
+          "502": {
+            "$ref": "#/components/responses/OpenAIGatewayError"
+          }
+        }
+      }
     },
     "/v1/models": {
       "get": {
@@ -2047,7 +2394,8 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/RerankRequest" }
+              "schema": { "$ref": "#/components/schemas/RerankRequest" },
+              "example": {"query": "Where is Kyoto?", "documents": ["Kyoto is in Japan.", "Lisbon is in Portugal."], "top_n": 1}
             }
           }
         },
@@ -2093,7 +2441,7 @@
         "summary": "Run a System One decision using the selected slot or a named model",
         "security": [ { "SessionCookie": [] }, { "DesktopSessionBearer": [] }, { "OpenAIAPIKeyBearer": [] } ],
         "description": "Uses the selected Decision slot when model is omitted. An explicit model must match the model ID of an eligible managed decision runner. Unknown model IDs return 404 model_not_found. Multiple eligible matches return 409 model_ambiguous. An unavailable target returns 503 runner_unavailable. Calls use the same contract through the authenticated WebSocket tunnel.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SystemOneRequest" } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SystemOneRequest" }, "example": {"state": "The parcel arrived today.", "questions": {"delivered": {"type": "choice", "criteria": {"yes": "The parcel arrived.", "no": "The parcel has not arrived."}}}} } } },
         "responses": {
           "200": { "description": "Decision answers and token usage", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SystemOneResponse" } } } },
           "400": { "$ref": "#/components/responses/OpenAIGatewayError" },
@@ -3079,18 +3427,109 @@
           "defaultSetupModelIDs": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "Recommended setup model IDs in catalog order."
+            "description": "Recommended setup model IDs in suggestion order."
           },
           "models": {
             "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ModelEntry"
-            }
-          }
+            "description": "Compatibility projection of supported inventory and built-in suggestions.",
+            "items": { "$ref": "#/components/schemas/ModelEntry" }
+          },
+          "inventory": {
+            "type": "array",
+            "description": "Files under the effective model folder, including unsupported formats.",
+            "items": { "$ref": "#/components/schemas/ModelEntry" }
+          },
+          "suggestions": {
+            "type": "array",
+            "description": "Built-in downloads and their current state.",
+            "items": { "$ref": "#/components/schemas/ModelEntry" }
+          },
+          "modelFolder": { "type": "string", "description": "The effective model folder." },
+          "inventoryError": { "type": "string", "description": "An inventory scan could not read all files in the folder." }
         },
+        "required": ["models"]
+      },
+      "HuggingFaceResolveRequest": {
+        "type": "object",
         "required": [
-          "models"
-        ]
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      },
+      "HuggingFaceResolveResponse": {
+        "type": "object",
+        "required": [
+          "repo",
+          "revision",
+          "files"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "sizeBytes"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "sizeBytes": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "selectedPath": {
+            "type": "string"
+          }
+        }
+      },
+      "HuggingFaceDownloadRequest": {
+        "type": "object",
+        "required": [
+          "repo",
+          "revision",
+          "paths"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "main",
+              "embedding",
+              "reranking",
+              "decision"
+            ]
+          }
+        }
       },
       "ModelEntry": {
         "type": "object",
@@ -3108,6 +3547,18 @@
           "filename": {
             "type": "string"
           },
+          "relativePath": { "type": "string" },
+          "files": {
+            "type": "array",
+            "description": "The files in a grouped inventory entry.",
+            "items": {
+              "type": "object",
+              "required": ["relativePath", "sizeBytes"],
+              "properties": { "relativePath": { "type": "string" }, "sizeBytes": { "type": "integer" } }
+            }
+          },
+          "managed": { "type": "boolean", "description": "The file is eligible for managed file actions." },
+          "launchUnavailableReason": { "type": "string" },
           "targetPath": {
             "type": "string"
           },
@@ -3115,7 +3566,8 @@
             "type": "string",
             "enum": [
               "litert",
-              "llamacpp"
+              "llamacpp",
+              ""
             ]
           },
           "role": {
@@ -3124,7 +3576,8 @@
               "main",
               "embedding",
               "reranking",
-              "decision"
+              "decision",
+              ""
             ]
           },
           "variant": {
@@ -3135,7 +3588,7 @@
           },
           "source": {
             "type": "string",
-            "enum": [ "huggingface", "nextcloud" ]
+            "enum": [ "huggingface", "nextcloud", "local" ]
           },
           "state": {
             "type": "string",
@@ -4706,6 +5159,10 @@
             "properties": {
               "percent": {
                 "type": "number"
+              },
+              "indeterminate": {
+                "type": "boolean",
+                "description": "The current phase has no measurable total. Show activity without a percentage."
               },
               "completed": {
                 "type": "integer",

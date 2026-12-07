@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 
-& (Join-Path $PSScriptRoot "desktop-build.ps1")
+& (Join-Path $PSScriptRoot "build-release-desktop.ps1")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $Stage = Join-Path $PSScriptRoot "dist\desktop-x86_64-pc-windows-msvc\g0liteLLaMa"

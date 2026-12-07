@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -198,16 +199,25 @@ func TestInstallPinnedLlamaOpenVINOIncludesRuntimeDLLs(t *testing.T) {
 	})
 	llamaSum := sha256.Sum256(llama)
 	openVINOSum := sha256.Sum256(openvino)
+	firstProgress := make(chan struct{})
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/llama-b9999-bin-win-openvino-2026.2.1-x64.zip":
-			_, _ = w.Write(llama)
+			w.Header().Set("Content-Length", strconv.Itoa(len(llama)))
+			_, _ = w.Write(llama[:len(llama)/2])
+			w.(http.Flusher).Flush()
+			select {
+			case <-firstProgress:
+				_, _ = w.Write(llama[len(llama)/2:])
+			case <-r.Context().Done():
+			}
 		case "/pypi/openvino/2026.2.1/json":
 			fmt.Fprintf(w, `{"urls":[{"filename":"openvino-2026.2.1-cp311-cp311-win_amd64.whl","url":%q,"digests":{"sha256":%q}}]}`,
 				server.URL+"/openvino.whl", hex.EncodeToString(openVINOSum[:]))
 		case "/openvino.whl":
 			_, _ = w.Write(openvino)
+			w.(http.Flusher).Flush()
 		default:
 			http.NotFound(w, r)
 		}
@@ -227,7 +237,17 @@ func TestInstallPinnedLlamaOpenVINOIncludesRuntimeDLLs(t *testing.T) {
 		}},
 	})
 
-	candidate, err := installer.Install(context.Background(), "win-openvino-x64")
+	var updates []InstallProgress
+	var observedPartial bool
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	candidate, err := installer.InstallWithProgress(ctx, "win-openvino-x64", func(progress InstallProgress) {
+		updates = append(updates, progress)
+		if !observedPartial && strings.HasPrefix(progress.Message, "Downloading llama-") && progress.Percent > 0 && progress.Percent < 99 {
+			observedPartial = true
+			close(firstProgress)
+		}
+	})
 	if err != nil {
 		t.Fatalf("install pinned OpenVINO runtime: %v", err)
 	}
@@ -239,6 +259,55 @@ func TestInstallPinnedLlamaOpenVINOIncludesRuntimeDLLs(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(candidate.TargetFolder, "openvino")); !os.IsNotExist(err) {
 		t.Fatalf("Python wheel payload left behind: %v", err)
+	}
+	var observedUnknown bool
+	for _, update := range updates {
+		if update.Percent >= 100 {
+			t.Fatalf("premature completion: %+v", update)
+		}
+		if strings.HasPrefix(update.Message, "Downloading openvino.whl · ") && update.Indeterminate {
+			observedUnknown = true
+		}
+	}
+	if !observedPartial || !observedUnknown {
+		t.Fatalf("missing streaming progress: %+v", updates)
+	}
+	for _, phase := range []string{"Verifying llama-", "Extracting llama-", "Verifying openvino.whl", "Extracting openvino.whl", "Finalizing runtime installation"} {
+		observed := false
+		for _, update := range updates {
+			observed = observed || update.Indeterminate && strings.HasPrefix(update.Message, phase)
+		}
+		if !observed {
+			t.Fatalf("missing phase %q: %+v", phase, updates)
+		}
+	}
+}
+
+func TestCancelLlamaInstallWhileDownloading(t *testing.T) {
+	root := t.TempDir()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("partial archive"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	installer := New(Config{Root: root, GOOS: "windows", GOARCH: "amd64", Definitions: []Definition{{
+		Key: "win-cpu-x64", Kind: KindLlamaCPP, Backend: "cpu", Folder: "llama-win-cpu-x64", Archive: "zip",
+		PlatformOS: "windows", PlatformArch: "amd64", URL: server.URL + "/llama.zip",
+	}}})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := installer.InstallWithProgress(ctx, "win-cpu-x64", func(progress InstallProgress) {
+		if strings.HasPrefix(progress.Message, "Downloading llama.zip · ") {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("install error = %v, want context cancellation", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "llama-runtimes"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("cancelled install left files: %v, error: %v", entries, err)
 	}
 }
 
@@ -2115,7 +2184,7 @@ func TestExtractZipRejectsWriteThroughSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	budget := maxManagedExtractedBytes
-	if err := extractZip(archive, root, &budget); err == nil {
+	if err := extractZip(t.Context(), archive, root, &budget); err == nil {
 		t.Fatal("extractZip accepted write through symlink")
 	}
 }
@@ -2133,7 +2202,7 @@ func TestExtractZipRejectsExistingSymlinkTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	budget := maxManagedExtractedBytes
-	if err := extractZip(archive, root, &budget); err == nil {
+	if err := extractZip(t.Context(), archive, root, &budget); err == nil {
 		t.Fatal("extractZip accepted a symlink entry target")
 	}
 }

@@ -781,7 +781,7 @@ func reduceTaskProgress(state AppState, action ActionEnvelope) AppState {
 		return state
 	}
 	task, ok := state.Tasks.Items[string(p.TaskID)]
-	if !ok {
+	if !ok || (task.Status != TaskPending && task.Status != TaskRunning) {
 		return state
 	}
 	task.Status = TaskRunning
@@ -808,6 +808,10 @@ func reduceTaskComplete(state AppState, action ActionEnvelope) AppState {
 	}
 	task.Status = TaskCompleted
 	task.Progress.Percent = 100
+	task.Progress.Indeterminate = false
+	if task.Kind == TaskKindRuntimeInstall {
+		task.Progress.Message = p.Message
+	}
 	task.Summary = p.Summary
 	task.Error = ""
 	task.UpdatedAt = action.Time

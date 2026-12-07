@@ -1,0 +1,15 @@
+.desktop-window-frame {
+  border: 1px solid color-mix(in srgb, var(--primary-text) 32%, var(--canvas));
+  border-radius: 0;
+  overflow: clip;
+  padding: 0 var(--shell-pad) var(--shell-pad);
+}
+
+.desktop-window-titlebar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  margin-inline: calc(-1 * var(--shell-pad));
+  padding-inline: var(--shell-pad);
+  border-bottom: 1px solid var(--glass-border);
+  background: var(--glass-chrome-bg);
+}

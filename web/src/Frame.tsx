@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  ChevronRight, Copy, FlaskConical, LibraryBig, MessageSquare,
+  ChevronRight, CodeXml, Copy, FlaskConical, LibraryBig, MessageSquare,
   Server, Settings, UserRound, Wrench,
 } from 'lucide-react';
-import { Link, Navigate, useLocation, useNavigate } from 'react-router';
+import { Link, Navigate, useLocation } from 'react-router';
 import type { ApiClient } from '@/lib/api/client';
 import type { NativeBridge } from '@/lib/native';
 import type { CommittedEvent } from '@/lib/api/sse';
@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
-import { ActivityBar, ActivityPanel, useActivityPanel } from './Activity';
+import { ActivityDock, useActivityPanel } from './Activity';
 import { BrandMark } from './BrandMark';
 import { Chat } from './Chat';
 import { CommandPalette } from './CommandPalette';
@@ -23,7 +23,6 @@ import { resolveAddress } from './addresses';
 import { InlineError, toastResult } from './feedback';
 import { connectionLabel, type ServiceConnection } from './gates';
 import { NewRunner } from './NewRunner';
-import { openNewRunner } from './new-runner-draft';
 import { RunnerConfirmation, Runners } from './Runners';
 import { useRunnerActions } from './runner-actions';
 import { cycleAccent, cycleTheme } from './theme';
@@ -31,11 +30,15 @@ import { Settings as SettingsPage } from './Settings';
 import { Setup } from './Setup';
 import { Library } from './Library';
 import { Tools } from './Tools';
+import { WindowResizeEdges, WindowTitlebar, type DesktopWindow } from './WindowChrome';
+
+const ApiExplorer = lazy(() => import('./ApiExplorer'));
 
 const links = [
   { page: 'Runners', to: '/', icon: Server },
   { page: 'Chat', to: '/chat', icon: MessageSquare },
   { page: 'Tools', to: '/tools/embeddings', icon: FlaskConical },
+  { page: 'API explorer', to: '/api-explorer', icon: CodeXml },
   { page: 'Library', to: '/library/models', icon: LibraryBig },
   { page: 'Settings', to: '/settings/account', icon: Settings },
 ] as const;
@@ -64,28 +67,29 @@ interface FrameProps {
   onSignOut?: () => Promise<void>;
   onPasswordChanged: () => void;
   nativeBridge?: NativeBridge;
+  desktopWindow?: DesktopWindow;
   setupOpen: number | null;
   setupIncomplete: boolean | null;
   apiAddress: string;
   tasks: readonly Task[];
   snapshotReady: boolean;
   events: CommittedEvent[];
-  runners?: Pick<WorkspaceSnapshot, 'runners' | 'routes'>;
+  runners?: Pick<WorkspaceSnapshot, 'runners' | 'routes' | 'serviceMode'>;
   runnersError?: Error | null;
   selectedRoutes?: Record<string, string>;
   children?: ReactNode;
 }
 
-function Rail({ activePage, setupOpen, addresses }: {
-  activePage: string; setupOpen: number | null; addresses: Record<string, string>;
+function Rail({ activePage, setupOpen, addresses, desktop }: {
+  activePage: string; setupOpen: number | null; addresses: Record<string, string>; desktop: boolean;
 }) {
   const destinations = setupOpen ? [{ page: 'Setup', to: '/setup', icon: Wrench }, ...links] : links;
   return (
-    <aside className="glass-chrome row-span-full min-h-0 overflow-auto rounded-xl">
-      <div className="flex min-h-[var(--topbar-height)] items-center gap-3 border-b border-[color:var(--hairline)] px-4 font-display tracking-[-0.03em]">
+    <aside className={cn('glass-chrome min-h-0 overflow-auto rounded-xl', desktop ? 'col-start-1 row-[2/span_2]' : 'row-span-full')}>
+      {!desktop && <div className="flex min-h-[var(--topbar-height)] items-center gap-3 border-b border-[color:var(--hairline)] px-4 font-display tracking-[-0.03em]">
         <BrandMark />
         <strong>g0liteLLaMa</strong>
-      </div>
+      </div>}
       <nav className="grid gap-1 px-2.5 pt-3 pb-3.5" aria-label="Workspace">
         {destinations.map(({ page, to, icon: Icon }) => {
           const active = activePage === page;
@@ -208,7 +212,6 @@ function ApiAddress({ address }: { address: string }) {
 
 export function Frame(props: FrameProps) {
   const location = useLocation();
-  const navigate = useNavigate();
   const [landingKey, setLandingKey] = useState<string | null>(location.key);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState('');
@@ -218,12 +221,6 @@ export function Frame(props: FrameProps) {
   const setActivityOpen = useActivityPanel((state) => state.setOpen);
   const selectTask = useActivityPanel((state) => state.selectTask);
   const runnerActions = useRunnerActions(props.api, props.runners?.routes);
-  const legacyLaunch = location.pathname === '/' && location.state?.newRunner === true;
-  useEffect(() => {
-    if (!legacyLaunch) return;
-    openNewRunner();
-    void navigate({ pathname: '/', search: location.search, hash: location.hash }, { replace: true });
-  }, [legacyLaunch, location.search, location.hash, navigate]);
   async function signOut() {
     if (!props.onSignOut || signingOut) return;
     setSigningOut(true);
@@ -247,24 +244,18 @@ export function Frame(props: FrameProps) {
   const page = destination?.page ?? 'Checking setup';
   const section = destination && 'section' in destination ? destination.section : undefined;
   const onRunners = page === 'Runners';
+  const onNewRunner = page === 'New runner';
   const workspacePath = destination ? location.pathname : '';
   const workspaceAddress = workspacePath + location.search;
   if (workspacePath && addresses[page] !== workspaceAddress) {
     setAddresses({ ...addresses, [page]: workspaceAddress });
   }
   useLayoutEffect(() => {
-    if (workspacePath) document.getElementById('main-content')?.scrollTo(0, scrollOffsets.current.get(workspacePath) ?? 0);
-  }, [workspacePath]);
-
-  if ('redirect' in address) {
-    return (
-      <Navigate
-        to={{ pathname: address.redirect, search: location.search, hash: location.hash }}
-        state={address.state}
-        replace
-      />
-    );
-  }
+    if (!workspacePath) return;
+    const workspace = document.getElementById('main-content');
+    workspace?.scrollTo(0, scrollOffsets.current.get(workspacePath) ?? 0);
+    if (onNewRunner) workspace?.focus({ preventScroll: true });
+  }, [onNewRunner, workspacePath]);
 
   const runnersAddress = addresses.Runners ?? '/';
   const listedRunners = visibleRunners(props.runners?.runners ?? []);
@@ -277,21 +268,23 @@ export function Frame(props: FrameProps) {
         run: () => runnerActions.request(action, selectedRunner),
       }))
     : [];
+  const desktop = props.desktopWindow !== undefined;
 
   return (
     <div className={cn(
-      'aurora grid h-dvh grid-cols-[var(--rail-width)_minmax(0,1fr)] gap-[var(--shell-gap)] p-[var(--shell-pad)]',
-      activityOpen ? 'grid-rows-[var(--topbar-height)_minmax(0,1fr)_auto_auto]' : 'grid-rows-[var(--topbar-height)_minmax(0,1fr)_auto]',
+      'aurora grid h-dvh grid-cols-[var(--rail-width)_minmax(0,1fr)] grid-rows-[var(--topbar-height)_minmax(0,1fr)_auto] gap-[var(--shell-gap)] p-[var(--shell-pad)]',
+      desktop && 'desktop-window-frame',
     )}>
+      <WindowResizeEdges desktopWindow={props.desktopWindow} />
       <a className="fixed top-3 left-3 z-2 -translate-y-[180%] rounded-sm bg-primary px-3.5 py-[9px] font-bold text-primary-foreground focus:translate-y-0" href="#main-content" onClick={(event) => {
         event.preventDefault();
         document.getElementById('main-content')?.focus();
       }}>
         Skip to workspace
       </a>
-      <Rail activePage={page} setupOpen={props.setupOpen} addresses={addresses} />
-      <header className="glass-chrome z-1 grid min-w-0 grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_repeat(3,max-content)] items-center gap-2.5 rounded-xl pr-3.5 pl-5">
-        <h1 className="font-display text-[calc(var(--ui-font)_+_1px)] font-bold">{page}</h1>
+      <Rail activePage={onNewRunner ? 'Runners' : page} setupOpen={props.setupOpen} addresses={addresses} desktop={desktop} />
+      <WindowTitlebar desktopWindow={props.desktopWindow}
+        title={<h1 id="workspace-heading" className="font-display text-[calc(var(--ui-font)_+_1px)] font-bold">{page}</h1>}>
         <ApiAddress address={props.apiAddress} />
         <CommandPalette tasks={props.tasks} runners={listedRunners} runnerCommands={runnerCommands} runnersAddress={runnersAddress}
           activityOpen={activityOpen} onSelectTask={selectTask}
@@ -311,12 +304,16 @@ export function Frame(props: FrameProps) {
         />
         <AccountMenu onSignOut={props.onSignOut ? () => void signOut() : undefined} signingOut={signingOut}
           error={signOutError} dismissError={() => setSignOutError('')} />
-      </header>
-      <main id="main-content" className="min-h-0 min-w-0 overflow-auto rounded-xl border border-[color:var(--hairline)] bg-[var(--well-bg)] px-[var(--workspace-pad-x)] py-[var(--workspace-pad-y)]" tabIndex={-1} ref={trackWorkspaceBottom} onScroll={(event) => {
+      </WindowTitlebar>
+      <main id="main-content" className={cn(
+        'min-h-0 min-w-0 overflow-auto rounded-xl border border-[color:var(--hairline)] bg-[var(--well-bg)] px-[var(--workspace-pad-x)] py-[var(--workspace-pad-y)]',
+        desktop && 'col-start-2 row-start-2',
+      )} tabIndex={-1} ref={trackWorkspaceBottom} onScroll={(event) => {
         if (workspacePath) scrollOffsets.current.set(workspacePath, event.currentTarget.scrollTop);
       }}>
         {props.children}
-        {onRunners ? (
+        <NewRunner api={props.api} active={onNewRunner} />
+        {onNewRunner ? null : onRunners ? (
           <Runners api={props.api} projection={props.runners} queryError={props.runnersError}
             selectedRoutes={props.selectedRoutes} actions={runnerActions} />
         ) : page === 'Chat' ? (
@@ -324,6 +321,10 @@ export function Frame(props: FrameProps) {
             runnerQueryError={props.runnersError} actions={runnerActions} fromSetup={location.state?.fromSetup === true} />
         ) : page === 'Library' && (section === 'Models' || section === 'Runtimes') ? (
           <Library api={props.api} tasks={props.tasks} runners={props.runners?.runners} section={section} />
+        ) : page === 'API explorer' ? (
+          <Suspense fallback={<p role="status">Loading API explorer…</p>}>
+            <ApiExplorer api={props.api} baseOrigin={props.baseOrigin} desktop={props.nativeBridge !== undefined} runners={props.runners} />
+          </Suspense>
         ) : page === 'Tools' && destination?.page === 'Tools' ? (
           <Tools api={props.api} section={destination.section} ready={props.snapshotReady} />
         ) : page === 'Settings' && section ? (
@@ -331,11 +332,11 @@ export function Frame(props: FrameProps) {
             onSignOut={props.onSignOut} onPasswordChanged={props.onPasswordChanged} runners={props.runners?.runners} />
         ) : page === 'Setup' ? (
           <Setup api={props.api} tasks={props.tasks} runners={props.runners?.runners} ready={props.snapshotReady} />
+        ) : 'redirect' in address ? (
+          <Navigate to={{ pathname: address.redirect, search: location.search, hash: location.hash }} replace />
         ) : <p role="status">Checking setup steps…</p>}
       </main>
-      <ActivityPanel api={props.api} tasks={props.tasks} events={props.events} />
-      <ActivityBar tasks={props.tasks} snapshotReady={props.snapshotReady} />
-      <NewRunner api={props.api} />
+      <ActivityDock api={props.api} tasks={props.tasks} events={props.events} snapshotReady={props.snapshotReady} />
       <RunnerConfirmation actions={runnerActions} />
     </div>
   );

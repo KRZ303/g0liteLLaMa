@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router';
 import { App } from './App';
 import { Toaster } from './components/ui/sonner';
 import { queryDefaults } from './queries';
+import { installScrollbars } from './scrollbars';
 import { installTheme } from './theme';
 import './theme.css';
 
@@ -12,6 +13,8 @@ const queryClient = new QueryClient({
 });
 
 installTheme();
+const removeScrollbars = installScrollbars();
+import.meta.hot?.dispose(removeScrollbars);
 
 createRoot(document.getElementById('app')!).render(
   <QueryClientProvider client={queryClient}>

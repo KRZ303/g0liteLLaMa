@@ -14,6 +14,7 @@ import { toastResult, useTrackedTaskNotices } from './feedback';
 import { AccountGate, DevelopmentSessionForm, GateLayout, ServiceBanner, ServiceNotice, type ServiceConnection } from './gates';
 import { useRuntimeCheckNotices } from './LibraryFeedback';
 import { createQueries, readServiceHealth, readSessionAccount, retryFailedStartupReads, useSessionEvents } from './queries';
+import { useDesktopWindow } from './WindowChrome';
 
 const serviceOrigin = (import.meta.env.DEV ? import.meta.env.VITE_G0LITELLAMA_ORIGIN ?? '' : '').replace(/\/$/, '');
 const baseOrigin = serviceOrigin || window.location.origin;
@@ -102,6 +103,7 @@ async function signOut(): Promise<void> {
 
 export function App() {
   const queryClient = useQueryClient();
+  const desktopWindow = useDesktopWindow();
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [passwordChanged] = useState(() => sessionStorage.getItem(passwordChangedKey) === 'true');
@@ -252,12 +254,12 @@ export function App() {
 
   if (gate === 'create' || gate === 'login') {
     return <AccountGate key={gate} create={gate === 'create'} api={sessionClient} onComplete={completeSignIn}
-      passwordChanged={gate === 'login' && passwordChanged} />;
+      passwordChanged={gate === 'login' && passwordChanged} desktopWindow={desktopWindow} />;
   }
   // The router can commit the redirect after the account probe settles.
   if (!inWorkspace || awaitingRoot) {
     return (
-      <GateLayout aria-label="Service connection">
+      <GateLayout aria-label="Service connection" desktopWindow={desktopWindow}>
         <div className="w-full max-w-2xl">
           {serviceBanner}
           {import.meta.env.DEV && serviceOrigin !== '' && connection.state === 'unauthorized'
@@ -300,6 +302,7 @@ export function App() {
         endWorkspaceSession();
       }}
       nativeBridge={nativeDesktop ? nativeBridge : undefined}
+      desktopWindow={desktopWindow}
       tasks={tasks}
       snapshotReady={snapshotReady}
       events={events}

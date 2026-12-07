@@ -200,13 +200,18 @@ func TestDownloadUsesHuggingFaceTokenAndAtomicRename(t *testing.T) {
 
 func TestDeleteRemovesCatalogTargetAndPreservesReadme(t *testing.T) {
 	root := t.TempDir()
-	catalog := NewDefault(root)
-	entry := catalogEntry(t, catalog, "gemma4-litert")
-	if err := os.MkdirAll(filepath.Dir(entry.TargetPath), 0o755); err != nil {
-		t.Fatalf("create model dir: %v", err)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("model"))
+	}))
+	defer source.Close()
+	models := NewDefault(root, WithBaseURL(source.URL), WithEntrySHA256("gemma4-litert", testSHA256("model")))
+	entry, err := models.Download(t.Context(), "gemma4-litert")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(entry.TargetPath, []byte("model"), 0o644); err != nil {
-		t.Fatalf("write model: %v", err)
+	catalog := NewDefault(root, WithEntrySHA256("gemma4-litert", testSHA256("model")))
+	if found := findEntry(t, catalog.Entries(), entry.ID); !found.Managed {
+		t.Fatalf("download was not managed after restart: %+v", found)
 	}
 	readme := filepath.Join(root, "README.md")
 	if err := os.WriteFile(readme, []byte("placeholder"), 0o644); err != nil {
@@ -597,15 +602,8 @@ func TestDownloadErrorsRedactTokens(t *testing.T) {
 	}
 }
 
-func TestDownloadSameIDAlreadyDownloadingReturnsErrorAfterRefreshWithExistingTarget(t *testing.T) {
+func TestDownloadSameIDAlreadyDownloadingReturnsErrorAfterRefresh(t *testing.T) {
 	root := t.TempDir()
-	targetPath := filepath.Join(root, "llamacpp", "main", "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf")
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-		t.Fatalf("create model dir: %v", err)
-	}
-	if err := os.WriteFile(targetPath, []byte("old-model"), 0o600); err != nil {
-		t.Fatalf("write existing model: %v", err)
-	}
 	firstRequest := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	var requests int32
@@ -764,16 +762,16 @@ func TestDownloadFetchesVerifiesAndDeletesCompanionFiles(t *testing.T) {
 		got.Verification != VerificationMismatch || got.ActualSHA256 != testSHA256("tampered") {
 		t.Fatalf("entry with tampered tokenizer = %#v, want a companion mismatch", got)
 	}
-	if _, err := catalog.Delete(context.Background(), "companion-model"); err != nil {
-		t.Fatalf("delete: %v", err)
+	if _, err := catalog.Delete(context.Background(), "companion-model"); err == nil {
+		t.Fatal("delete accepted a user-modified companion")
 	}
 	for _, path := range []string{entry.TargetPath, tokenizer} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("%s survived delete: %v", path, err)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s was not preserved: %v", path, err)
 		}
 	}
-	if len(paths) != 4 {
-		t.Fatalf("requests = %v, want tokenizer+model twice", paths)
+	if len(paths) != 3 {
+		t.Fatalf("requests = %v, want tokenizer+model followed by tokenizer only", paths)
 	}
 }
 
@@ -904,12 +902,12 @@ func TestEmbeddingGemma2GGUFProjectorLifecycle(t *testing.T) {
 		got.Verification != VerificationMismatch || got.ActualSHA256 != testSHA256("tampered") {
 		t.Fatalf("entry with tampered projector = %#v, want a companion mismatch", got)
 	}
-	if _, err := c.Delete(context.Background(), entry.ID); err != nil {
-		t.Fatal(err)
+	if _, err := c.Delete(context.Background(), entry.ID); err == nil {
+		t.Fatal("delete accepted a user-modified projector")
 	}
 	for _, path := range []string{entry.TargetPath, projector} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("file survived delete: %s: %v", path, err)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("file was not preserved: %s: %v", path, err)
 		}
 	}
 }

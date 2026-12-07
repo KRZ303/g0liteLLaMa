@@ -28,6 +28,8 @@ func nativeRouteSpecs() []nativeRouteSpec {
 		{"/g0litellama/v1/ws", (*Server).handleWebSocket},
 		{"/g0litellama/v1/multimodal", (*Server).handleMultimodal},
 		{"/g0litellama/v1/models/download", (*Server).handleModelDownload},
+		{"/g0litellama/v1/models/huggingface/resolve", (*Server).handleHuggingFaceResolve},
+		{"/g0litellama/v1/models/huggingface/download", (*Server).handleHuggingFaceDownload},
 		{"/g0litellama/v1/models/delete", (*Server).handleModelDelete},
 		{"/g0litellama/v1/models", (*Server).handleModels},
 		{"/g0litellama/v1/maintenance/reset", (*Server).handleMaintenanceReset},

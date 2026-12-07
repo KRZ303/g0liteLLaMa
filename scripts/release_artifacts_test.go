@@ -187,17 +187,17 @@ func TestReleaseBinaryReportsStampedVersion(t *testing.T) {
 	assertReportsVersion(t, binary, stampedVersionProbe)
 }
 
-// TestInstallScriptFailsOnUnsupportedPlatform proves install.sh refuses up
+// TestBuildAllScriptFailsOnUnsupportedPlatform proves build-all.sh refuses up
 // front instead of running to a clean exit with no binary to show for it.
-func TestInstallScriptFailsOnUnsupportedPlatform(t *testing.T) {
+func TestBuildAllScriptFailsOnUnsupportedPlatform(t *testing.T) {
 	t.Parallel()
 
 	if runtime.GOOS == "windows" {
-		t.Skip("install.sh is the POSIX installer")
+		t.Skip("build-all.sh requires a Unix host for the fake executables")
 	}
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
-		t.Skip("bash is required to execute install.sh")
+		t.Skip("bash is required to execute build-all.sh")
 	}
 	root, err := filepath.Abs("..")
 	if err != nil {
@@ -231,7 +231,7 @@ func TestInstallScriptFailsOnUnsupportedPlatform(t *testing.T) {
 				t.Fatalf("write fake uname: %v", err)
 			}
 
-			cmd := exec.Command(bashPath, filepath.Join(root, "install.sh"))
+			cmd := exec.Command(bashPath, filepath.Join(root, "build-all.sh"))
 			cmd.Dir = root
 			cmd.Env = append(
 				os.Environ(),
@@ -245,14 +245,14 @@ func TestInstallScriptFailsOnUnsupportedPlatform(t *testing.T) {
 			output, err := cmd.CombinedOutput()
 			if err == nil {
 				t.Fatalf(
-					"install.sh exited 0 on %s/%s with no artifact:\n%s",
+					"build-all.sh exited 0 on %s/%s with no artifact:\n%s",
 					tc.os,
 					tc.arch,
 					output,
 				)
 			}
 			if !strings.Contains(string(output), "no release artifact") {
-				t.Fatalf("install.sh output = %q, want an explicit refusal", output)
+				t.Fatalf("build-all.sh output = %q, want an explicit refusal", output)
 			}
 		})
 	}

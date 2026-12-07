@@ -7,8 +7,8 @@ import { runnerRuntimeLabel } from '@/features/runners/runners';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { destinations } from './addresses';
-import { openNewRunner } from './new-runner-draft';
+import { destinations, newRunnerPath } from './addresses';
+import { useOpenNewRunner } from './new-runner-navigation';
 
 interface CommandPaletteProps {
   tasks: readonly Task[];
@@ -26,7 +26,7 @@ interface CommandPaletteProps {
 type Command = { id: string; label: string; detail?: string; keywords?: string } &
   ({ to: string } | { run: () => void });
 
-const navigation: Command[] = Object.entries(destinations).map(([path, destination]) => ({
+const navigation: Command[] = Object.entries(destinations).filter(([path]) => path !== newRunnerPath).map(([path, destination]) => ({
   id: path,
   label: 'section' in destination ? `${destination.page}, ${destination.section}` : destination.page,
   detail: path,
@@ -37,6 +37,7 @@ export function CommandPalette({
   tasks, runners, runnerCommands, runnersAddress, activityOpen, onSelectTask, onToggleActivity, onCycleTheme, onCycleAccent, onSignOut,
 }: CommandPaletteProps) {
   const [open, setOpen] = useState(false);
+  const openNewRunner = useOpenNewRunner();
   const input = useRef<HTMLInputElement>(null);
   const mac = /Mac/.test(navigator.platform);
 

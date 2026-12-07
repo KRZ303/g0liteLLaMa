@@ -1,3 +1,5 @@
+export const MAX_WORKSPACE_COLLECTION_BYTES = 8 * 1024 * 1024;
+
 export interface Runner {
   id: string;
   runtime: string;
@@ -33,7 +35,7 @@ export interface Task {
   kind: string;
   status: string;
   statePath?: string;
-  progress?: { percent?: number; completed?: number; total?: number; message?: string };
+  progress?: { percent?: number; completed?: number; total?: number; message?: string; indeterminate?: boolean };
   summary?: string;
   error?: string;
   events?: Array<{ at?: string; message?: string }>;
@@ -49,6 +51,10 @@ export interface Model {
   repo?: string;
   variant?: string;
   targetPath?: string;
+  relativePath?: string;
+  files?: Array<{ relativePath: string; sizeBytes: number }>;
+  managed?: boolean;
+  launchUnavailableReason?: string;
   source?: string;
   sizeBytes?: number;
   bytesDownloaded?: number;
@@ -132,12 +138,22 @@ export function modelsProjection(modelState: Record<string, unknown>): Model[] {
     const id = string(model?.id);
     const sizeBytes = number(model?.sizeBytes);
     const bytesDownloaded = number(model?.bytesDownloaded);
+    const files = array(model?.files).flatMap((value) => {
+      const file = asRecord(value);
+      const relativePath = string(file?.relativePath);
+      const sizeBytes = number(file?.sizeBytes);
+      return relativePath && sizeBytes !== undefined ? [{ relativePath, sizeBytes }] : [];
+    });
     return id === '' ? [] : [{
       id,
       ...(typeof model?.filename === 'string' ? { filename: model.filename } : {}),
       ...(typeof model?.repo === 'string' ? { repo: model.repo } : {}),
       ...(typeof model?.variant === 'string' ? { variant: model.variant } : {}),
       ...(typeof model?.targetPath === 'string' ? { targetPath: model.targetPath } : {}),
+      ...(typeof model?.relativePath === 'string' ? { relativePath: model.relativePath } : {}),
+      ...(files.length > 0 ? { files } : {}),
+      ...(typeof model?.managed === 'boolean' ? { managed: model.managed } : {}),
+      ...(typeof model?.launchUnavailableReason === 'string' ? { launchUnavailableReason: model.launchUnavailableReason } : {}),
       ...(typeof model?.source === 'string' ? { source: model.source } : {}),
       ...(sizeBytes !== undefined ? { sizeBytes } : {}),
       ...(bytesDownloaded !== undefined ? { bytesDownloaded } : {}),
@@ -294,6 +310,7 @@ function asTask(value: unknown): Task | undefined {
       completed: number(progress.completed),
       total: number(progress.total),
       message: string(progress.message) || undefined,
+      ...(progress.indeterminate === true ? { indeterminate: true } : {}),
     },
     summary: string(task.summary) || undefined,
     error: string(task.error) || undefined,

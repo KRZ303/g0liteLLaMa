@@ -15,7 +15,7 @@ I tested the result on Windows on November 20. Claude reviewed WU-28 to WU-31 th
 
 - **Pages follow jobs.** Run models, use them, manage what is installed, change settings.
 - **One home per thing.** Change each thing in exactly one place. Other places can show it and link to it.
-- **Act where the need appears.** Fetch a missing model or runtime from the place that needs it. Open the launch form over any page.
+- **Act where the need appears.** Fetch a missing model or runtime from the place that needs it. New runner remembers its originating workspace.
 - **Every click answers.** Show a toast for each result. Show progress on the control that started a task.
 - **One word per action.** Use one name for each action. Write a control that only navigates as a link.
 
@@ -24,6 +24,8 @@ I tested the result on Windows on November 20. Claude reviewed WU-28 to WU-31 th
 | Address | Shows | Note |
 | --- | --- | --- |
 | `/` | Runners | Home page |
+| `/runners/new` | New runner | Launch configuration |
+| `/api-explorer` | API explorer | Live requests and access information |
 | `/chat` | Chat |  |
 | `/tools/embeddings` | Tools, Embeddings | /tools opens this tab |
 | `/tools/rerank` | Tools, Rerank |  |
@@ -38,13 +40,13 @@ I tested the result on Windows on November 20. Claude reviewed WU-28 to WU-31 th
 | `/settings/about` | Settings, About this machine |  |
 | `/setup` | Setup | Landing page while a setup step is open |
 
-The New runner panel has no address. It opens over the current page.
+New runner keeps its launch draft when the user leaves the page.
 Keep each address of today as a redirect.
 
 | Address of today | Leads to |
 | --- | --- |
 | `/runners` | / |
-| `/launch` | / with the New runner panel open |
+| `/launch` | /runners/new |
 | `/benchmarks` | /tools/benchmark |
 | `/resources` | /library/models |
 | `/system` | /settings/account |
@@ -68,6 +70,7 @@ Structure:
   - Runners.
   - Chat.
   - Tools.
+  - API explorer.
   - Library.
   - Settings.
   - Show no other item.
@@ -77,21 +80,25 @@ Structure:
   - Search and run. Ctrl K or Cmd K opens the command palette.
   - Connection pill. A click opens a popover with the state and Check connection.
   - Account menu: Account and API key and Appearance. Show Sign out in the browser.
+  - On the desktop, place the brand at the left of the full-width title bar and window controls at the right.
+  - Place the rail and workspace below the desktop title bar.
+  - Draw a continuous themed border around the desktop window. Keep window controls accessible before sign-in.
 - **Workspace**
   - Show one destination.
   - Keep the service banner on top while the core is not online.
+  - Show a slim rounded scrollbar in each scrolling pane. Hide it when scrolling stops.
 - **Toasts**
   - Show each toast at the bottom right of the workspace.
 - **Activity panel**
   - Place it at the bottom. Keep it closed by default.
   - Tab Tasks and events: task rows with state, progress and Cancel, then server events.
-  - Tab Logs: lines of all sources, filters for source, stream, level and text, Pause, Clear.
+  - Place the source, stream, level, search, Pause, and Clear controls beside the tabs when Logs is active.
   - The sources are runners, runtime candidates, backend probes, and system helpers.
 - **Activity bar** (WU-35)
   - One line at the bottom of the workspace. Show it on every page.
   - Left: the word Activity, the count of running tasks, and the mark of a failed task.
   - Middle: the source and the text of the latest log line. Show "No output yet." before the first line.
-  - A click on the bar opens the Activity panel above it. A second click closes the panel.
+  - Expand the content upward from the ticker within one surface. Click the ticker again to collapse it.
   - A drag of the bar upward opens the panel and sets its height.
 - **Gates before the shell**
   - Keep the core check, Create account, Sign in and the landing check as they are.
@@ -122,7 +129,7 @@ Structure:
   - Show one cell for each role: Main, Embedding, Reranking, and Decision.
   - Cell with a route: a runner picker that lists the runners of that role, and the state of the routed runner.
   - Show Start in the cell when the routed runner is stopped.
-  - Cell without a runner: the text "No runner" and a Launch button. Launch opens the New runner panel with the role set.
+  - Cell without a runner: the text "No runner" and a Launch button. Launch opens the New runner page with the role set.
   - A pick in the runner picker sets the route.
   - In service file mode, show a stopped or unavailable pin and the **No active route** state.
 - **Header**
@@ -162,9 +169,9 @@ Notes:
 - `R-7` (removed) The name Dashboard and the alias /runners. This page is the home at /.
 - `R-8` (new) The core keeps one implicit runner for an older setup. A new installation shows no runner until the user launches one. The implicit runner appears when it answers health checks.
 
-### New runner panel
+### New runner page
 
-The launch form as a side panel over the current page.
+Use the workspace width for the launch form. Place model selection beside runtime configuration and review.
 
 - Replaces: The Launch modal and the port recovery dialog.
 
@@ -185,7 +192,7 @@ Structure:
   - A downloaded model whose checksum differs has the mark Unverified. The user can select it.
 - **Runtime and backend**
   - Runtime select. The user can change it.
-  - Show the install state of the runtime. Show Install when it is missing, with the progress in place.
+  - Offer each compatible runtime candidate, including candidates for a different backend. Show installation progress on the selected candidate.
   - Backend select with the state of each backend and the recommended mark.
   - Device select.
   - Port: automatic or a manual number. While the port is automatic, the field is disabled and shows the word Automatic.
@@ -199,20 +206,20 @@ Structure:
   - Primary button Launch.
   - Buttons Save as default and Discard.
 - **After Launch**
-  - Show the task progress and Cancel in the panel.
-  - On success: close the panel, show a toast, and select the runner when the page is Runners.
-  - On failure: keep the panel open and show the reason.
+  - Show the task progress and Cancel on the page.
+  - If the user is still on New runner, return to the originating workspace after launch. Select the launched runner on Runners.
+  - Keep the launch draft and show the reason for a failure.
 
 Notes:
 
-- `N-1` (kept) The same three parts as today, in one column. The hidden stepper goes away.
-- `N-2` (new) A model that is not downloaded can be downloaded in the list. The row shows the progress and the panel stays open.
+- `N-1` (kept) Show Model, Runtime, and Review together on the page.
+- `N-2` (new) A model that is not downloaded can be downloaded in the list. The row shows progress during the download.
 - `N-3` (new) The runtime can be changed here, and a missing runtime installs here. The backend is prefilled from the saved default or from the recommendation rule of WU-23.
-- `N-4` (kept) The plan appears by itself, as today. A busy port is handled inside Review with two buttons, and Escape closes the panel.
+- `N-4` (kept) The plan appears by itself, as today. A busy port is handled inside Review with two buttons, and Back returns to the originating workspace.
 - `N-5` (new) A route line. The core routes the first ready runner of a role that has no route, so that case shows a sentence and no checkbox. Every other case shows a checkbox that is on only when no usable runner serves the role. A route that a hidden runner holds (`R-8`) counts as no route. Today the user must find "Use" afterwards.
-- `N-6` (new) The draft survives closing the panel and a server discovery update. It ends on Launch or Discard. Opening the panel with a role, a runtime, or a model changes that field only, and clears a field that the change makes invalid.
+- `N-6` (new) The draft survives leaving the page and a server discovery update. It ends on Launch or Discard. Opening the page with a role, a runtime, or a model changes that field only, and clears a field that the change makes invalid.
 - `N-7` (new, WU-34) A model with a checksum mismatch stays usable. The row and the Review part show the mark Unverified with one sentence that states the cause.
-- `N-8` (new, WU-34) The panel is a floating surface (`LK-1`). Advanced options opens with the same chevron row as Download source in Library.
+- `N-8` (new, WU-34) The page shares the workspace frame. Advanced options opens with the same chevron row as Download source in Library.
 
 ### Library, Runtimes
 
@@ -224,7 +231,7 @@ Everything about a runtime in its card.
 Structure:
 
 - **Tabs**
-  - Models shows the missing default model count. Runtimes shows the installed candidate count.
+  - Models opens Inventory. Runtimes shows the installed candidate count.
 - **Hardware line**
   - CPU, core count, accelerators, NPU.
   - Details opens Settings, About this machine.
@@ -259,14 +266,20 @@ Notes:
 
 ### Library, Models
 
-The model catalog and the downloaded models.
+Inventory lists the files in the active model folder. Suggestions lists the built-in downloads.
 
 - Address: `/library/models`
 - Replaces: The Models section of Resources.
 
 Structure:
 
-- **Recommended set row**
+- **Inventory**
+  - Show the effective folder, a link to Storage, and Rescan. Refresh while visible.
+  - Include local models with unknown formats or no compatible runtime. Show file paths and sizes.
+  - Expand a grouped model to see its files.
+- **Download from Hugging Face**
+  - Resolve a model repository or file link. Select files at the resolved revision and follow the download task.
+- **Suggestions**
   - The count of missing models of the default set.
   - Primary button Download recommended. Hide the row when no model is missing.
 - **Filters**
@@ -274,7 +287,7 @@ Structure:
 - **Model row**
   - Name, role, runtime, and size when the core reports it.
   - State: Downloaded, Downloading with percent, Not downloaded, or Failed with the reason.
-  - A downloaded model whose checksum differs shows Downloaded and the mark Unverified. Its actions are Download again and Delete.
+  - Mark a suggested model Unverified when its checksum differs. Offer Delete only for files the application manages.
   - The runner that uses the model.
   - One action by state: Download, Cancel, Retry, or Delete.
 - **Download source, collapsed**
@@ -288,6 +301,13 @@ Notes:
 - `LM-4` (moved) The source URL becomes a collapsed row. A failed gated download names the token variable to set.
 - `LM-5` (removed) The three summary cards at the top of Resources and the Storage section, which moves to Settings.
 - `LM-6` (new, WU-34) A checksum mismatch is a warning. The file stays, and a runner can use it. The row states that the file differs from the pinned checksum and that the publisher can have replaced it. A download that ends before the last byte is still a failure.
+
+### API explorer
+
+Open `/api-explorer` for inference examples, live model IDs, runner routes, and the complete core API.
+Select an operation to inspect its method, address, access requirements, and editable request.
+Send the request against the current listener. Inspect the response or stop a stream.
+Choose credentials explicitly when testing inference keys or public access.
 
 ### Tools
 
@@ -329,7 +349,7 @@ Structure:
 Notes:
 
 - `T-1` (moved) Give each tool its own URL and palette entry.
-- `T-2` (merged) One runner picker and one rule for a usable runner in Chat and in every tool: running, and healthy or degraded. "Launch one" opens the New runner panel here with the role set.
+- `T-2` (merged) One runner picker and one rule for a usable runner in Chat and in every tool: running, and healthy or degraded. "Launch one" opens the New runner page with the role set.
 - `T-3` (new) Each tool keeps its input and result while the app is open.
 - `T-4` (kept) Benchmark keeps progress, metrics, and ranks. Embedding results record the format and model family.
 - `T-5` (new, WU-34) A tool never changes the runner by itself. When the chosen runner is not usable, the tool keeps the choice, disables its action, and names the state of that runner. Rerank has Cancel, like Embeddings.
@@ -351,7 +371,7 @@ Structure:
 - **Banner, when the runner is not usable**
   - State the cause.
   - Start. Show the progress on the banner.
-  - Launch another. It opens the New runner panel over Chat. It reads Launch a runner when no Main runner exists.
+  - Launch another. It opens the New runner page from Chat. It reads Launch a runner when no Main runner exists.
 - **Transcript**
   - Messages and thinking details.
 - **Composer**
@@ -362,7 +382,7 @@ Structure:
 Notes:
 
 - `C-1` (moved) The runner picker sits in the header beside its state. Today it is "Concrete main runner" in the side panel. It lists every Main runner with its state, so that the banner can start a stopped one. A session without a runner takes the runner of the Main route when that runner is usable. The entry "Choose runner" is a placeholder; the user cannot select it.
-- `C-2` (renamed) Start shows its progress on the banner. "Launch another" opens the New runner panel over Chat. It replaces "Open Runners", which leads to Dashboard.
+- `C-2` (renamed) Start shows its progress on the banner. "Launch another" opens the New runner page from Chat. It replaces "Open Runners", which leads to Dashboard.
 - `C-3` (new) Clear asks before it deletes the transcript.
 - `C-4` (kept) Tabs, transcript, composer and the Generation panel stay. Internal wording is replaced: Runner, Streaming, Thinking.
 
@@ -431,7 +451,7 @@ Structure:
 - **Step 2, Launch the first runner**
   - State the recommended model, runtime and backend.
   - Primary button Launch.
-  - Change opens the New runner panel.
+  - Change opens the New runner page.
 - **Step 3, First message**
   - Open Chat.
 - **Rail**
@@ -444,7 +464,7 @@ Notes:
 
 - `SU-1` (moved) The folder choice is one line at the top, because it decides where step 1 writes. The five cards live in Settings.
 - `SU-2` (kept) This is the "Install recommended" button of WU-23. It runs here, with one progress row per item.
-- `SU-3` (new) The launch runs here, with the recommended choice filled in. "Change" opens the New runner panel. Today this step opens a modal and moves the user to Dashboard.
+- `SU-3` (new) The launch runs here, with the recommended choice filled in. "Change" opens the New runner page. Today this step opens a modal and moves the user to Dashboard.
 - `SU-4` (new) Setup leaves the rail when every step is done. It stays reachable by URL and from Settings.
 - `SU-5` (kept) The landing rule of WU-22 stays: the app opens Setup while a step is open.
   A browser waits for runner state before choosing the landing page. A file-driven service opens Runners.
@@ -474,11 +494,11 @@ Each section and frame part of today has one line.
 | `M-16` | Dashboard: Runner table | Runners list | kept |
 | `M-17` | Dashboard: Runner inspector | Runner detail panel beside the list | moved |
 | `M-18` | Dashboard: Close runner dialog | Remove runner confirmation | renamed |
-| `M-19` | Dashboard: Launch modal | New runner panel, over any page | moved |
-| `M-20` | Dashboard: Port recovery dialog | Inside the Review part of the panel | merged |
+| `M-19` | Dashboard: Launch modal | New runner page at `/runners/new` | moved |
+| `M-20` | Dashboard: Port recovery dialog | Inside Review on New runner | merged |
 | `M-21` | Chat: Session tabs, transcript, composer, Generation panel | Stay | kept |
 | `M-22` | Chat: "Concrete main runner" select | Runner picker in the header | moved |
-| `M-23` | Chat: "Open Runners" | "Launch another", which opens the panel in place | renamed |
+| `M-23` | Chat: "Open Runners" | "Launch another", which opens New runner and remembers Chat | renamed |
 | `M-24` | Benchmarks: Retrieval benchmark | Tools, Benchmark, at /tools/benchmark | moved |
 | `M-25` | Benchmarks: Embeddings toggle | Tools, Embeddings, at /tools/embeddings | moved |
 | `M-26` | Benchmarks: No rerank tool | Tools, Rerank, at /tools/rerank | new |
@@ -576,20 +596,20 @@ The counts for the target are a design intent. They are not measured.
 ### `FL-02` Launch one more runner
 
 - Today: 7 steps, 2 places, 2 changes of place.
-- Target: 4 steps, 1 places, 0 changes of place.
+- Target: 4 steps across Runners and New runner.
 
-1. Runners: Press New runner. The panel opens over the page.
+1. Runners: Press New runner. The New runner page opens.
 2. Runners: Pick role and model. Backend and device are filled in.
 3. Runners: Read the plan. Keep or clear the route checkbox. Press Launch.
-4. Runners: The panel closes. The runner is selected in the list.
+4. Runners: The Runners page selects the launched runner.
 
 ### `FL-03` The runtime is not installed yet
 
 - Today: 3 steps, 2 places, 2 changes of place.
-- Target: 3 steps, 1 places, 0 changes of place.
+- Target: 3 steps across Runners and New runner.
 
 1. Runners: Press New runner.
-2. Runners: The panel says the runtime is not installed. Press Install there and wait.
+2. Runners: New runner shows the available runtime candidates. Press Install there and wait.
 3. Runners: Go on with the launch.
 
 ### `FL-04` Make a backend usable
@@ -607,7 +627,7 @@ The counts for the target are a design intent. They are not measured.
 - Target: 3 steps, 1 places, 0 changes of place.
 
 1. Chat: The banner says the runner is stopped. Press Start. The banner shows the progress.
-2. Chat: Or press Launch another. The panel opens over Chat.
+2. Chat: Or press Launch another. New runner remembers Chat as its return destination.
 3. Chat: Send.
 
 ### `FL-06` Create an embedding
@@ -616,7 +636,7 @@ The counts for the target are a design intent. They are not measured.
 - Target: 3 steps, 1 places, 0 changes of place.
 
 1. Tools: Open Tools, Embeddings.
-2. Tools: Pick a runner. If none runs, press Launch one. The panel opens here.
+2. Tools: Pick a runner. If none runs, press Launch one. New runner remembers the active tool.
 3. Tools: Enter text, add files, Create embedding, Copy JSON.
 
 ### `FL-07` Read the logs of one runner
@@ -660,8 +680,7 @@ I accepted all six on November 19.
   - Not chosen: A separate Overview page with hardware and health. It adds a page that changes nothing by itself, which is what Dashboard is today.
 - `D-2` **Does Setup stay in the rail?** Only while a step is open. After that it is a link in Settings.
   - Not chosen: Keep it always. It then repeats Library and Settings for the rest of the app's life.
-- `D-3` **Is launching a panel or a page?** A side panel that opens over any page and keeps its draft.
-  - Not chosen: A full page at /runners/new. It is simpler to build, and every launch from Chat or Tools becomes a change of place again.
+- `D-3` **Is launching a panel or a page?** A full page at `/runners/new` keeps the draft and the originating workspace.
 - `D-4` **One Tools page or three rail items?** One destination with three tabs and three URLs.
   - Not chosen: Embeddings, Rerank and Benchmark as rail items. The rail grows to seven for tools that are used rarely.
 - `D-5` **Where does backend readiness live?** Inside each runtime card in Library.

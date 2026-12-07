@@ -4,7 +4,9 @@ import { resolveAddress } from './addresses';
 describe('workspace addresses', () => {
   test.each([
     ['/', 'Runners', undefined],
+    ['/runners/new', 'New runner', undefined],
     ['/chat', 'Chat', undefined],
+    ['/api-explorer', 'API explorer', undefined],
     ['/tools/embeddings', 'Tools', 'Embeddings'],
     ['/tools/rerank', 'Tools', 'Rerank'],
     ['/tools/decisions', 'Tools', 'Decisions'],
@@ -27,20 +29,13 @@ describe('workspace addresses', () => {
     ['/library', '/library/models'],
     ['/settings', '/settings/account'],
     ['/runners', '/'],
-    ['/launch', '/'],
+    ['/launch', '/runners/new'],
     ['/benchmarks', '/tools/benchmark'],
     ['/resources', '/library/models'],
     ['/system', '/settings/account'],
     ['/unknown', '/'],
   ])('%s redirects to %s', (path, redirect) => {
     expect(resolveAddress(path, true)).toMatchObject({ redirect });
-  });
-
-  test('legacy Launch opens the New runner panel on Runners', () => {
-    expect(resolveAddress('/launch', null)).toEqual({
-      redirect: '/',
-      state: { newRunner: true },
-    });
   });
 
   test('waits for the Setup landing decision at the root', () => {

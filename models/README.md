@@ -1,9 +1,10 @@
 # Local Models
 
-Put externally hosted model files under runtime and role folders when needed for
-local runs.
+Copy model files into the folder shown in Library, Models. The core scans its subfolders.
+Files appear in Inventory even when the core has no compatible runtime.
+Open Settings, Storage to change the model folder.
 
-Expected model paths:
+The built-in suggestions use these paths:
 
 ```text
 litert/main/gemma-4-E2B-it.litertlm

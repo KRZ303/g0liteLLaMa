@@ -1,30 +1,26 @@
 $ErrorActionPreference = "Stop"
 
-if ($env:OS -ne "Windows_NT") { throw "Use desktop.ps1 on Windows or desktop.sh on macOS." }
+if ($env:OS -ne "Windows_NT") { throw "Use run-desktop.ps1 on Windows or run-desktop.sh on macOS." }
 
-# Run the Go desktop shell from source against the Vite dev server. Vite stops
-# when the shell exits.
+# Run the debug desktop shell against the Vite dev server.
 $Root = $PSScriptRoot
-$Scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("g0litellama-desktop-dev-" + [Guid]::NewGuid())
-New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
-$Binary = Join-Path $Scratch "g0litellama-desktop.exe"
+$Binary = Join-Path $Root "dist\debug\g0litellama-desktop.exe"
+if (-not (Test-Path -LiteralPath $Binary -PathType Leaf)) {
+  & (Join-Path $Root "build-debug-desktop.ps1")
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 $Vite = $null
 $PreviousWork = $env:GOWORK
 $PreviousDev = $env:G0LITELLAMA_DESKTOP_DEV
 $PreviousOrigin = $env:VITE_G0LITELLAMA_ORIGIN
 
 try {
-  Push-Location (Join-Path $Root "desktop\wails")
-  try {
-    $env:GOWORK = "off"
-    go build -trimpath -o $Binary .
-    if ($LASTEXITCODE -ne 0) { throw "desktop shell build failed" }
-  } finally {
-    Pop-Location
-  }
-
   Push-Location $Root
   try {
+    if (-not (Test-Path -LiteralPath 'node_modules/vite/bin/vite.js' -PathType Leaf)) {
+      bun install --frozen-lockfile
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
     $env:VITE_G0LITELLAMA_ORIGIN = "http://127.0.0.1:9379"
     $Vite = Start-Process -FilePath "bun" -ArgumentList "run", "web:dev" -NoNewWindow -PassThru
     $Ready = $false
@@ -54,5 +50,4 @@ try {
   if ($null -eq $PreviousWork) { Remove-Item Env:GOWORK -ErrorAction SilentlyContinue } else { $env:GOWORK = $PreviousWork }
   if ($null -eq $PreviousDev) { Remove-Item Env:G0LITELLAMA_DESKTOP_DEV -ErrorAction SilentlyContinue } else { $env:G0LITELLAMA_DESKTOP_DEV = $PreviousDev }
   if ($null -eq $PreviousOrigin) { Remove-Item Env:VITE_G0LITELLAMA_ORIGIN -ErrorAction SilentlyContinue } else { $env:VITE_G0LITELLAMA_ORIGIN = $PreviousOrigin }
-  Remove-Item -Recurse -Force $Scratch -ErrorAction SilentlyContinue
 }

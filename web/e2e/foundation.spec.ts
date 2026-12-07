@@ -47,7 +47,7 @@ test('renders the embedded React frame after browser sign-in and signs out', asy
   const heading = page.getByRole('heading', { name: 'Setup', level: 1 });
   await expect(heading).toBeVisible();
   await expect(heading).toHaveCSS('font-family', /Bricolage Grotesque Variable/);
-  for (const label of ['Runners', 'Chat', 'Tools', 'Library', 'Settings']) {
+  for (const label of ['Runners', 'Chat', 'Tools', 'API explorer', 'Library', 'Settings']) {
     await expect(workspace(page).getByRole('link', { name: label, exact: true })).toBeVisible();
   }
   await expect(workspace(page).getByRole('link', { name: /Setup/ })).toContainText('3');
@@ -294,9 +294,10 @@ test('checks Setup on a full reload after explicit Runners navigation', async ({
   await expect(page).toHaveURL(`${core.origin}/`);
 
   await page.goto(`${core.origin}/launch`);
-  const newRunner = page.getByRole('dialog', { name: 'New runner', exact: true });
+  const newRunner = page.getByRole('region', { name: 'New runner', exact: true });
+  await expect(page).toHaveURL(`${core.origin}/runners/new`);
   await expect(newRunner).toBeVisible();
-  await newRunner.getByRole('button', { name: 'Cancel' }).click();
+  await newRunner.getByRole('button', { name: 'Back' }).click();
   await expect(runners).toBeVisible();
 
   await workspace(page).getByRole('link', { name: /Setup/ }).click();
@@ -369,10 +370,12 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1512, height: 98
 
     const destinations = [
       ['/', 'Runners'],
+      ['/runners/new', 'New runner'],
       ['/chat', 'Chat'],
       ['/tools/embeddings', 'Tools', 'Embeddings', 'Create one embedding'],
       ['/tools/rerank', 'Tools', 'Rerank', 'Rank documents'],
       ['/tools/benchmark', 'Tools', 'Benchmark', 'Retrieval benchmark'],
+      ['/api-explorer', 'API explorer'],
       ['/library/models', 'Library', 'Models'],
       ['/library/runtimes', 'Library', 'Runtimes'],
       ['/settings/account', 'Settings', 'Account and API key'],
@@ -414,7 +417,7 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1512, height: 98
       ['/library', '/library/models'],
       ['/settings', '/settings/account'],
       ['/runners', '/'],
-      ['/launch', '/'],
+      ['/launch', '/runners/new'],
       ['/benchmarks', '/tools/benchmark'],
       ['/resources', '/library/models'],
       ['/system', '/settings/account'],
@@ -422,12 +425,9 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1512, height: 98
       await page.goto(`${core.origin}${path}`);
       await expect(page).toHaveURL(`${core.origin}${destination}`);
       if (path === '/launch') {
-        const dialog = page.getByRole('dialog', { name: 'New runner', exact: true });
-        await expect(dialog.getByRole('heading', { name: 'Model', exact: true })).toBeVisible();
-        const left = await dialog.evaluate((element) => element.getBoundingClientRect().left);
-        expect(left).toBeGreaterThanOrEqual(0);
-        const scrollArea = dialog.locator('.overflow-y-auto').first();
-        expect(await scrollArea.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+        const newRunner = page.getByRole('region', { name: 'New runner', exact: true });
+        await expect(newRunner.getByRole('heading', { name: 'Model', exact: true })).toBeVisible();
+        await expect(newRunner.getByRole('heading', { name: 'Runtime and backend', exact: true })).toBeVisible();
       }
       await expectNoHorizontalOverflow(path);
     }

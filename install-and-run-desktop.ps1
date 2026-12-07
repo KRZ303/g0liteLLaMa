@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 
-& (Join-Path $PSScriptRoot "desktop-install.ps1")
+& (Join-Path $PSScriptRoot "install-desktop.ps1")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $Candidates = @(

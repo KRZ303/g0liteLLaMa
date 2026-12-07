@@ -7,7 +7,7 @@ records the component and data choices.
 
 ## Frame and account gates
 
-The rail lists Runners, Chat, Tools, Library, and Settings. Setup appears when
+The rail lists Runners, Chat, Tools, API explorer, Library, and Settings. Setup appears when
 a step is open. The top bar shows the page title, API address, command palette,
 connection popover, and account menu.
 
@@ -15,6 +15,10 @@ Create account and Sign in appear before the frame. Wails exchanges the
 startup fragment for an HttpOnly cookie before loading workspace resources.
 The webview saves the core origin in session storage for native commands.
 The connection banner exposes recovery actions when the core is unavailable.
+The macOS and Windows apps draw a continuous outer border and a full-width title bar above the rail and workspace.
+The title area supports dragging. The window controls sit at the right edge.
+The controls remain available during the service check and sign-in. Close hides the window and leaves the core running.
+Scrolling a pane shows a slim, rounded thumb. The thumb disappears when scrolling stops.
 The command palette searches runner name, role, runtime, backend, and model.
 The account form uses the same control radius and field borders as the workspace.
 A trusted service peer opens Runners without a password prompt or first-run redirect.
@@ -22,10 +26,10 @@ After explicit sign-out, the browser shows the sign-in form.
 
 The Activity bar stays at the bottom of every workspace. It shows the running
 task count, a failure mark, and the source and text of the latest log line.
-Click the bar or drag it up to open the panel. The panel remembers its height
-and open state. Task rows provide progress and Cancel. Logs filters process
-output by source, stream, level, and text. Runner detail filters one runner
-independently.
+Click or drag the ticker to expand Activity upward. The ticker and content share one surface.
+Activity remembers its height and open state. Task rows provide progress and Cancel.
+The Logs toolbar places source, stream, level, search, Pause, and Clear beside the tabs.
+Runner detail filters one runner independently.
 
 ## Runners and New runner
 
@@ -43,11 +47,13 @@ the draft. If Cancel fails, the draft stays editable. A file conflict or an
 invalidated unlock offers a fresh read. API routes show a stopped pin without
 an active endpoint.
 
-New runner opens over the current view and keeps its draft on dismissal. Model
-and runtime actions show progress where they start. Review shows the command,
-route decision, warnings, and any busy-port recovery. A successful launch
-closes the sheet. On Runners, the new runner becomes selected.
-The sheet is opaque. It uses the frame's edge inset and the card border and radius.
+New runner has its own page at `/runners/new`. Back keeps the draft. Discard clears it.
+The page groups model selection alongside runtime configuration and launch review.
+Each compatible runtime candidate can be installed from the page.
+The standalone llama.cpp CPU package is optional when another variant serves the selected device.
+Model and runtime actions show progress where they start. Review shows the command, route decision, warnings, and busy-port recovery.
+Successful launch returns to the originating workspace while New runner is open.
+On Runners, the new runner becomes selected.
 The disabled Port field reads Automatic. An Unverified model stays selectable
 and adds one warning to Review. A model download shows progress and Cancel below
 the model name.
@@ -56,7 +62,7 @@ the model name.
 
 Chat keeps conversation tabs, transcript, and generation controls. The
 runner picker and state sit in the header. For a stopped runner, Start shows
-progress in the banner. Launch another opens New runner over Chat.
+progress in the banner. Launch another opens New runner with Chat as the return destination.
 The Message field has a solid focus outline. The closed Thinking disclosure
 uses a chevron and occupies only its trigger row.
 
@@ -81,11 +87,21 @@ The November 30 macOS Wails check captured the Decision route and a Julia-1 resu
 The [capture record](docs/screenshots/current/README.md#november-30-decision-runners-and-tools)
 identifies the runtime, viewport, and hidden webview used for the exports.
 
+## API explorer
+
+The explorer opens with inference operations, live models, and runner routes.
+It also lists native commands, event streams, WebSocket, and the proxy.
+Each operation shows its address, access requirements, and an editable example.
+Send runs the request against the current core. Stop ends the active request or stream.
+The response view shows the status and returned data. Copied client examples use credential placeholders.
+
 ## Library, Settings, and Setup
 
-Library Models shows the catalog, filters, recommendation counts, and download
-state. The Decision filter shows the optional Julia-1 model. A model row shows
-which runner uses it. Library Runtimes shows installed
+Library Models opens on Inventory. It shows the active folder and its files, including models without a compatible runtime.
+Rescan updates the list immediately. Grouped entries expose their member files.
+Suggestions holds the built-in downloads, including Julia-1.
+Download from Hugging Face accepts a file or repository link and lets the user choose files.
+Library Runtimes shows installed
 candidates alongside backend state, evidence, Probe, and Override. A runtime
 removal asks for confirmation.
 The llama.cpp row shows the stable version and build tag together, such as
@@ -101,8 +117,7 @@ logical pixels, the usable area was 1453×949, and the viewport was 1512×900
 at 2× scale. Playwright also captured the labels with Linux candidate fixtures
 in Chromium against the embedded UI on macOS at 1920×1080 and 1× scale.
 
-Unverified files show Downloaded with a checksum warning and offer Download
-again or Delete. Runtime task errors stay on the entry until dismissed. Show
+Suggested models with a checksum mismatch show a warning. Runtime task errors stay on the entry until dismissed. Show
 output in an install, remove, check, or probe failure opens Logs filtered to the
 runtime candidate or backend. Probe progress returns after navigation.
 A restored task without a backend target
@@ -136,6 +151,18 @@ and offer Show more for server detail beyond three lines. Progress shows whole
 percentages and sizes use one decimal.
 
 ## Capture provenance
+
+The desktop frame captures show the account gate and the New runner model list in a hidden macOS Wails development window.
+The controls changed the native window's zoom state. The scrollbar disappeared at the same scroll position and pane width.
+WebKit rendered the gate at 1280×820 and the workspace at 1360×880 CSS pixels, both at 2× scale.
+The WebKit view filled the borderless AppKit window. Each capture shows the themed border across all four outer edges.
+[Desktop frame and scrollbar captures](docs/screenshots/current/README.md#december-7-desktop-frame-and-scrollbars)
+
+The December 7 captures show Inventory, Suggestions, a Hugging Face file selection, New runner, API explorer, and expanded Logs.
+A hidden macOS arm64 Wails development window rendered them at 1441×867 CSS pixels and 2× scale.
+The display measured 1512×982 logical pixels, with a 1453×949 usable area.
+The Hugging Face download used a public repository. API explorer reached the core and a disposable runner with scripted responses.
+[December 7 native captures](docs/screenshots/current/README.md#december-7-model-inventory-and-workbench)
 
 WU-36 exported the locked file definition, unlock warning, editor, conflict,
 benchmark controls, and benchmark result from a hidden macOS arm64 Wails

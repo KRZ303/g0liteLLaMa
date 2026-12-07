@@ -12,7 +12,7 @@
     "web:test": "bun test web/src",
     "web:build": "bun --bun vite build --config web/vite.config.ts",
     "web:e2e": "playwright install chromium && playwright test --config web/playwright.config.ts",
-    "desktop:dev": "bash desktop.sh",
+    "desktop:dev": "bash run-desktop.sh",
     "desktop:build": "bash scripts/build-desktop.sh",
     "desktop:check": "bun run scripts/check-desktop-config.ts",
     "tooling:check": "bun --bun tsc --project tsconfig.tooling.json && bun --bun tsc --project tsconfig.tests.json",

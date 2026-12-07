@@ -30,10 +30,11 @@ const (
 
 // TaskProgress holds completion metrics for a running task.
 type TaskProgress struct {
-	Percent   float64 `json:"percent"`
-	Completed int     `json:"completed,omitempty"`
-	Total     int     `json:"total,omitempty"`
-	Message   string  `json:"message,omitempty"`
+	Percent       float64 `json:"percent"`
+	Completed     int     `json:"completed,omitempty"`
+	Total         int     `json:"total,omitempty"`
+	Message       string  `json:"message,omitempty"`
+	Indeterminate bool    `json:"indeterminate,omitempty"`
 }
 
 // TaskEvent is a timestamped event emitted by a task.

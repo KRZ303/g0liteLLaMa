@@ -339,28 +339,26 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		WriteActionAPIError(w, ErrActionMethodNotAllowed)
 		return
 	}
-	var models []catalog.Entry
-	switch {
-	case s.modelCatalog != nil:
-		models = s.modelCatalog.Entries()
-	case s.commandBus != nil:
+	if s.modelCatalog != nil {
+		WriteActionJSON(w, s.modelCatalog.Inventory())
+		return
+	}
+	if s.commandBus != nil {
 		state, err := s.stateWithFreshProjections(r.Context())
 		if err != nil {
 			WriteActionAPIError(w, fmt.Errorf("refresh state projections: %w", &ActionAPIError{Status: http.StatusInternalServerError, Message: err.Error(), Code: ErrCodeInternal}))
 			return
 		}
-		models = state.Models.Models
-	default:
-		WriteActionAPIError(w, actionAPIError(http.StatusServiceUnavailable, "model catalog is not configured"))
+		WriteActionJSON(w, struct {
+			Models               []catalog.Entry `json:"models"`
+			DefaultSetupModelIDs []string        `json:"defaultSetupModelIDs"`
+		}{
+			Models:               state.Models.Models,
+			DefaultSetupModelIDs: catalog.DefaultSetupModelIDs(),
+		})
 		return
 	}
-	WriteActionJSON(w, struct {
-		Models               []catalog.Entry `json:"models"`
-		DefaultSetupModelIDs []string        `json:"defaultSetupModelIDs"`
-	}{
-		Models:               models,
-		DefaultSetupModelIDs: catalog.DefaultSetupModelIDs(),
-	})
+	WriteActionAPIError(w, actionAPIError(http.StatusServiceUnavailable, "model catalog is not configured"))
 }
 
 func (s *Server) handleRunners(w http.ResponseWriter, r *http.Request) {
@@ -954,7 +952,7 @@ func (s *Server) handleModelDownload(w http.ResponseWriter, r *http.Request) {
 	entry, err := s.modelCatalog.PreflightDownload(request.ID)
 	if err != nil {
 		status := http.StatusBadRequest
-		if entry.State == catalog.StateDownloading {
+		if entry.State == catalog.StateDownloading || errors.Is(err, catalog.ErrModelDestinationOccupied) {
 			status = http.StatusConflict
 		}
 		WriteActionAPIError(w, actionAPIError(status, err.Error()))

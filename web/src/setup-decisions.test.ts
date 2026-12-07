@@ -82,6 +82,20 @@ test('uses the first present default Main model and the shared backend resolver'
   expect(setupRunnerChoice(models, ids, [candidate], hiddenCPU).selection?.backend).toBe('');
 });
 
+test('Setup can launch a copied LiteRT model without downloading any suggestion', () => {
+  const local = { ...model, id: 'local-example', role: 'main' as const, filename: 'Copied.LITERTLM',
+    targetPath: '/fixtures/Copied.LITERTLM', required: false };
+  const missing = { ...model, state: 'missing' };
+  const unavailable = { ...model, runtime: 'llamacpp' };
+  const available = { ...discovery, models: [local] };
+  for (const suggestion of [missing, unavailable]) {
+    const choice = setupRunnerChoice([suggestion, local], [suggestion.id], [candidate], available);
+    expect(choice).toMatchObject({ model: { id: local.id }, installed: true, selection: { modelId: local.id, backend: 'cpu' } });
+    expect(setupLaunchDecision({ discovery: available, selection: choice.selection, runnerDone: false, mainStarting: false,
+      pending: false, task: { active: false }, requestError: undefined }).canLaunch).toBe(true);
+  }
+});
+
 test('restores launch progress and failures using the task receipt or the matching runner', () => {
   const starting: Task = { id: 'starting', kind: 'runnerStart', status: 'running', statePath: 'runners.gemma.start' };
   const failed: Task = { ...starting, id: 'failed', status: 'failed', error: 'Startup failed.' };

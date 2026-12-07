@@ -26,6 +26,7 @@ for (const name of ['desktop:dev', 'desktop:build', 'desktop:check']) {
 }
 equal(scripts['desktop:check'], 'bun run scripts/check-desktop-config.ts', 'desktop check script');
 equal(scripts['desktop:build'], 'bash scripts/build-desktop.sh', 'desktop build script');
+equal(scripts['desktop:dev'], 'bash run-desktop.sh', 'desktop development script');
 for (const [name, value] of Object.entries(scripts)) {
   deny(/tauri|sidecar/i.test(name), `Tauri script survived the Go migration: ${name}`);
   deny(
@@ -148,9 +149,9 @@ deny(
   !/go build[^\n]*-ldflags "-H windowsgui"[^\n]*g0litellama-desktop\.exe/.test(windowsBuilder),
   'Windows release shell must use the GUI subsystem',
 );
-for (const path of ['../desktop.sh', '../desktop.ps1']) {
-  const launcher = await readText(path);
-  deny(/go build[^\n]*-tags[^\n]*webassets/.test(launcher),
+for (const path of ['../build-debug-desktop.sh', '../build-debug-desktop.ps1']) {
+  const debugBuilder = await readText(path);
+  deny(/go build[^\n]*-tags[^\n]*webassets/.test(debugBuilder),
     'Vite development builds must not require generated web/dist assets');
 }
 

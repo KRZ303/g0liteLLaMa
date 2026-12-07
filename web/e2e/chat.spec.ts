@@ -321,7 +321,7 @@ test('keeps local tab selection and disables Send while another conversation gen
   await expect.poll(async () => (await chat.read(first.id)).messages.at(-1)?.status).toBe('final');
 });
 
-test('starts the chosen runner from Chat and opens the launch panel without navigating', async ({ page, core, chat }) => {
+test('starts the chosen runner from Chat and returns there from New runner', async ({ page, core, chat }) => {
   const session = await streamedSession(chat, 'Fixture stopped runner chat');
   const pending = { ...llama, state: 'stopped', health: 'unknown' };
   let runner: Runner = pending;
@@ -352,12 +352,13 @@ test('starts the chosen runner from Chat and opens the launch panel without navi
     await expect(page.getByRole('button', { name: 'Open Runners', exact: true })).toHaveCount(0);
 
     await banner.getByRole('button', { name: 'Launch another', exact: true }).click();
-    const panel = page.getByRole('dialog', { name: 'New runner', exact: true });
+    const panel = page.getByRole('region', { name: 'New runner', exact: true });
     await expect(panel).toBeVisible();
-    await expect(page).toHaveURL(`${core.origin}/chat`);
+    await expect(page).toHaveURL(`${core.origin}/runners/new`);
     await expect(selectedOption(panel.getByRole('combobox', { name: 'Role', exact: true }), 'Main')).toBeVisible();
-    await page.keyboard.press('Escape');
+    await panel.getByRole('button', { name: 'Back', exact: true }).click();
     await expect(panel).toBeHidden();
+    await expect(page).toHaveURL(`${core.origin}/chat`);
 
     const accepted = page.waitForResponse((response) => response.url() === startAddress && response.request().method() === 'POST');
     await banner.getByRole('button', { name: 'Start', exact: true }).click();

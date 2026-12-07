@@ -92,7 +92,7 @@ Run from the repository root unless noted.
 scripts/validate.sh
 
 # Script syntax checks
-bash -n configure.sh install.sh launch-g0litellama.sh clean.sh
+(for script in ./*.sh; do bash -n "$script" || exit; done)
 
 # Go checks
 go build ./...

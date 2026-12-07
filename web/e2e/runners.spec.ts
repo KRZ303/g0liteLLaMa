@@ -4,7 +4,7 @@ import type { LaunchDiscovery, LaunchSelection } from '../src/features/launch/la
 import type { Runner } from '../src/lib/workspace';
 import { prefix, seedBrowserSession, test } from './headless-core.fixture';
 
-const drawer = (page: Page) => page.getByRole('dialog', { name: 'New runner', exact: true });
+const newRunner = (page: Page) => page.getByRole('region', { name: 'New runner', exact: true });
 const detail = (page: Page) => page.getByRole('complementary', { name: 'Runner detail', exact: true });
 const activity = (page: Page) => page.getByRole('region', { name: 'Activity', exact: true });
 const routesPanel = (page: Page) => page.getByRole('region', { name: 'API routes', exact: true });
@@ -104,16 +104,16 @@ test('shows the Runners home and routes, edits, and removes runners through the 
     const decision = apiRoutes.getByRole('article', { name: 'Decision', exact: true });
     await expect(decision).toContainText('No runner');
     await decision.getByRole('button', { name: 'Launch', exact: true }).click();
-    await expect(drawer(page).getByRole('combobox', { name: 'Role', exact: true })).toHaveText('Decision');
-    await page.keyboard.press('Escape');
-    await expect(drawer(page)).toBeHidden();
+    await expect(newRunner(page).getByRole('combobox', { name: 'Role', exact: true })).toHaveText('Decision');
+    await newRunner(page).getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(newRunner(page)).toBeHidden();
     await capture(page, 'runners-decision-slot.png');
     const embedding = apiRoutes.getByRole('article', { name: 'Embedding', exact: true });
     await expect(embedding).toContainText('No runner');
     await embedding.getByRole('button', { name: 'Launch', exact: true }).click();
-    await expect(drawer(page).getByRole('combobox', { name: 'Role', exact: true })).toHaveText('Embedding');
-    await page.keyboard.press('Escape');
-    await expect(drawer(page)).toBeHidden();
+    await expect(newRunner(page).getByRole('combobox', { name: 'Role', exact: true })).toHaveText('Embedding');
+    await newRunner(page).getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(newRunner(page)).toBeHidden();
 
     await expect(page.getByRole('row').getByRole('link', { name: /^fixture-managed-[ab]$/ })).toHaveText([
       'fixture-managed-a', 'fixture-managed-b',
@@ -358,7 +358,11 @@ async function seedLaunchInputs(page: Page, origin: string, installed: boolean) 
       { id: 'llamacpp', label: 'llama.cpp', installed, ready: installed, supportedRoles: ['main', 'embedding', 'reranking'], backends: ['cpu', 'metal'], error: '' },
       { id: 'litert', label: 'LiteRT-LM', installed: true, ready: true, supportedRoles: ['main', 'embedding'], backends: ['cpu'], error: '' },
     ],
-    variants: ['cpu', 'metal'].map((backend) => ({ name: `fixture-${backend}`, backend, ready: true, error: '', devices: [] })),
+    variants: [
+      { name: 'fixture-cpu', backend: 'cpu', ready: true, error: '', devices: [] },
+      { name: 'fixture-metal', backend: 'metal', ready: true, error: '',
+        devices: [{ id: 'MTL0', target: 'Metal', description: 'Fixture GPU', verified: true }] },
+    ],
   };
   const discoveries: LaunchSelection[] = [];
   await page.route(native(origin, '/launch/discovery'), (route) => {
@@ -393,9 +397,9 @@ test('restores the Main default model after an Embedding preset and ignores a hi
   const mainRoute = routesPanel(page).getByRole('article', { name: 'Main', exact: true });
   await expect(mainRoute.getByText('No runner', { exact: true })).toBeVisible();
   await embedding.getByRole('button', { name: 'Launch', exact: true }).click();
-  const panel = drawer(page);
+  const panel = newRunner(page);
   await expect(panel.getByRole('radio', { name: embeddingModel.filename, exact: true })).toBeChecked();
-  await page.keyboard.press('Escape');
+  await panel.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(panel).toBeHidden();
   await mainRoute.getByRole('button', { name: 'Launch', exact: true }).click();
   await expect(panel.getByRole('radio', { name: main.filename, exact: true })).toBeChecked();
@@ -404,14 +408,14 @@ test('restores the Main default model after an Embedding preset and ignores a hi
 });
 
 for (const theme of ['dark', 'light'] as const) {
-  test(`uses the panel, field, and checked control tokens in ${theme}`, async ({ page, core }) => {
+  test(`uses the New runner columns and checked control tokens in ${theme}`, async ({ page, core }) => {
     await page.emulateMedia({ colorScheme: theme });
     await seedBrowserSession(page, core.origin, core.credentials);
     await seedRunnerProjection(page, core.origin, [active], { main: active.id });
     await seedLaunchInputs(page, core.origin, true);
     await page.goto(`${core.origin}/`);
     await button(page, 'New runner').first().click();
-    const panel = drawer(page);
+    const panel = newRunner(page);
     const radio = panel.getByRole('radio', { name: 'fixture-main.litertlm', exact: true });
     await radio.check();
     const checkbox = panel.getByRole('checkbox', { name: 'Choose an available port automatically', exact: true });
@@ -436,21 +440,17 @@ for (const theme of ['dark', 'light'] as const) {
     const launch = panel.getByRole('button', { name: 'Launch', exact: true });
     const tokens = await runtime.evaluate((card) => {
       const root = getComputedStyle(document.documentElement);
-      const style = getComputedStyle(card);
       const swatch = document.createElement('span');
       swatch.style.color = 'var(--glass-border-strong)';
       card.append(swatch);
       const fieldBorder = getComputedStyle(swatch).color;
       swatch.remove();
-      return {
-        inset: root.getPropertyValue('--shell-pad'), cardRadius: style.borderTopLeftRadius, cardBorder: style.borderTopColor,
-        fieldRadius: root.getPropertyValue('--radius-md'), fieldBorder,
-      };
+      return { fieldRadius: root.getPropertyValue('--radius-md'), fieldBorder };
     });
-    for (const edge of ['top', 'right', 'bottom']) await expect(panel).toHaveCSS(edge, tokens.inset);
-    await expect(panel).toHaveCSS('border-top-left-radius', tokens.cardRadius);
-    await expect(panel).toHaveCSS('border-top-color', tokens.cardBorder);
-    await expect(panel).toHaveCSS('background-color', theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(24, 24, 27)');
+    const modelBox = await panel.getByRole('group', { name: 'Model', exact: true }).boundingBox();
+    const runtimeBox = await runtime.boundingBox();
+    expect(modelBox!.y).toBe(runtimeBox!.y);
+    expect(modelBox!.x + modelBox!.width).toBeLessThan(runtimeBox!.x);
     const modelRow = panel.getByRole('listitem').filter({ has: page.getByRole('radio', { name: 'fixture-main.litertlm', exact: true }) });
     await expect(modelRow).toHaveCSS('border-top-color', tokens.fieldBorder);
     await expect(port).toBeDisabled();
@@ -469,7 +469,7 @@ test('opens Advanced options when Chromium finds a match inside', async ({ page,
     kind: 'int', defaultText: '4096', enums: [], description: 'Find the fixture context length' });
   await page.goto(`${core.origin}/`);
   await button(page, 'New runner').first().click();
-  const panel = drawer(page);
+  const panel = newRunner(page);
   const advanced = panel.getByRole('button', { name: 'Advanced options', exact: true });
   await expect(advanced).toHaveAttribute('aria-expanded', 'false');
   const advancedContent = panel.locator('[data-slot="collapsible-content"]');
@@ -482,7 +482,7 @@ test('opens Advanced options when Chromium finds a match inside', async ({ page,
   await expect(panel.getByRole('spinbutton', { name: 'ctx-size', exact: true })).toBeVisible();
 });
 
-test('keeps the New runner draft on Chat through discovery, download, install, and dismissal', async ({ page, core }) => {
+test('keeps the New runner draft through discovery, download, install, and return to Chat', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
   await seedRunnerProjection(page, core.origin, [active], { main: active.id });
   const { discovery, discoveries, model, runtime } = await seedLaunchInputs(page, core.origin, false);
@@ -504,8 +504,8 @@ test('keeps the New runner draft on Chat through discovery, download, install, a
   await page.goto(`${core.origin}/chat`);
   await events;
   await openPaletteCommand(page, 'New runner');
-  await expect(page).toHaveURL(`${core.origin}/chat`);
-  const panel = drawer(page);
+  await expect(page).toHaveURL(`${core.origin}/runners/new`);
+  const panel = newRunner(page);
   const role = panel.getByRole('combobox', { name: 'Role', exact: true });
   const runtimeSelect = panel.getByRole('combobox', { name: 'Runtime', exact: true });
   const automatic = panel.getByRole('checkbox', { name: 'Choose an available port automatically', exact: true });
@@ -515,7 +515,7 @@ test('keeps the New runner draft on Chat through discovery, download, install, a
   await chooseSelect(page, runtimeSelect, 'llama.cpp');
   await automatic.uncheck();
   await port.fill('49162');
-  await page.keyboard.press('Escape');
+  await panel.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(panel).toBeHidden();
   await openPaletteCommand(page, 'New runner');
   await expect(role).toHaveText('Embedding');
@@ -531,7 +531,7 @@ test('keeps the New runner draft on Chat through discovery, download, install, a
   await chooseSelect(page, role, 'Main');
   await expect(modelRow).toHaveCount(0);
   await chooseSelect(page, role, 'Embedding');
-  await page.keyboard.press('Escape');
+  await panel.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(panel).toBeHidden();
   await openPaletteCommand(page, 'New runner');
   await expect(modelRow.getByRole('progressbar')).toHaveAttribute('value', '9.0012');
@@ -544,13 +544,17 @@ test('keeps the New runner draft on Chat through discovery, download, install, a
   const runtimeSection = panel.getByRole('region', { name: 'Runtime and backend', exact: true });
   await runtimeSection.getByRole('button', { name: 'Install', exact: true }).click();
   await expect(runtimeSection.getByText(/Installing fixture runtime/)).toBeVisible();
+  await commitAction(page, core.origin, 'task:progress', { taskId: installTask,
+    progress: { percent: 42, indeterminate: true, message: 'Extracting fixture runtime' } });
+  await expect(runtimeSection.getByText('Extracting fixture runtime', { exact: true })).toBeVisible();
   await chooseSelect(page, runtimeSelect, 'LiteRT-LM');
   await expect(runtimeSection.getByRole('progressbar')).toHaveCount(0);
   await chooseSelect(page, runtimeSelect, 'llama.cpp');
-  await page.keyboard.press('Escape');
+  await panel.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(panel).toBeHidden();
   await openPaletteCommand(page, 'New runner');
-  await expect(runtimeSection.getByRole('progressbar')).toHaveAttribute('value', '42');
+  await expect(runtimeSection.getByRole('progressbar')).not.toHaveAttribute('value');
+  await expect(runtimeSection.getByText('Extracting fixture runtime', { exact: true })).toBeVisible();
   await expect(runtimeSection.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
   runtime.installed = true;
   Object.assign(discovery.runtimes[0], { installed: true, ready: true });
@@ -574,6 +578,7 @@ test('keeps the New runner draft on Chat through discovery, download, install, a
   await openPaletteCommand(page, 'New runner');
   await expect(role).toHaveText('Main');
   await expect(automatic).toBeChecked();
+  await panel.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(page).toHaveURL(`${core.origin}/chat`);
 });
 
@@ -588,7 +593,7 @@ test('shows a failed install toast over New runner and reveals its output', asyn
   });
   await page.goto(`${core.origin}/chat`);
   await openPaletteCommand(page, 'New runner');
-  const panel = drawer(page);
+  const panel = newRunner(page);
   await chooseSelect(page, panel.getByRole('combobox', { name: 'Role', exact: true }), 'Embedding');
   await chooseSelect(page, panel.getByRole('combobox', { name: 'Runtime', exact: true }), 'llama.cpp');
   const runtimeSection = panel.getByRole('region', { name: 'Runtime and backend', exact: true });
@@ -599,9 +604,56 @@ test('shows a failed install toast over New runner and reveals its output', asyn
   await expect(runtimeSection.getByRole('alert')).toContainText(error);
   const toast = page.locator('[data-sonner-toast]').filter({ hasText: 'llama.cpp task failed.' });
   await toast.getByRole('button', { name: 'Show output', exact: true }).click();
-  await expect(panel).toBeHidden();
+  await expect(panel).toBeVisible();
   await expect(activity(page).getByRole('tab', { name: 'Logs' })).toHaveAttribute('aria-selected', 'true');
   await expect(activity(page).getByRole('combobox', { name: 'Source' })).toHaveValue(`runtime:${runtime.key}`);
+});
+
+test('offers another llama.cpp package and plans both Vulkan and OpenVINO CPU without a CPU package', async ({ page, core }) => {
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const { discovery } = await seedLaunchInputs(page, core.origin, true);
+  const { port: _port, portAuto: _portAuto, ...savedProfile } = selection;
+  discovery.profiles = [{ ...savedProfile, role: 'embedding', modelId: embeddingModel.id }];
+  discovery.runtimes[0].backends = ['vulkan'];
+  discovery.variants = [{ name: 'windows-vulkan', backend: 'vulkan', ready: true, error: '',
+    devices: [{ id: 'Vulkan0', target: '', description: 'Vulkan GPU', verified: true }] }];
+  const vulkan = { key: 'windows-vulkan', kind: 'llamacpp', backend: 'vulkan', label: 'Vulkan', installed: true, recommended: true };
+  const openvino = { key: 'windows-openvino', kind: 'llamacpp', backend: 'openvino', label: 'OpenVINO', installed: false };
+  await page.route(native(core.origin, '/runtime-installs'), (route) => route.fulfill({ json: { candidates: [vulkan, openvino] } }));
+  const installId = 'fixture-openvino-install';
+  await page.route(native(core.origin, `/runtime-installs/${openvino.key}/install`), async (route) => {
+    const mutation = await beginTask(page, core.origin, installId, 'runtimeInstall', `runtimeInstalls.${openvino.key}`, 'Downloading OpenVINO');
+    await route.fulfill({ status: 202, json: mutation });
+  });
+  await page.route(native(core.origin, '/launch/plans'), (route) => {
+    const spec = route.request().postDataJSON() as LaunchSelection;
+    return route.fulfill({ json: { plan: {
+      id: 'fixture-variant-plan', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      argv: [], displayCommand: `Fixture command for ${spec.backend} ${spec.device}`, warnings: [], blockers: [],
+      spec: { ...spec, id: 'fixture-variant-launch', port: 49164 },
+    } } });
+  });
+
+  await page.goto(`${core.origin}/runners/new`);
+  const panel = newRunner(page);
+  await chooseSelect(page, panel.getByRole('combobox', { name: 'Role', exact: true }), 'Embedding');
+  await expect(panel.getByText('Fixture command for vulkan Vulkan0', { exact: true })).toBeVisible();
+  const packages = panel.getByRole('combobox', { name: 'Runtime package', exact: true });
+  await expect(packages).toHaveText('Vulkan · installed · recommended');
+  await chooseSelect(page, packages, 'OpenVINO');
+  await button(page, 'Install').click();
+  await expect(panel.getByText(/Downloading OpenVINO/)).toBeVisible();
+  openvino.installed = true;
+  discovery.runtimes[0].backends.push('openvino');
+  discovery.variants.push({
+    name: 'windows-openvino', backend: 'openvino', ready: true, error: '',
+    devices: [{ id: 'OPENVINO0', target: 'CPU', description: 'OpenVINO CPU', verified: true }],
+  });
+  await commitAction(page, core.origin, 'task:complete', { taskId: installId });
+  await expect(packages).toHaveText('OpenVINO · installed');
+  await chooseSelect(page, panel.getByRole('combobox', { name: 'Backend', exact: true }), /^openvino · available/);
+  await expect(panel.getByRole('combobox', { name: 'Device', exact: true })).toHaveText('OpenVINO CPU · verified');
+  await expect(panel.getByText('Fixture command for openvino CPU', { exact: true })).toBeVisible();
 });
 
 test('warns for an unverified model, resolves a busy port, and automatically routes the first runner of a role', async ({ page, core }) => {
@@ -669,7 +721,7 @@ test('warns for an unverified model, resolves a busy port, and automatically rou
   await page.goto(`${core.origin}/`);
   await events;
   await button(page, 'New runner').first().click();
-  const panel = drawer(page);
+  const panel = newRunner(page);
   await chooseSelect(page, panel.getByRole('combobox', { name: 'Role', exact: true }), 'Embedding');
   const unverifiedModel = panel.getByRole('radio', { name: embeddingModel.filename, exact: true });
   await unverifiedModel.check();
@@ -698,7 +750,7 @@ test('warns for an unverified model, resolves a busy port, and automatically rou
   await expect(anotherPort).toBeVisible();
   await anotherPort.scrollIntoViewIfNeeded();
   await capture(page, 'react-new-runner-busy-port.png');
-  await page.keyboard.press('Escape');
+  await panel.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(panel).toBeHidden();
   await button(page, 'New runner').first().click();
   await free.click();
@@ -741,7 +793,7 @@ test('warns for an unverified model, resolves a busy port, and automatically rou
 });
 
 for (const useRoute of [false, true]) {
-  test(`launch leaves the existing route ${useRoute ? 'only until the new runner is ready' : 'in place'}`, async ({ page, core }) => {
+  test(`launch ${useRoute ? 'changes the route after the user leaves' : 'preserves an existing route'}`, async ({ page, core }) => {
     await seedBrowserSession(page, core.origin, core.credentials);
     const current = { ...active, id: 'fixture-current-embedding', role: 'embedding' };
     const runnerId = 'fixture-next-embedding';
@@ -771,7 +823,7 @@ for (const useRoute of [false, true]) {
     await events;
     await link(page, 'Runners').click();
     await button(page, 'New runner').first().click();
-    const panel = drawer(page);
+    const panel = newRunner(page);
     await chooseSelect(page, panel.getByRole('combobox', { name: 'Role', exact: true }), 'Embedding');
     await panel.getByRole('radio', { name: embeddingModel.filename, exact: true }).check();
     const routeBox = panel.getByRole('checkbox', { name: 'Route Embedding to this runner', exact: true });
@@ -780,9 +832,15 @@ for (const useRoute of [false, true]) {
     await panel.getByRole('button', { name: 'Launch', exact: true }).click();
     await expect(panel.getByText('Preparing fixture runner')).toBeVisible();
     expect(routeRequests).toEqual([]);
+    if (useRoute) await link(page, 'Chat').click();
     runners.push({ ...current, id: runnerId });
     await commitAction(page, core.origin, 'task:complete', { taskId });
     await expect(panel).toBeHidden();
+    if (useRoute) {
+      await expect(page.getByText(`Runner ${runnerId} launched.`, { exact: true })).toBeVisible();
+      await expect(page).toHaveURL(`${core.origin}/chat`);
+      await link(page, 'Runners').click();
+    }
     await expect(routesPanel(page).getByRole('combobox', { name: 'Embedding route', exact: true })).toHaveText(useRoute ? runnerId : current.id);
     expect(routeRequests).toEqual(useRoute ? [{ role: 'embedding' }] : []);
   });
@@ -859,7 +917,7 @@ test('recommends the default model first and keeps valid advanced fields across 
     kind: 'int', defaultText: '4096', enums: [], description: 'Context length' });
   await page.goto(`${core.origin}/`);
   await button(page, 'New runner').first().click();
-  const panel = drawer(page);
+  const panel = newRunner(page);
   const recommendedRadio = page.getByRole('radio', { name: 'Main 6.gguf', exact: true });
   const recommended = panel.getByRole('listitem').filter({ has: recommendedRadio });
   await expect(recommended).toContainText('Recommended');
@@ -890,7 +948,7 @@ test('recommends the default model first and keeps valid advanced fields across 
   await page.keyboard.press('Tab');
   await expect(context).toBeFocused();
   await context.fill('2048');
-  await page.keyboard.press('Escape');
+  await panel.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(panel).toBeHidden();
   await routesPanel(page).getByRole('article', { name: 'Embedding', exact: true }).getByRole('button', { name: 'Launch', exact: true }).click();
   await expect(role).toHaveText('Embedding');
@@ -951,7 +1009,7 @@ test('preserves the draft on reselection, download arrows, and a pending profile
 
   await page.goto(`${core.origin}/`);
   await button(page, 'New runner').first().click();
-  const panel = drawer(page);
+  const panel = newRunner(page);
   const routeBox = panel.getByRole('checkbox', { name: 'Route Main to this runner', exact: true });
   await routeBox.check();
   await chooseSelect(page, panel.getByRole('combobox', { name: 'Role', exact: true }), 'Main');

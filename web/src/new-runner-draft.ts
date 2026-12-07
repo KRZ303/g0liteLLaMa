@@ -10,6 +10,7 @@ import {
   type LaunchPreset,
   type LaunchRole,
   type LaunchSelection,
+  type LaunchVariant,
 } from '@/features/launch/launch';
 import { runnerRoles, runnerUsable, visibleRunners } from '@/features/runners/runners';
 import type { RuntimeCandidate } from '@/features/resources/resources';
@@ -27,26 +28,21 @@ function emptyDraft(): Draft {
   return { preset: {}, pendingPreset: undefined, choices: {}, route: undefined, planDelay: 0 };
 }
 
-export const useNewRunnerDraft = create<Draft & { open: boolean }>(() => ({ ...emptyDraft(), open: false }));
+export const useNewRunnerDraft = create<Draft>(emptyDraft);
 
-export function openNewRunner(preset?: LaunchPreset) {
-  useNewRunnerDraft.setState(preset && (preset.role || preset.runtime || preset.modelId)
-    ? { open: true, pendingPreset: preset } : { open: true });
-}
-
-export function closeNewRunner() {
-  useNewRunnerDraft.setState({ open: false });
+export function prepareNewRunner(preset?: LaunchPreset) {
+  if (preset && (preset.role || preset.runtime || preset.modelId)) useNewRunnerDraft.setState({ pendingPreset: preset });
 }
 
 export function discardNewRunner() {
-  useNewRunnerDraft.setState({ ...emptyDraft(), open: false });
+  useNewRunnerDraft.setState(emptyDraft());
 }
 
 export function editNewRunner(choices: Partial<LaunchSelection>, planDelay = 0) {
   useNewRunnerDraft.setState((draft) => ({ choices: { ...draft.choices, ...choices }, planDelay }));
 }
 
-type LaunchModelListItem = Pick<LaunchModel, 'id' | 'role' | 'runtime' | 'state'> & Pick<Model, 'filename' | 'verification'>;
+type LaunchModelListItem = Pick<LaunchModel, 'id' | 'role' | 'runtime' | 'state'> & Pick<Model, 'filename' | 'verification' | 'managed'>;
 
 export function launchModels(discovery: LaunchDiscovery, models: readonly Model[] = []): LaunchModelListItem[] {
   const byID = new Map(discovery.models.map((model) => [model.id, model]));
@@ -152,11 +148,17 @@ export function recommendedLaunchRuntime(candidates: readonly RuntimeCandidate[]
   return candidates.find((candidate) => candidate.kind === runtime && candidate.recommended);
 }
 
+export function launchVariantReady(variant: LaunchVariant, device = '') {
+  return variant.ready && (variant.backend === 'cpu' && !device || variant.devices.some((candidate) =>
+    candidate.verified && (!device || (candidate.target || candidate.id) === device)));
+}
+
 export function launchBackends(discovery: LaunchDiscovery, runtime: string) {
   return (discovery.runtimes.find((item) => item.id === runtime)?.backends ?? []).map((backend) => {
     const record = discovery.backendReadiness?.backends.find((item) => item.runtime === runtime && item.backend === backend);
-    const hasReadyVariant = discovery.variants.some((variant) => variant.backend === backend && variant.ready);
-    const state = runtime === 'llamacpp' && hasReadyVariant ? 'available' : record?.effectiveState ?? 'unknown';
+    const state = runtime === 'llamacpp'
+      ? discovery.variants.some((variant) => variant.backend === backend && launchVariantReady(variant)) ? 'available' : 'unavailable'
+      : record?.effectiveState ?? 'unknown';
     return { backend, state };
   });
 }
@@ -177,7 +179,9 @@ export function resolveLaunchDraft(
   const backends = launchBackends(discovery, runtime);
   const recommended = recommendedLaunchRuntime(candidates, runtime)?.backend;
   const ready = backends.filter(({ state }) => state === 'available');
-  const profiles = discovery.profiles.filter((profile) => profile.runtime === runtime && profile.role === role);
+  const profiles = discovery.profiles.filter((profile) => profile.runtime === runtime && profile.role === role &&
+    (runtime !== 'llamacpp' || ready.some(({ backend }) => backend === profile.backend) && discovery.variants.some((variant) =>
+      variant.backend === profile.backend && (!profile.variant || variant.name === profile.variant) && launchVariantReady(variant, profile.device))));
   const savedDefault = profiles.at(-1);
   const unprobedCPU = role === 'main' && runtime === 'litert' && backends.some(({ backend, state }) => backend === 'cpu' && state === 'unknown')
     ? 'cpu' : '';
@@ -186,7 +190,7 @@ export function resolveLaunchDraft(
   const variants = runtime === 'llamacpp' ? discovery.variants.filter((item) => item.backend === backend) : [];
   const profile = profiles.filter((item) => item.backend === backend && (choices.device === undefined || item.device === choices.device) &&
     (choices.variant === undefined || !item.variant || item.variant === choices.variant)).at(-1);
-  const variant = choices.variant ?? (profile?.variant || variants.find((item) => item.ready)?.name || '');
+  const variant = choices.variant ?? (profile?.variant || variants.find((item) => launchVariantReady(item))?.name || '');
   const device = choices.device ?? (profile?.variant === variant ? profile?.device : undefined) ?? '';
   const selected = withConcreteLaunchDevice({ ...defaults, runtime, role, backend, variant, device }, variants);
   const profiled = selectionForLaunchProfile(profiles, selected);
@@ -228,11 +232,11 @@ export function canPlanLaunch(discovery: LaunchDiscovery, selection: LaunchSelec
     discovery.models.some((model) => model.id === selection.modelId && model.role === selection.role &&
       model.runtime === selection.runtime && model.state === 'present') &&
     (selection.runtime !== 'llamacpp' || discovery.variants.some((variant) =>
-      variant.name === selection.variant && variant.backend === selection.backend && variant.ready)) &&
+      variant.name === selection.variant && variant.backend === selection.backend && launchVariantReady(variant, selection.device))) &&
     (selection.portAuto || (Number.isInteger(selection.port) && selection.port >= 1 && selection.port <= 65535));
 }
 
-export function openPreparedNewRunner(
+export function prepareNewRunnerFromSelection(
   selection: LaunchSelection, discovery: LaunchDiscovery, catalog: readonly Model[], candidates: readonly RuntimeCandidate[],
 ) {
   const models = launchModels(discovery, catalog);
@@ -243,6 +247,6 @@ export function openPreparedNewRunner(
     const choices = choicesForLaunchContext(discovery, models, candidates, { ...draft, preset }, {
       ...preset, backend, variant, device, portAuto: draft.choices.portAuto ?? selection.portAuto,
     });
-    return { preset, choices, pendingPreset: undefined, open: true, planDelay: 0, route: previousRole === role ? draft.route : undefined };
+    return { preset, choices, pendingPreset: undefined, planDelay: 0, route: previousRole === role ? draft.route : undefined };
   });
 }

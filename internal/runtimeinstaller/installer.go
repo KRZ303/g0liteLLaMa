@@ -379,8 +379,17 @@ func (i *Installer) List(ctx context.Context) ([]Candidate, error) {
 }
 
 func (i *Installer) Install(ctx context.Context, key string) (Candidate, error) {
+	return i.InstallWithProgress(ctx, key, nil)
+}
+
+// InstallWithProgress reports download and installation phases for one candidate.
+func (i *Installer) InstallWithProgress(ctx context.Context, key string, report func(InstallProgress)) (Candidate, error) {
+	reportInstallPhase(report, "Waiting to install runtime")
 	i.mutationMu.Lock()
 	defer i.mutationMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Candidate{}, err
+	}
 	def, err := i.definition(key)
 	if err != nil {
 		return Candidate{}, err
@@ -391,12 +400,13 @@ func (i *Installer) Install(ctx context.Context, key string) (Candidate, error) 
 	switch def.Kind {
 	case KindLiteRT:
 		defer i.clearLiteRTValidation()
+		reportInstallPhase(report, "Installing and checking LiteRT-LM")
 		diagnostic, err = i.installLiteRT(ctx, def)
 		if err != nil {
 			return Candidate{}, err
 		}
 	case KindLlamaCPP:
-		diagnostic, err = i.installLlama(ctx, def)
+		diagnostic, err = i.installLlama(ctx, def, report)
 		if err != nil {
 			return Candidate{}, err
 		}
@@ -735,7 +745,7 @@ func executableNameForOS(name string, goos string) string {
 	return name
 }
 
-func (i *Installer) installLlama(ctx context.Context, def Definition) (string, error) {
+func (i *Installer) installLlama(ctx context.Context, def Definition, report func(InstallProgress)) (string, error) {
 	root := i.runtimeRoot(def.Kind)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
@@ -748,7 +758,7 @@ func (i *Installer) installLlama(ctx context.Context, def Definition) (string, e
 
 	archives := append([]Archive{{URL: def.URL, SHA256: def.SHA256, Archive: def.Archive}}, def.Extras...)
 	for _, archive := range archives {
-		path, err := download(ctx, i.httpClient, tmp, archive)
+		path, err := download(ctx, i.httpClient, tmp, archive, report)
 		if err != nil {
 			return "", err
 		}
@@ -758,13 +768,15 @@ func (i *Installer) installLlama(ctx context.Context, def Definition) (string, e
 				return "", err
 			}
 		}
-		if err := extractArchive(path, archive.Archive, destination); err != nil {
+		reportInstallPhase(report, "Extracting "+archiveName(archive))
+		if err := extractArchive(ctx, path, archive.Archive, destination); err != nil {
 			return "", err
 		}
 		if err := os.Remove(path); err != nil {
 			return "", err
 		}
 		if archive.Flatten {
+			reportInstallPhase(report, "Installing libraries from "+archiveName(archive))
 			if err := flattenIntoServerDir(destination, tmp, i.goos); err != nil {
 				return "", err
 			}
@@ -775,10 +787,11 @@ func (i *Installer) installLlama(ctx context.Context, def Definition) (string, e
 		return "", errors.New("llama.cpp archive has no llama-server executable")
 	}
 	if def.OpenVINORuntime {
-		if err := i.installOpenVINORuntime(ctx, filepath.Dir(executable), path.Base(def.URL)); err != nil {
+		if err := i.installOpenVINORuntime(ctx, filepath.Dir(executable), archiveName(archives[0]), report); err != nil {
 			return "", err
 		}
 	}
+	reportInstallPhase(report, "Finalizing runtime installation")
 	if err := os.WriteFile(filepath.Join(tmp, llamaReleaseMarker), []byte(managedLlamaRelease+"\n"), 0o644); err != nil {
 		return "", err
 	}
@@ -820,11 +833,12 @@ func flattenIntoServerDir(extracted, root, goos string) error {
 	return os.RemoveAll(extracted)
 }
 
-func (i *Installer) installOpenVINORuntime(ctx context.Context, target string, llamaAsset string) error {
+func (i *Installer) installOpenVINORuntime(ctx context.Context, target string, llamaAsset string, report func(InstallProgress)) error {
 	version := openVINOVersion(llamaAsset)
 	if version == "" {
 		return fmt.Errorf("cannot determine OpenVINO version from llama.cpp asset %q", llamaAsset)
 	}
+	reportInstallPhase(report, "Finding OpenVINO "+version)
 	archive, err := i.openVINOArchive(ctx, version)
 	if err != nil {
 		return err
@@ -834,14 +848,16 @@ func (i *Installer) installOpenVINORuntime(ctx context.Context, target string, l
 		return err
 	}
 	defer os.RemoveAll(payload)
-	archivePath, err := download(ctx, i.httpClient, payload, archive)
+	archivePath, err := download(ctx, i.httpClient, payload, archive, report)
 	if err != nil {
 		return err
 	}
-	if err := extractArchive(archivePath, archive.Archive, payload); err != nil {
+	reportInstallPhase(report, "Extracting "+archiveName(archive))
+	if err := extractArchive(ctx, archivePath, archive.Archive, payload); err != nil {
 		return err
 	}
-	return copyTree(filepath.Join(payload, "openvino", "libs"), target)
+	reportInstallPhase(report, "Installing OpenVINO libraries")
+	return copyTree(ctx, filepath.Join(payload, "openvino", "libs"), target)
 }
 
 func openVINOVersion(asset string) string {
@@ -889,9 +905,12 @@ func (i *Installer) openVINOArchive(ctx context.Context, version string) (Archiv
 	return Archive{}, fmt.Errorf("OpenVINO %s has no Windows x64 wheel", version)
 }
 
-func copyTree(source string, target string) error {
+func copyTree(ctx context.Context, source string, target string) error {
 	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		relative, err := filepath.Rel(source, path)
@@ -917,7 +936,7 @@ func copyTree(source string, target string) error {
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(out, in)
+		_, copyErr := io.Copy(out, cancelableReader{ctx, in})
 		return errors.Join(copyErr, out.Close())
 	})
 }
@@ -949,12 +968,13 @@ func (i *Installer) replaceRuntimeDir(root string, target string, tmp string) (s
 	return "", nil
 }
 
-func download(ctx context.Context, client *http.Client, dir string, archive Archive) (string, error) {
+func download(ctx context.Context, client *http.Client, dir string, archive Archive, report func(InstallProgress)) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archive.URL, nil)
 	if err != nil {
 		return "", err
 	}
 	name := path.Base(req.URL.Path)
+	reportInstallPhase(report, "Downloading "+name)
 	resp, err := client.Do(req)
 	if err != nil {
 		var urlError *url.Error
@@ -977,13 +997,18 @@ func download(ctx context.Context, client *http.Client, dir string, archive Arch
 	}
 	defer out.Close()
 	hash := sha256.New()
-	written, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(resp.Body, maxManagedArchiveBytes+1))
+	destination := io.MultiWriter(out, hash)
+	if report != nil {
+		destination = io.MultiWriter(destination, &archiveProgress{name: name, total: resp.ContentLength, report: report})
+	}
+	written, err := io.Copy(destination, io.LimitReader(resp.Body, maxManagedArchiveBytes+1))
 	if err != nil {
 		return "", err
 	}
 	if written > maxManagedArchiveBytes {
 		return "", fmt.Errorf("download %s exceeds the %d-byte archive limit", name, maxManagedArchiveBytes)
 	}
+	reportInstallPhase(report, "Verifying "+name)
 	got := hex.EncodeToString(hash.Sum(nil))
 	want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(archive.SHA256)), "sha256:")
 	if want == "" {
@@ -1440,19 +1465,19 @@ func defaultSyncDirectory(path string) error {
 	return directory.Sync()
 }
 
-func extractArchive(path string, kind string, target string) error {
+func extractArchive(ctx context.Context, path string, kind string, target string) error {
 	budget := maxManagedExtractedBytes
 	switch kind {
 	case "tar.gz":
-		return extractTarGz(path, target, &budget)
+		return extractTarGz(ctx, path, target, &budget)
 	case "zip":
-		return extractZip(path, target, &budget)
+		return extractZip(ctx, path, target, &budget)
 	default:
 		return fmt.Errorf("unsupported archive %q", kind)
 	}
 }
 
-func extractTarGz(path string, target string, budget *int64) error {
+func extractTarGz(ctx context.Context, path string, target string, budget *int64) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -1463,7 +1488,7 @@ func extractTarGz(path string, target string, budget *int64) error {
 		return err
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(cancelableReader{ctx, gz})
 	entries := 0
 	for {
 		header, err := tr.Next()
@@ -1592,7 +1617,7 @@ func rejectSymlinkEntry(path string, name string) error {
 	return nil
 }
 
-func extractZip(path string, target string, budget *int64) error {
+func extractZip(ctx context.Context, path string, target string, budget *int64) error {
 	reader, err := zip.OpenReader(path)
 	if err != nil {
 		return err
@@ -1602,6 +1627,9 @@ func extractZip(path string, target string, budget *int64) error {
 		return errArchiveEntryLimit
 	}
 	for _, entry := range reader.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		path, err := safeArchivePath(target, entry.Name)
 		if err != nil {
 			return err
@@ -1633,7 +1661,7 @@ func extractZip(path string, target string, budget *int64) error {
 			in.Close()
 			return err
 		}
-		copyErr := copyArchiveEntry(out, in, budget, int64(entry.UncompressedSize64))
+		copyErr := copyArchiveEntry(out, cancelableReader{ctx, in}, budget, int64(entry.UncompressedSize64))
 		closeErr := errors.Join(in.Close(), out.Close())
 		if copyErr != nil || closeErr != nil {
 			return errors.Join(copyErr, closeErr)

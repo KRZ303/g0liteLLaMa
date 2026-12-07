@@ -6,7 +6,6 @@ import { operationLogSource, runtimeCheckFailure, type startBackendProbe } from 
 import type { ApiClient } from '@/lib/api/client';
 import type { Task } from '@/lib/workspace';
 import { feedbackError, InlineError, reportTaskNotice, TaskProgress, toastResult, useTaskProgress } from './feedback';
-import { closeNewRunner } from './new-runner-draft';
 
 type ProbeBackend = Parameters<typeof startBackendProbe>[1]['backend'];
 
@@ -36,7 +35,6 @@ export function useRuntimeCheckNotices(candidates: readonly RuntimeCandidate[] |
       toastResult(candidate.label, 'check failed.', {
         error: true, detail: feedbackError(new Error(diagnostic), ''), id: `runtime-check-${candidate.key}`,
         outputSource: operationLogSource('runtime', candidate.key),
-        onShowOutput: closeNewRunner,
       });
     }
     previous.current = failures;

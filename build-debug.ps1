@@ -17,6 +17,6 @@ try {
   Pop-Location
 }
 
-Write-Host "Binary folder: $Folder"
-Write-Host "Run: $PSScriptRoot\debug-g0litellama.ps1"
+Write-Host "Debug core: $Binary"
+Write-Host 'Run from the checkout: .\run.ps1'
 exit $LASTEXITCODE

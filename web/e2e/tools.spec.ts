@@ -38,7 +38,7 @@ async function capture(page: Page, name: string) {
   }
 }
 
-test('links the four tools and presets New runner without navigating away', async ({ page, core }) => {
+test('links the four tools and presets New runner with a return to the originating tool', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
   await routeRunners(page, core.origin, () => []);
   await page.goto(`${core.origin}/tools`);
@@ -60,12 +60,12 @@ test('links the four tools and presets New runner without navigating away', asyn
       await expect(button(page, 'Add files')).toBeDisabled();
     }
     await button(page, 'Launch one').click();
-    const sheet = page.getByRole('dialog', { name: 'New runner', exact: true });
-    await expect(sheet.getByRole('combobox', { name: 'Role', exact: true })).toHaveText(role);
-    await expect(page).toHaveURL(address);
+    const newRunner = page.getByRole('region', { name: 'New runner', exact: true });
+    await expect(newRunner.getByRole('combobox', { name: 'Role', exact: true })).toHaveText(role);
+    await expect(page).toHaveURL(`${core.origin}/runners/new`);
     if (name === 'Embeddings') await capture(page, 'tools-launch-embedding.png');
-    await page.keyboard.press('Escape');
-    await expect(sheet).toBeHidden();
+    await newRunner.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(page).toHaveURL(address);
   }
 });
 

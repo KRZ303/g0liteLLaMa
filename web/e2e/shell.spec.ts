@@ -204,25 +204,13 @@ test('body, secondary and primary button text meet AA contrast in every theme an
   }
 });
 
-test('reduced motion disables panel and toast animation', async ({ page, core }) => {
+test('reduced motion disables Activity and toast animation', async ({ page, core }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await seedBrowserSession(page, core.origin, core.credentials);
   await page.goto(`${core.origin}/chat`);
-  await page.getByRole('link', { name: 'Runners', exact: true }).click();
-  await page.getByRole('button', { name: 'New runner', exact: true }).click();
-  const sheet = page.getByRole('dialog', { name: 'New runner', exact: true });
-  const backdrop = page.locator('[data-slot="sheet-overlay"]');
-  await expect(sheet).toBeVisible();
-  await expect(backdrop).toBeVisible();
-  for (const part of [sheet, backdrop]) {
-    await expect(part).toHaveCSS('transition-property', 'none');
-    await expect(part).toHaveCSS('animation-name', 'none');
-  }
-  await page.keyboard.press('Escape');
-  await expect(sheet).toBeHidden();
-
   await activity(page).click();
   await expect(panel(page)).toBeVisible();
+  await expect(panel(page)).toHaveCSS('transition-duration', '0s');
   await expect(panel(page)).toHaveCSS('animation-name', 'none');
   await activity(page).click();
 
@@ -285,6 +273,7 @@ test('redacts a credential-shaped field in a selected event payload', async ({ p
 });
 
 test('renders, filters, pauses, and clears WebSocket logs without reloading on status', async ({ page, core }) => {
+  await page.setViewportSize({ width: 1512, height: 900 });
   await seedBrowserSession(page, core.origin, core.credentials);
   let logsSocket: WebSocketRoute | undefined;
   await page.routeWebSocket(`ws://${new URL(core.origin).host}${prefix}/ws`, (socket) => {
@@ -316,7 +305,17 @@ test('renders, filters, pauses, and clears WebSocket logs without reloading on s
     if (request.url().startsWith(`${core.origin}${prefix}/`) || request.isNavigationRequest()) requests.push(request.url());
   });
   await activity(page).click();
+  await expect(panel(page).getByRole('group', { name: 'Log controls' })).toBeHidden();
   await panel(page).getByRole('tab', { name: 'Logs', exact: true }).click();
+  const tabList = panel(page).getByRole('tablist');
+  const controls = panel(page).getByRole('group', { name: 'Log controls' });
+  await expect(tabList.getByRole('combobox')).toHaveCount(0);
+  const tabBounds = (await tabList.boundingBox())!;
+  const controlBounds = (await controls.boundingBox())!;
+  const panelBounds = (await panel(page).boundingBox())!;
+  expect(controlBounds.y).toBeCloseTo(tabBounds.y + (tabBounds.height - controlBounds.height) / 2);
+  expect(controlBounds.x).toBeGreaterThan(tabBounds.x + tabBounds.width);
+  expect(controlBounds.x + controlBounds.width).toBeLessThan(panelBounds.x + panelBounds.width);
   socket.send(JSON.stringify({ type: 'status', status: { fixture: 'status frame' } }));
   const send = (seq: number, source: string, stream: string, line: string) =>
     socket.send(JSON.stringify({ type: 'log', entry: { seq, source, stream, line } }));
@@ -410,11 +409,15 @@ test('toggles and drags the Activity bar and keeps the resized panel on reload',
   await bar.click();
   await expect(bar).toHaveAttribute('aria-expanded', 'true');
   await expect(panel(page)).toBeVisible();
-  const barTop = (await bar.boundingBox())!.y;
+  const openBar = (await bar.boundingBox())!;
   const expanded = (await panel(page).boundingBox())!;
-  expect(expanded.y + expanded.height).toBeLessThanOrEqual(barTop);
+  expect(expanded.y + expanded.height).toBeCloseTo(openBar.y);
+  expect(expanded.x).toBeCloseTo(openBar.x);
+  expect(expanded.width).toBeCloseTo(openBar.width);
   await bar.click();
   await expect(panel(page)).toBeHidden();
+  await expect(page.locator('#activity-panel')).toHaveAttribute('inert', '');
+  expect((await bar.boundingBox())!.y).toBeCloseTo(openBar.y);
   for (const key of ['Enter', 'Space']) {
     await bar.press(key);
     await expect(panel(page)).toBeVisible();
@@ -472,7 +475,9 @@ test('the command palette opens every Navigate address and supports keyboard sel
     ['Chat', '/chat'],
     ['Tools, Embeddings', '/tools/embeddings'],
     ['Tools, Rerank', '/tools/rerank'],
+    ['Tools, Decisions', '/tools/decisions'],
     ['Tools, Benchmark', '/tools/benchmark'],
+    ['API explorer', '/api-explorer'],
     ['Library, Models', '/library/models'],
     ['Library, Runtimes', '/library/runtimes'],
     ['Settings, Account and API key', '/settings/account'],

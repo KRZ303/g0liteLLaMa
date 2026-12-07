@@ -34,7 +34,7 @@ func TestTaskLifecycleActions(t *testing.T) {
 		Time:   started.Add(time.Second),
 		Payload: MustPayload(TaskProgressPayload{
 			TaskID:   "task-1",
-			Progress: TaskProgress{Percent: 50, Message: "starting runner"},
+			Progress: TaskProgress{Percent: 50, Indeterminate: true, Message: "starting runner"},
 			Message:  "runner process launched",
 		}),
 	})
@@ -63,8 +63,8 @@ func TestTaskLifecycleActions(t *testing.T) {
 	if task.Status != TaskCompleted {
 		t.Fatalf("status = %q, want %q", task.Status, TaskCompleted)
 	}
-	if task.Progress.Percent != 100 {
-		t.Fatalf("progress percent = %v, want 100", task.Progress.Percent)
+	if task.Progress.Percent != 100 || task.Progress.Indeterminate {
+		t.Fatalf("progress = %+v, want determinate 100%%", task.Progress)
 	}
 	if task.Summary != "runner LM-M-1 started" {
 		t.Fatalf("summary = %q", task.Summary)
@@ -270,13 +270,20 @@ func TestTaskTerminalActionsDoNotRewriteCancelledTask(t *testing.T) {
 					Payload: MustPayload(TaskCancelPayload{TaskID: "task-1"}),
 				},
 				{
+					Type:   ActionTypeTaskProgress,
+					Source: SourceTask,
+					Payload: MustPayload(TaskProgressPayload{
+						TaskID: "task-1", Progress: TaskProgress{Message: "late progress"},
+					}),
+				},
+				{
 					Type:    terminalActionForStatus(status),
 					Source:  SourceTask,
 					Payload: terminalPayloadForStatus(status),
 				},
 			})
-			if replayed != 3 {
-				t.Fatalf("replayed = %d, want 3", replayed)
+			if replayed != 4 {
+				t.Fatalf("replayed = %d, want 4", replayed)
 			}
 			if got := state.Tasks.Items["task-1"].Status; got != TaskCancelled {
 				t.Fatalf("status = %q, want %q", got, TaskCancelled)

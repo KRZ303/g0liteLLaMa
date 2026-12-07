@@ -19,28 +19,47 @@ export function Library({ api, tasks, runners, section }: {
 }) {
   const navigate = useNavigate();
   const queries = createQueries(api);
-  const models = useQuery(queries.models);
+  const models = useQuery({
+    ...queries.models,
+    enabled: section === 'Models',
+    refetchOnMount: 'always',
+    refetchInterval: 5_000,
+  });
   const installs = useQuery(queries.runtimeInstalls);
   const runnerAssignments = useQuery({ ...queries.runners, enabled: section === 'Models' });
+  const discovery = useQuery({
+    ...queries.discovery,
+    enabled: section === 'Models' && (models.data?.inventory.some(({ runtime, launchUnavailableReason }) =>
+      runtime && !launchUnavailableReason) ?? false),
+    staleTime: 0,
+  });
   const [nextcloudURL, setNextcloudURL] = useState('');
-  const missing = models.data && missingDefaultModels(models.data.models, models.data.defaultSetupModelIDs);
+  const missing = models.data && missingDefaultModels(models.data.suggestions, models.data.defaultSetupModelIDs);
   const installed = installs.data?.candidates.filter(({ installed }) => installed).length;
+  const runtimeIssues = new Map(discovery.data?.runtimes.flatMap((runtime) => runtime.installed ? [] : [
+    [runtime.id, runtime.error || `Install ${runtime.label} to launch this model.`] as const,
+  ]));
+  const inventory = models.data?.inventory.map((model) => {
+    const reason = runtimeIssues.get(model.runtime);
+    return reason && !model.launchUnavailableReason ? { ...model, launchUnavailableReason: reason } : model;
+  });
 
   return (
     <Tabs value={section} onValueChange={(tab) => void navigate(tab === 'Runtimes' ? '/library/runtimes' : '/library/models')}>
       <TabsList variant="line" aria-label="Library">
-        <TabsTrigger value="Models" className="px-2">Models
-          {missing && <Badge variant="secondary">{missing.length} missing</Badge>}
-        </TabsTrigger>
+        <TabsTrigger value="Models" className="px-2">Models</TabsTrigger>
         <TabsTrigger value="Runtimes" className="px-2">Runtimes
           {installed !== undefined && <Badge variant="secondary">{installed} installed</Badge>}
         </TabsTrigger>
       </TabsList>
       <TabsContent value="Models" className="grid gap-3">
-        <LibraryQueryError error={models.error} message="The model catalog could not be loaded." retry={models.refetch} />
-        {models.data?.models.some(({ state }) => state === 'present') &&
+        <LibraryQueryError error={models.error} message="The model inventory could not be loaded." retry={models.refetch} />
+        {models.data?.inventory.some(({ managed }) => managed !== false) &&
           <LibraryQueryError error={runnerAssignments.error} message="Runner assignments could not be loaded." retry={runnerAssignments.refetch} />}
-        {models.data && missing ? <LibraryModels api={api} models={models.data.models} missing={missing} tasks={tasks}
+        {models.data && inventory && missing ? <LibraryModels api={api} inventory={inventory} suggestions={models.data.suggestions}
+          modelFolder={models.data.modelFolder} inventoryError={models.data.inventoryError}
+          rescanning={models.isFetching} rescan={() => void models.refetch({ cancelRefetch: false })}
+          missing={missing} tasks={tasks}
           runners={runnerAssignments.isError ? undefined : runners} nextcloudURL={nextcloudURL} setNextcloudURL={setNextcloudURL} /> :
           models.isPending && <p role="status">Loading models…</p>}
       </TabsContent>

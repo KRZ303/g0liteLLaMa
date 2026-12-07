@@ -184,14 +184,6 @@ func setupStartCommand(executable, appRoot, addr string, allowUnsafeBind bool) s
 	command := quote(executable)
 	if runtime.GOOS == "windows" {
 		command = "& " + command
-		if info, err := os.Stat("launch-g0litellama.ps1"); err == nil && !info.IsDir() {
-			command = `.\launch-g0litellama.ps1 -Headless`
-		}
-	} else if info, err := os.Stat("launch-g0litellama.sh"); err == nil && !info.IsDir() {
-		command = "./launch-g0litellama.sh"
-		if runtime.GOOS == "darwin" {
-			command += " --headless"
-		}
 	}
 	if appRoot != "" {
 		command += " -app-root " + quote(appRoot)

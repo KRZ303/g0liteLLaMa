@@ -4,13 +4,15 @@ g0liteLLaMa is a single-account workbench for managing LiteRT-LM and llama.cpp
 runners. One React web UI runs in the Wails app on macOS and Windows or in a
 browser against the headless core on Linux and macOS.
 
-The repo root is the Go module. Root scripts install, configure, launch, build,
-and test the application.
+The repo root is the Go module. Use the root scripts to build or run the core
+and desktop app.
 
 ## Current Status And Next Work
 
 The approved work order is in [docs/roadmap.md](docs/roadmap.md).
 Resume its active Loop Factory spec before selecting later work.
+The Git history groups development into milestones. Older verification receipts
+cite the original revisions from the private history and use generic paths.
 The September 6 review confirmed a clean baseline at `757df33` and no published
 GitHub release, tag, or Actions workflow. These are dated observations.
 
@@ -96,43 +98,43 @@ installer package. Generated artifacts are ignored by Git.
 
 No binary release is currently published in
 [GitHub Releases](https://github.com/KRZ303/g0liteLLaMa/releases). Build from
-an authenticated source checkout, or copy a trusted host artifact from another
+a source checkout, or copy a trusted host artifact from another
 builder. A local `dist/` directory does not prove remote publication.
 
-Source builds need Git, Go 1.27.4 or newer, and Bun 1.4.5. On Linux,
-`install.sh` builds the core release artifacts under `dist/`. On macOS, it also
-stages the Wails app. On Windows, `install.ps1` stages the Wails app.
-
-Linux:
+Source builds need Git, Go 1.27.4 or newer, and Bun 1.4.5. For platform
+dependencies, see [Developer Quickstart](#developer-quickstart).
+Clone the repository and enter it.
 
 ```bash
 git clone https://github.com/KRZ303/g0liteLLaMa.git
 cd g0liteLLaMa
-./install.sh
-./launch-g0litellama.sh setup
-./launch-g0litellama.sh -launch-runtime=false
 ```
 
-Open the address printed by the launcher. The default is
-`http://127.0.0.1:9379/`.
-
-macOS:
+On Linux, set up and run the headless core. Use the same commands for the
+browser workflow on macOS.
 
 ```bash
-git clone https://github.com/KRZ303/g0liteLLaMa.git
-cd g0liteLLaMa
-./install.sh
-./launch-g0litellama.sh
+./run.sh setup
+./run.sh -launch-runtime=false
 ```
 
-Windows PowerShell:
+Open the address that the core prints. The default is `http://127.0.0.1:9379/`.
+
+On macOS, run the desktop app from the checkout.
+
+```bash
+./run-desktop.sh
+```
+
+On Windows, run the desktop app from the checkout in PowerShell.
 
 ```powershell
-git clone https://github.com/KRZ303/g0liteLLaMa.git
-Set-Location .\g0liteLLaMa
-.\install.ps1
-.\launch-g0litellama.ps1
+.\run-desktop.ps1
 ```
+
+The run scripts build missing debug binaries. The desktop script starts Vite.
+Stop either run script with `Ctrl+C`. The desktop app prompts you to create an
+account on first start.
 
 The application ships without models or inference runtimes.
 The LiteRT-LM installer uses `uv` from `PATH` first, then reuses or downloads a pinned copy.
@@ -161,16 +163,31 @@ the application-managed backend probe before you launch a runner.
 
 ## Developer Quickstart
 
-Run these commands from the repository root. Build the web UI with Bun 1.4.5
-and compile the core with Go 1.27.4 or newer. The Wails app needs Xcode command
-line tools on macOS and the WebView2 runtime on Windows.
+Run the scripts from the repository root. Use `.sh` on macOS and Linux.
+Use `.ps1` in Windows PowerShell.
 
-The release and desktop builders embed the React UI. Use `bun run web:dev` to serve it directly.
-Run `bun run typecheck`, `bun run web:test`, and `bun run web:e2e` to verify the UI.
+| Script | What it does |
+| --- | --- |
+| `run` | Starts the headless debug core with the embedded UI. Builds it if missing. |
+| `run-desktop` | Starts the debug desktop app with Vite. Builds it if missing. |
+| `run-release` | Starts the headless release core with the embedded UI. Builds it if missing. |
+| `run-release-desktop` | Opens the staged desktop release. Builds it if missing. |
+| `build-debug` | Rebuilds the debug core in `dist/debug/`. |
+| `build-debug-desktop` | Rebuilds the debug desktop executable in `dist/debug/`. |
+| `build-release` | Builds the six core release targets under `dist/`. |
+| `build-release-desktop` | Stages the unsigned desktop app for the host under `dist/desktop-<target>/`. |
+| `build-all` | Builds the core release targets. Also stages the native desktop app on macOS and Windows. |
+| `install-desktop` | Builds the desktop release and copies it to the platform's installed app location. |
+| `install-and-run-desktop` | Installs the desktop release and opens it. |
+| `configure` | Probes local inference runtimes for developer tests. See [Verification](#verification). |
+| `clean` | Deletes ignored and untracked checkout files except `models/`. |
+
+After changing Go code, use the matching debug build script to refresh the executable.
+To verify the UI, run `bun run typecheck`, `bun run web:test`, and `bun run web:e2e`.
 
 ### Linux (Debian or Ubuntu)
 
-1. Install dependencies:
+Install the tools and dependencies.
 
 ```bash
 sudo apt update
@@ -194,28 +211,7 @@ bun install --frozen-lockfile
 
 Persist `/usr/local/go/bin` and `$HOME/.bun/bin` in your shell `PATH`.
 
-2. Build the debug core:
-
-```bash
-./build-debug.sh
-```
-
-3. Build the release core:
-
-```bash
-./build-release.sh
-```
-
-4. Run the release core:
-
-```bash
-./launch-g0litellama.sh setup
-./launch-g0litellama.sh -launch-runtime=false
-```
-
-5. Open the address that the launcher prints and sign in.
-
-6. Run verification:
+Run verification.
 
 ```bash
 scripts/validate.sh
@@ -224,14 +220,14 @@ bun run web:e2e
 
 ### Windows (PowerShell)
 
-1. Install dependencies:
+Install the tools.
 
 ```powershell
 winget install --exact --id GoLang.Go
 iex "& {$(irm https://bun.com/install.ps1)} -Version 1.4.5"
 ```
 
-Restart PowerShell so the new tools are on `PATH`, then run:
+Restart PowerShell so the new tools are on `PATH`. Install frontend dependencies.
 
 ```powershell
 bun install --frozen-lockfile
@@ -240,39 +236,7 @@ bun install --frozen-lockfile
 Windows 10 1803 and newer normally include WebView2, which the Wails shell
 requires. No Rust toolchain and no Visual Studio build tools are needed.
 
-2. Start desktop development with Vite:
-
-```powershell
-.\desktop.ps1
-```
-
-`desktop.ps1` stays attached. Stop it with `Ctrl+C`.
-
-3. Build the unsigned desktop bundle:
-
-```powershell
-.\desktop-build.ps1
-```
-
-The bundle is under `dist\desktop-<target>\g0liteLLaMa\`.
-Run `g0litellama-desktop.exe` from that directory.
-
-4. Clean:
-
-```powershell
-# Preview first. The real clean deletes every ignored and untracked file
-# except models/.
-git clean -ndx -e models/
-.\clean.ps1
-```
-
-5. Run:
-
-```powershell
-.\launch-g0litellama.ps1
-```
-
-6. Useful checks:
+Run verification.
 
 ```powershell
 go version
@@ -282,13 +246,9 @@ bun run web:check
 Push-Location desktop\wails; $env:GOWORK = "off"; go vet ./...; Pop-Location
 ```
 
-There is no Windows installer package. `desktop-install.ps1` copies the staged
-bundle into `%LOCALAPPDATA%\g0liteLLaMa`; it does not create a system
-installation or add the CLI to `PATH`.
-
 ### macOS
 
-1. Install dependencies:
+Install the tools and dependencies.
 
 ```bash
 xcode-select --install
@@ -306,59 +266,7 @@ The commands assume [Homebrew](https://brew.sh/) is installed. Persist
 toolchain and the Cocoa/WebKit frameworks the Wails shell links; no Rust
 toolchain is needed.
 
-2. Build debug:
-
-```bash
-# Headless core
-./build-debug.sh
-
-# Desktop shell: builds from source and runs against Vite
-./desktop.sh
-```
-
-`desktop.sh` stays attached. Stop it with `Ctrl+C`.
-
-3. Build release:
-
-```bash
-# Headless core release artifacts
-./build-release.sh
-
-# Unsigned macOS app bundle
-./desktop-build.sh
-
-# Copy the bundle to /Applications
-./desktop-install.sh
-
-# Install, then open it
-./desktop-release.sh
-```
-
-The bundle is `dist/desktop-<target>/g0liteLLaMa.app`. It contains
-`g0litellama-desktop`, `g0litellama`, an icon, and `Info.plist`. There is no
-DMG, notarization, or updater.
-
-4. Clean:
-
-```bash
-# Preview first. The real clean deletes every ignored and untracked file
-# except models/.
-git clean -ndx -e models/
-./clean.sh
-```
-
-5. Run:
-
-```bash
-# Desktop app
-./launch-g0litellama.sh
-
-# Release core with browser access
-./launch-g0litellama.sh --headless setup
-./launch-g0litellama.sh --headless -launch-runtime=false
-```
-
-6. Useful checks:
+Run verification.
 
 ```bash
 go version
@@ -368,49 +276,60 @@ bun run web:check
 (cd desktop/wails && GOWORK=off go vet ./...)
 ```
 
-Desktop builds are unsigned. Signing, notarization, updater, and store
-publication are separate release-operator work.
+### Clean generated files
+
+Cleanup deletes ignored and untracked checkout files except `models/`.
+It also removes `desktop/wails/bin/`. Preview the Git cleanup with
+`git clean -ndx -e models/` before running `./clean.sh` or `.\clean.ps1`.
 
 ## Run
 
-On macOS, the launcher starts the desktop app by default.
+The [fresh checkout commands](#fresh-checkout) run debug builds. The release
+run scripts use artifacts in `dist/` and build them if missing.
+
+### Core release
+
+On Linux or macOS, run `setup` before the first headless start.
 
 ```bash
-./launch-g0litellama.sh
+./run-release.sh setup
+./run-release.sh -launch-runtime=false
 ```
 
-On Windows, the PowerShell launcher starts the desktop app by default.
+Open the address that the core prints and sign in. The default is
+`http://127.0.0.1:9379/`. You can also pass the same arguments to the executable
+for your [platform](#platform-support).
+
+### Desktop release
+
+Quit the running desktop app before switching between debug and release.
+
+On macOS, open the staged app.
+
+```bash
+./run-release-desktop.sh
+```
+
+On Windows, open the staged app in PowerShell.
 
 ```powershell
-.\launch-g0litellama.ps1
+.\run-release-desktop.ps1
 ```
 
-On Linux, the launcher starts the headless core and prints the web UI address.
-On macOS, pass `--headless` to start the same core. Open the printed address in
-a browser and sign in. The default is `http://127.0.0.1:9379/`.
-You can also open `http://localhost:9379/` on the default loopback listener.
+The macOS bundle is `dist/desktop-<target>/g0liteLLaMa.app`. The Windows
+executable is `dist/desktop-x86_64-pc-windows-msvc/g0liteLLaMa/g0litellama-desktop.exe`.
+To stage the desktop release without opening it, run `build-release-desktop`.
+To build and copy it to `/Applications` on macOS or `%LOCALAPPDATA%\g0liteLLaMa`
+on Windows, run `install-desktop`. To also open the installed copy, run
+`install-and-run-desktop`. The desktop bundles are unsigned.
 
-The desktop app prompts you to create the account on first start.
-Before the first headless start, run `g0litellama setup` in a terminal.
-
-```bash
-# Linux
-./launch-g0litellama.sh setup
-./launch-g0litellama.sh -launch-runtime=false
-
-# macOS
-./launch-g0litellama.sh --headless setup
-./launch-g0litellama.sh --headless -launch-runtime=false
-```
+### Core options
 
 The headless core starts the default LiteRT runner unless you pass
 `-launch-runtime=false`. Use that flag for setup before you have a runtime and
 model. Stop the headless core with `Ctrl+C`.
 
-Use `--desktop` on macOS or `-Desktop` in PowerShell to select the desktop app.
-On Linux, that option reports how to start the headless core and open the UI.
-
-Useful core flags:
+Pass flags to `run`, `run-release`, or the core executable.
 
 ```text
 -config /etc/g0litellama/config.json
@@ -493,13 +412,10 @@ Install the pinned frontend toolchain from the one root lockfile:
 bun install --frozen-lockfile
 ```
 
-For desktop development with hot reload, run one command:
+For desktop development with hot reload, run `./run-desktop.sh` on macOS or
+`.\run-desktop.ps1` on Windows.
 
-```bash
-bun run desktop:dev
-```
-
-It builds the shell, starts Vite with `VITE_G0LITELLAMA_ORIGIN` pointing at the
+The script builds the shell if missing, starts Vite with `VITE_G0LITELLAMA_ORIGIN` pointing at the
 fixed development core port `127.0.0.1:9379`, and launches the shell with
 `G0LITELLAMA_DESKTOP_DEV=1`. The page keeps the session token, the native
 commands, and hot reload.
@@ -515,8 +431,8 @@ Production builds omit the development session form and reject the development
 origin sentinel. The desktop shell owns the token handoff.
 
 The release builders run `web:build` to build React. The builders compile the core
-with `webassets` and the Wails shell with `production,webassets`. Development
-uses Vite and omits `webassets`, so a fresh checkout needs no pre-existing
+with `webassets` and the Wails shell with `production,webassets`. Debug desktop
+builds use Vite and omit `webassets`, so a fresh checkout needs no pre-existing
 `web/dist`.
 Plain `go test` and Go-only development builds use no
 generated frontend, so stale `web/dist` output cannot enter them.
@@ -566,9 +482,11 @@ and Quit. Quit cancels the core, waits at most twenty seconds, and exits.
 macOS Cmd+Q uses the same path. A second launch focuses the existing window
 instead of booting a second core.
 
-The page has exactly two native commands: folder selection and application
-quit. Both are authenticated core routes. The renderer cannot choose
-executables or invoke generic shell, filesystem, process, or HTTP operations.
+The macOS and Windows apps draw their own full-width title bar and outer border. Drag the title area to move the window.
+The system title bar stays available until the app has drawn its controls.
+Close hides the window and keeps the core running. Use Quit to stop the application.
+The workbench shows slim scrollbars while scrolling and hides them at rest.
+Folder selection and application quit use authenticated core routes.
 
 Run the desktop checks with:
 
@@ -619,6 +537,13 @@ After Setup completes, the app opens Runners. Open Setup again from Settings, Ma
 | `g0litellama check` | Print the `uv` state, hardware, runtime candidates, and recommended set. |
 
 Use Library to install and select runtimes or download models.
+Open **Library → Models** to see the active model folder. Copy a model into that folder or any subfolder.
+Inventory refreshes while open. Use **Rescan** to refresh immediately.
+Inventory includes unfamiliar formats and models without an installed runtime.
+Compatible models copied by hand or downloaded before ownership receipts remain available to New runner.
+Manage those files in the displayed folder. Library offers Delete for unchanged files with a matching download receipt.
+Open **Suggestions** for the built-in downloads.
+Choose **Download from Hugging Face** to paste a repository or file link and select files.
 Downloads continue after navigation, reload, or window hide. Quitting the app cancels them.
 Nextcloud public-share URLs remain renderer-memory/per-download values, and
 Hugging Face credentials remain environment-only.
@@ -629,6 +554,11 @@ Open Settings, Maintenance for Factory Reset. Reset clears database state and pr
 Runtime selection changes in Library apply to new managed LiteRT runners
 unless you pass `-runtime-exe`.
 
+Open **API explorer** for the current API address, callable models, authentication requirements, request examples, and live requests.
+
+Open **New runner** to configure a runner on its own page.
+You can install a GPU variant without installing the standalone llama.cpp CPU package.
+An installed variant can also expose a verified CPU device, such as OpenVINO CPU.
 For installed llama.cpp GPU runtimes, New runner runs that executable's
 `--list-devices` command and offers the reported CUDA, SYCL, Vulkan, Metal, or
 OpenVINO devices. OpenVINO targets are verified separately so an unavailable
@@ -735,7 +665,7 @@ Restart to apply saved folders. Paths change without moving files.
 The uv cache, uv-managed Python, and UI preferences lie outside the five selectable folders.
 The saved path choices stay at the default application home path when you change the application home.
 
-The app loads llama.cpp catalog models by path. Launch uses the download cache for `--spec-draft-hf`.
+The app loads compatible GGUF models from their inventory paths. Launch uses the download cache for `--spec-draft-hf`.
 With neither an app setting nor `LLAMA_CACHE`, llama.cpp checks `HF_HUB_CACHE`,
 `HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, and `XDG_CACHE_HOME/huggingface/hub` in order.
 [llama.cpp cache resolution](https://github.com/ggml-org/llama.cpp/blob/b12774/common/hf-cache.cpp#L31-L55)
@@ -794,7 +724,7 @@ Windows release build:
 Root script syntax check:
 
 ```bash
-bash -n configure.sh install.sh build-release.sh build-debug.sh g0litellama.sh launch-g0litellama.sh debug-g0litellama.sh desktop.sh desktop-build.sh desktop-install.sh desktop-release.sh clean.sh
+(for script in ./*.sh; do bash -n "$script" || exit; done)
 ```
 
 Playwright checks browser mode against a release-built headless core and

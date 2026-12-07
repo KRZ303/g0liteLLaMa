@@ -17,7 +17,7 @@ die() {
   exit 1
 }
 
-[[ "$host_os" != Linux ]] || die "Linux uses the headless core. Run ./launch-g0litellama.sh and open http://127.0.0.1:9379/"
+[[ "$host_os" != Linux ]] || die "Linux uses the headless core. Run ./run.sh and open http://127.0.0.1:9379/"
 
 host_target() {
   local goos goarch
@@ -170,3 +170,8 @@ esac
 
 printf 'Desktop artifacts (%s):\n' "$target"
 find "$stage" -type f -print | sort
+
+case "$target" in
+  *-apple-darwin) printf 'Run: open %q\n' "$app" ;;
+  *-pc-windows-msvc) printf 'Run: %q\n' "$bundle/g0litellama-desktop.exe" ;;
+esac
