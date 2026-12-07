@@ -17,6 +17,21 @@ were captured through the removed Tauri debug bridge. Treat those files as histo
 Use screenshots from Playwright and the release-built core for the browser target.
 Use live Wails captures for the macOS and Windows app.
 
+## December 7 Library resizing
+
+- Models shows a 192-character runner ID wrapping within the inventory. [Model inventory](wails-model-inventory.png)
+- Suggestions shows the built-in downloads with the Action column in view. [Model suggestions](wails-model-suggestions.png)
+- Runtimes shows candidates and backend controls under each runtime heading. [Runtime inventory](wails-library-runtimes.png)
+
+The hidden macOS arm64 Wails development shell used Vite on port 5173 and a disposable core on port 19379.
+The display measured 1512×982 logical pixels and 3024×1964 physical pixels. Usable bounds were (59, 0, 1453, 949).
+WebKit rendered at 1280×820 and 1440×900 CSS pixels, both at 2× scale. The shell stayed inactive.
+`WKWebView.takeSnapshot` exported the three 2560×1640 PNGs at the smaller viewport.
+
+The assigned runner and the model files were fixtures. At both widths the table fit with the shard list expanded.
+At 1280×820 the table and its container both measured 946 px. The managed model's Delete dialog wrapped the runner ID and fit its controls.
+[Native reproduction steps](../../desktop-debugging.md#verify-library-resizing)
+
 ## December 7 first-launch storage
 
 - The initial form shows credentials and the application home picker. [Default form](wails-first-launch-storage-default.png)
@@ -48,8 +63,6 @@ The native frame returned when the page signaled it was leaving. The custom cont
 
 ## December 7 model inventory and workbench
 
-- Inventory shows the configured test folder, copied LiteRT-LM files, expanded GGUF shards, and launch availability. [Model inventory](wails-model-inventory.png)
-- Suggestions shows the built-in choices. The copied file at the Gemma suggestion path has a checksum warning. [Model suggestions](wails-model-suggestions.png)
 - The Hugging Face dialog lists files and sizes. The direct link selected `tokenizer_config.json`. [Hugging Face download](wails-download-hugging-face.png)
 - The New runner page shows a selected LiteRT-LM file marked On disk beside Runtime and backend and Review. [New runner](wails-new-runner-page.png)
 - The API explorer shows the test Main route, callable model, example controls, and the complete HTTP 200 response. [API explorer](wails-api-explorer.png)

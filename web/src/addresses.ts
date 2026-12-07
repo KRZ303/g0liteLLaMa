@@ -12,6 +12,7 @@ export const destinations = {
   '/tools/decisions': { page: 'Tools', section: 'Decisions', unit: 'WU-29' },
   '/tools/benchmark': { page: 'Tools', section: 'Benchmark', unit: 'WU-29' },
   '/library/models': { page: 'Library', section: 'Models', unit: 'WU-28' },
+  '/library/suggestions': { page: 'Library', section: 'Suggestions', unit: 'WU-28' },
   '/library/runtimes': { page: 'Library', section: 'Runtimes', unit: 'WU-28' },
   '/settings/account': { page: 'Settings', section: 'Account and API key', unit: 'WU-30' },
   '/settings/storage': { page: 'Settings', section: 'Storage', unit: 'WU-30' },

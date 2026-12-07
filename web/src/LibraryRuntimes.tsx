@@ -85,13 +85,13 @@ function CandidateRow({ api, candidate, task, status, canSelect }: {
     if (result.status === 'cancelled') throw new Error('The runtime removal was cancelled.');
   }
 
-  return <article className="glass-inset grid gap-2 p-3" aria-label={label}>
-    <div className="flex min-w-0 items-center justify-between gap-3">
+  return <article className="grid grid-cols-1 gap-2 border-b border-(--hairline) pb-3" aria-label={label}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="min-w-0">
         <h3 className="font-semibold">{label}</h3>
         <p className="text-xs text-secondary-text">{[platform, displayVersion].filter(Boolean).join(' · ')}</p>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Badge variant={status === 'Unavailable' ? 'destructive' : 'outline'} className={installed ? 'text-success' : undefined}>{status}</Badge>
         {recommended && <Badge variant="secondary">Recommended</Badge>}
         {selected && <Badge variant="secondary">Selected</Badge>}
@@ -137,8 +137,8 @@ function BackendRow({ backend, runtimeInstalled, probeBusy, probeProgress, probe
   const evidence = backendEvidence(backend);
   const name = backend.backend.toUpperCase();
   const probeable = canProbeBackend(backend);
-  return <article aria-label={`${name} backend`} className="glass-inset grid gap-2 p-3">
-    <div className="flex items-center justify-between gap-3">
+  return <article aria-label={`${name} backend`} className="grid grid-cols-1 gap-2 border-b border-(--hairline) py-2 last:border-0">
+    <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">{name}</h3>
       <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-secondary-text">
         <span className="flex items-center gap-1">Effective <ReadinessWord state={effectiveBackendState(backend)} /></span>
@@ -225,15 +225,15 @@ export function LibraryRuntimes({ api, tasks, candidates, uvState }: {
 
   return <>
     <LibraryQueryError error={hardware.error} message="Hardware inventory could not be loaded." retry={hardware.refetch} />
-    {(hardware.data || hardware.isPending) && <section aria-label="Hardware" className="glass-card flex items-center justify-between gap-3 p-(--card-pad)">
-      <p className="min-w-0 truncate" title={summary}>{summary}</p>
+    {(hardware.data || hardware.isPending) && <section aria-label="Hardware" className="flex items-center justify-between gap-3">
+      <p className="min-w-0 wrap-anywhere">{summary}</p>
       <Link to="/settings/about" className={buttonVariants({ variant: 'outline', size: 'sm' })}>Details</Link>
     </section>}
     <LibraryQueryError error={readiness.error} message="Backend readiness could not be loaded." retry={readiness.refetch} />
     {runtimeKinds.map(({ id, name }) => {
       const { installed, rows } = libraryRuntimeCandidates(candidates, id);
       const backends = readiness.data?.backends.filter(({ runtime }) => runtime === id) ?? [];
-      return <section key={id} aria-labelledby={`library-runtime-${id}`} className="glass-card grid gap-3 p-(--card-pad)">
+      return <section key={id} aria-labelledby={`library-runtime-${id}`} className="grid grid-cols-1 gap-3 border-t border-(--border-strong) pt-4 wrap-anywhere">
         <div className="flex items-center justify-between gap-2">
           <SectionHeading id={`library-runtime-${id}`}>{name}</SectionHeading>
           {id === 'litert' && <p className="text-secondary-text">uv · {uvLabels[uvState]}</p>}

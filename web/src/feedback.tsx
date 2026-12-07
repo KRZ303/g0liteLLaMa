@@ -218,7 +218,7 @@ export function ConfirmDialog({ open, onOpenChange, title, effect, confirm, onCo
   return (
     <Dialog open={open} onOpenChange={changeOpen} disablePointerDismissal={pending}>
       {trigger && <DialogTrigger render={trigger} />}
-      <DialogContent showCloseButton={false} initialFocus={cancelButton}>
+      <DialogContent showCloseButton={false} initialFocus={cancelButton} className="max-h-[calc(100dvh-3rem)] overflow-y-auto wrap-anywhere">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{effect}</DialogDescription>

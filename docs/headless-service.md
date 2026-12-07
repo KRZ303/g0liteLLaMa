@@ -115,7 +115,7 @@ to test another running model without switching the pin.
 
 ### Serve System One decisions
 
-Download `julia-1-gguf` in **Library → Models** or place the verified catalog file
+Download `julia-1-gguf` in **Library → Suggestions** or place the verified catalog file
 under `<model folder>/llamacpp/decision/Julia-1-Q8_0.gguf`.
 Append this example to `runners`. Ensure its port is available on the service host.
 

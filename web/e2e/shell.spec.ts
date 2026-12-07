@@ -479,6 +479,7 @@ test('the command palette opens every Navigate address and supports keyboard sel
     ['Tools, Benchmark', '/tools/benchmark'],
     ['API explorer', '/api-explorer'],
     ['Library, Models', '/library/models'],
+    ['Library, Suggestions', '/library/suggestions'],
     ['Library, Runtimes', '/library/runtimes'],
     ['Settings, Account and API key', '/settings/account'],
     ['Settings, Storage', '/settings/storage'],
@@ -494,8 +495,8 @@ test('the command palette opens every Navigate address and supports keyboard sel
   await page.keyboard.press('ControlOrMeta+k');
   await expect(search).toBeFocused();
   await search.fill('Library');
-  const options = palette(page).getByRole('option', { name: /^Library, (Models|Runtimes)\b/ });
-  await expect(options).toHaveCount(2);
+  const options = palette(page).getByRole('option', { name: /^Library, (Models|Suggestions|Runtimes)\b/ });
+  await expect(options).toHaveCount(3);
   await search.press('ArrowDown');
   const active = await search.getAttribute('aria-activedescendant');
   expect(active).toBeTruthy();
@@ -504,7 +505,7 @@ test('the command palette opens every Navigate address and supports keyboard sel
   await search.press('ArrowUp');
   await expect(search).toHaveAttribute('aria-activedescendant', active!);
   await search.press('Enter');
-  await expect(page).toHaveURL(/\/library\/(models|runtimes)$/);
+  await expect(page).toHaveURL(/\/library\/(models|suggestions|runtimes)$/);
   await expect(palette(page)).toBeHidden();
 
   await activity(page).click();

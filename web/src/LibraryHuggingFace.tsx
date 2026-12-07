@@ -155,7 +155,7 @@ export function HuggingFaceTransfers({ api, tasks }: { api: ApiClient; tasks: re
   const active = tasks.filter((task) => task.kind === 'modelDownload' &&
     task.statePath?.startsWith('models.hf-') && resourceTaskActive(task));
   if (!active.length) return null;
-  return <section className="glass-card grid gap-2 p-(--card-pad)" aria-label="Hugging Face downloads">
+  return <section className="grid grid-cols-1 gap-2 border-b border-(--hairline) pb-3" aria-label="Hugging Face downloads">
     {active.map((task) => <Transfer key={task.id} api={api} task={task} />)}
   </section>;
 }

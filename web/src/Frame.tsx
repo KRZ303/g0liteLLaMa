@@ -319,8 +319,8 @@ export function Frame(props: FrameProps) {
         ) : page === 'Chat' ? (
           <Chat api={props.api} baseOrigin={props.baseOrigin} projection={props.runners}
             runnerQueryError={props.runnersError} actions={runnerActions} fromSetup={location.state?.fromSetup === true} />
-        ) : page === 'Library' && (section === 'Models' || section === 'Runtimes') ? (
-          <Library api={props.api} tasks={props.tasks} runners={props.runners?.runners} section={section} />
+        ) : destination?.page === 'Library' ? (
+          <Library api={props.api} tasks={props.tasks} runners={props.runners?.runners} section={destination.section} />
         ) : page === 'API explorer' ? (
           <Suspense fallback={<p role="status">Loading API explorer…</p>}>
             <ApiExplorer api={props.api} baseOrigin={props.baseOrigin} desktop={props.nativeBridge !== undefined} runners={props.runners} />

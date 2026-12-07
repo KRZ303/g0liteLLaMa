@@ -53,7 +53,74 @@ async function capture(page: Page, name: string) {
   }
 }
 
-test('keeps both Library addresses and opens the hardware details destination', async ({ page, core }) => {
+async function expectNoHorizontalOverflow(page: Page, view: string) {
+  const overflow = await page.getByRole('main').evaluate((main) => {
+    const scrollAreas = [...main.querySelectorAll<HTMLElement>('*')].filter((element) =>
+      ['auto', 'scroll'].includes(getComputedStyle(element).overflowX));
+    return [document.documentElement, document.body, main, ...scrollAreas]
+      .filter(({ scrollWidth, clientWidth }) => scrollWidth > clientWidth + 1)
+      .map((element) => `${element.id || element.getAttribute('data-slot') || element.tagName}: ${element.scrollWidth} > ${element.clientWidth}`);
+  });
+  expect.soft(overflow, `${view} fits in a ${page.viewportSize()?.width}px window`).toEqual([]);
+}
+
+test('fits model inventory at the minimum desktop window size', async ({ page, core }) => {
+  await page.setViewportSize({ width: 1512, height: 900 });
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const folder = `/fixture/models/${'LongModelCollection'.repeat(10)}`;
+  const shardPath = `${folder}/${'QuantizedModel'.repeat(11)}-00001-of-00002.gguf`;
+  const launchReason = `The runner cannot open ${shardPath}`;
+  const model = { ...onlineModel, managed: true, targetPath: shardPath, launchUnavailableReason: launchReason,
+    files: [{ relativePath: shardPath.slice(1), sizeBytes: 512 ** 3 }, { relativePath: 'pack-00002-of-00002.gguf', sizeBytes: 512 ** 3 }],
+  };
+  await page.route(native(core.origin, '/models'), (route) => route.fulfill({ json: { models: [model], modelFolder: folder } }));
+  await page.goto(`${core.origin}/library/models`);
+
+  const row = modelRow(page, model.filename);
+  await expect(row.getByText(launchReason, { exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page, 'Models');
+  await row.getByText('2 files', { exact: true }).click();
+  await expect(row.getByText(model.files[0].relativePath, { exact: true })).toBeVisible();
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expectNoHorizontalOverflow(page, 'Models with expanded files');
+  await capture(page, 'models-resized.png');
+  await button(row, 'Delete').click();
+  const deletion = page.getByRole('dialog', { name: `Delete ${model.filename}?`, exact: true });
+  await expect(deletion).toContainText(shardPath);
+  expect(await deletion.evaluate((dialog) => dialog.scrollWidth - dialog.clientWidth)).toBe(0);
+  await button(deletion, 'Cancel').click();
+  await expect(deletion).toBeHidden();
+});
+
+test('fits runtime inventory at the minimum desktop window size', async ({ page, core }) => {
+  await page.setViewportSize({ width: 1512, height: 900 });
+  await seedBrowserSession(page, core.origin, core.credentials);
+  const unavailable = { ...llamaCUDA, unavailableReason: `No runtime found at /fixture/runtimes/${'MissingBackendFolder'.repeat(10)}` };
+  await page.route(native(core.origin, '/runtime-installs'), (route) =>
+    route.fulfill({ json: { candidates: [liteRT, llamaCPU, unavailable], uvState: 'path' } }));
+  await page.route(native(core.origin, '/hardware'), (route) =>
+    route.fulfill({ json: { os: 'linux', architecture: 'amd64' } }));
+  await page.route(native(core.origin, '/backend-readiness'), (route) =>
+    route.fulfill({ json: { revision: 1, backends: [] } }));
+  await page.goto(`${core.origin}/library/runtimes`);
+  const llama = runtime(page, 'llama.cpp');
+  await expect(candidate(llama, unavailable.label)).toContainText(unavailable.unavailableReason);
+  await expect(runtime(page, 'Hardware')).toContainText('linux amd64');
+  await expectNoHorizontalOverflow(page, 'Runtimes');
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expectNoHorizontalOverflow(page, 'Runtimes');
+  await capture(page, 'runtimes-resized.png');
+  const installed = candidate(llama, llamaCPU.label);
+  await expect(button(installed, 'Update')).toBeEnabled();
+  await button(installed, 'Remove').click();
+  const removal = page.getByRole('dialog', { name: `Remove ${llamaCPU.label}?`, exact: true });
+  await expect(removal).toContainText(llamaCPU.targetFolder);
+  await button(removal, 'Cancel').click();
+});
+
+test('keeps Library tabs at their addresses and opens the hardware details destination', async ({ page, core }) => {
   await seedBrowserSession(page, core.origin, core.credentials);
   await page.route(native(core.origin, '/models'), (route) => route.fulfill({ json: { models: [onlineModel, defaultEmbedding], defaultSetupModelIDs: defaultModels } }));
   await page.route(native(core.origin, '/runtime-installs'), (route) => route.fulfill({ json: { candidates: [liteRT], uvState: 'path' } }));
@@ -64,6 +131,7 @@ test('keeps both Library addresses and opens the hardware details destination', 
   await page.goto(`${core.origin}/library`);
   await expect(page).toHaveURL(`${core.origin}/library/models`);
   await expect(tab(page, 'Models')).toHaveAccessibleName('Models');
+  await expect(page.getByRole('main').getByRole('tablist')).toHaveCount(1);
   await page.reload();
   await expect(tab(page, 'Models')).toHaveAttribute('aria-selected', 'true');
   await tab(page, 'Runtimes').click();
@@ -553,7 +621,7 @@ test('refreshes real files in the configured folder and offers a loose LiteRT-LM
   try {
     await mkdir(folder, { recursive: true });
     await page.goto(`${core.origin}/library/models`);
-    await expect(page.getByRole('tab', { name: 'Inventory', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(tab(page, 'Models')).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByText(folder, { exact: true })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Storage settings', exact: true })).toHaveAttribute('href', '/settings/storage');
     await expect(page.getByText('No model files are present in this folder.', { exact: true })).toBeVisible();
@@ -583,7 +651,7 @@ test('refreshes real files in the configured folder and offers a loose LiteRT-LM
     await expect(builtInRow).toContainText('Downloaded');
     await expect(button(builtInRow, 'Delete')).toHaveCount(0);
     await expect(button(builtInRow, 'Download again')).toHaveCount(0);
-    await page.getByRole('tab', { name: 'Inventory', exact: true }).click();
+    await tab(page, 'Models').click();
     const packageRow = page.getByRole('row').filter({ hasText: '2 files' });
     await expect(packageRow).toHaveCount(1);
     await packageRow.getByText('2 files', { exact: true }).click();

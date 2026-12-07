@@ -309,7 +309,7 @@ Record the display, usable bounds, content viewport, and device scale.
 
 1. Place fixture bytes at the Gemma 4 GGUF target path in the disposable model folder.
 2. Provide a disposable llama.cpp fixture that serves an OpenAI-compatible health response from `/v1/models`.
-3. Open Library, Models. Confirm Downloaded and Unverified with a checksum warning.
+3. Open Library, Suggestions. Confirm Downloaded and Unverified with a checksum warning.
 4. Open Runners and select New runner. Select the Unverified Main model.
 5. Confirm the Port field shows Automatic and the checkbox sits below it.
 6. Confirm Advanced options is closed and occupies only its trigger row.
@@ -356,7 +356,7 @@ Point the bootstrap configuration at disposable storage settings. Setting `G0LIT
 Verify the effective model, runtime, and cache folders before placing fixtures.
 Create the test account in the disposable home. Record the native display, usable bounds, viewport, and device scale.
 
-1. Open Library, Models and read the effective folder shown in Inventory.
+1. Open Library, Models and read the effective folder above the inventory.
 2. Copy a disposable `.litertlm` file and a file with an unfamiliar extension into that folder.
 3. Wait for Inventory to show both filenames. Capture Inventory and Suggestions separately.
 4. Open Download from Hugging Face. Paste `https://huggingface.co/hf-internal-testing/tiny-random-bert/resolve/main/tokenizer_config.json` and resolve the link.
@@ -433,7 +433,7 @@ for the export names. Run the headless integration tests for actual file I/O.
 Start the React Wails development shell with disposable application data.
 Detach the inspector. Record the display, usable area, viewport, and scale.
 
-1. Open Library. Confirm Models opens on Inventory and displays the effective folder.
+1. Open Library. Confirm Models displays the inventory and the effective folder.
 2. Open Suggestions. Enter `reranker` in Find and confirm that only matching suggestions remain.
 3. Open Download source. Capture the empty Nextcloud field and Clear source.
 4. Open Runtimes. Confirm that the llama.cpp candidate shows `v1.1.0 (b12774)`.
@@ -447,6 +447,20 @@ Detach the inspector. Record the display, usable area, viewport, and scale.
 
 Use the embedded Library cases for task progress, cancellation, and data deletion.
 Capture their model confirmations and simulated runtime tasks as Chromium evidence.
+
+### Verify Library resizing
+
+Use the [background Wails procedure](#verify-wu-34) with a disposable account and model folder.
+
+1. Place a LiteRT-LM file and two numbered GGUF shards in the model folder.
+2. Associate a disposable runner with a model. Give the runner a long ID without spaces.
+3. Open Models and expand the shard list. Resize the hidden window to 1280×820 logical pixels.
+4. Compare `clientWidth` and `scrollWidth` on the document, `#main-content`, and the model table container.
+5. Confirm the widths match. Read the wrapped runner ID and both shard paths.
+6. Open Suggestions. Check the rightmost Download button and capture the tab.
+7. Open Runtimes. Expand Evidence and recovery. Check that Probe and Override fit inside the workspace.
+8. Enlarge the landscape window and repeat the width checks. Record both viewports and the display scale.
+9. Export each tab through `WKWebView.takeSnapshot`. Record the fixture and window visibility in the capture manifest.
 
 ### Verify React Tools
 

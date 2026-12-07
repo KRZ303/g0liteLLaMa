@@ -12,6 +12,7 @@ describe('workspace addresses', () => {
     ['/tools/decisions', 'Tools', 'Decisions'],
     ['/tools/benchmark', 'Tools', 'Benchmark'],
     ['/library/models', 'Library', 'Models'],
+    ['/library/suggestions', 'Library', 'Suggestions'],
     ['/library/runtimes', 'Library', 'Runtimes'],
     ['/settings/account', 'Settings', 'Account and API key'],
     ['/settings/storage', 'Settings', 'Storage'],

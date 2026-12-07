@@ -9,7 +9,6 @@ import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   deleteModel, downloadModel, formatBytes, libraryModelDownloads, libraryModelState, modelDownloadFailure, modelDownloadTaskId,
   modelFailureReason, modelMatches, modelNoteDeadline, modelRunners, modelStates, modelTaskPath, modelVerificationWarning,
@@ -20,7 +19,7 @@ import type { ApiClient } from '@/lib/api/client';
 import type { Model, Runner, Task } from '@/lib/workspace';
 import { ConfirmDialog, feedbackError, InlineError, TaskProgress, trackTaskNotice, useFeedbackMutation } from './feedback';
 import { LibraryCancel, useLibraryTask } from './LibraryFeedback';
-import { HuggingFaceDownload, HuggingFaceTransfers } from './LibraryHuggingFace';
+import { HuggingFaceTransfers } from './LibraryHuggingFace';
 import { SectionHeading } from './SectionHeading';
 
 const downloadKey = ['library-model-download'] as const;
@@ -83,17 +82,17 @@ function ModelRow({ api, row, runners, start, inventory }: {
         <ul className="grid gap-1 py-1">
           {model.files.map((file) => <li key={file.relativePath} className="flex items-start gap-2 font-mono">
             <span className="min-w-0 flex-1 wrap-anywhere">{file.relativePath}</span>
-            <span>{formatBytes(file.sizeBytes)}</span>
+            <span className="shrink-0">{formatBytes(file.sizeBytes)}</span>
           </li>)}
         </ul>
       </details>}
       {warning && <p className="text-xs text-warning">{warning}</p>}
       {using && <p className="text-xs text-secondary-text">Used by {using}</p>}
     </TableCell>
-    <TableCell>{runnerRoleLabel(model.role) || '—'}</TableCell>
-    <TableCell>{runtimeNames[model.runtime] ?? (model.runtime || '—')}</TableCell>
-    <TableCell className="font-mono text-xs">{size === undefined ? 'Unknown' : formatBytes(size)}</TableCell>
-    <TableCell className="w-[30%] min-w-40 whitespace-normal">
+    <TableCell className="whitespace-normal">{runnerRoleLabel(model.role) || '—'}</TableCell>
+    <TableCell className="whitespace-normal">{runtimeNames[model.runtime] ?? (model.runtime || '—')}</TableCell>
+    <TableCell className="font-mono text-xs whitespace-normal">{size === undefined ? 'Unknown' : formatBytes(size)}</TableCell>
+    <TableCell className="whitespace-normal">
       <Badge variant={state === 'error' ? 'destructive' : 'outline'}
         className={state === 'present' ? 'text-success' : state === 'downloading' ? 'text-warning' : 'text-secondary-text'}>
         {state === 'present' && inventory ? 'On disk' : status.label}
@@ -119,8 +118,9 @@ function ModelRow({ api, row, runners, start, inventory }: {
   </TableRow>;
 }
 
-export function LibraryModels({ api, inventory, suggestions, modelFolder, inventoryError, rescanning, rescan, missing, tasks, runners, nextcloudURL, setNextcloudURL }: {
+export function LibraryModels({ api, showInventory, inventory, suggestions, modelFolder, inventoryError, rescanning, rescan, missing, tasks, runners, nextcloudURL, setNextcloudURL }: {
   api: ApiClient;
+  showInventory: boolean;
   inventory: readonly Model[];
   suggestions: readonly Model[];
   modelFolder?: string;
@@ -133,7 +133,6 @@ export function LibraryModels({ api, inventory, suggestions, modelFolder, invent
   nextcloudURL: string;
   setNextcloudURL: (url: string) => void;
 }) {
-  const [view, setView] = useState('inventory');
   const [find, setFind] = useState('');
   const [role, setRole] = useState('all');
   const [runtime, setRuntime] = useState('all');
@@ -165,7 +164,6 @@ export function LibraryModels({ api, inventory, suggestions, modelFolder, invent
   }
   const suggestedRows = suggestions.map(modelRow);
   const { states, recommended } = libraryModelDownloads(missing, suggestedRows);
-  const showInventory = view === 'inventory';
   const rows = showInventory ? inventory.map(modelRow) : suggestedRows;
   const visible = rows.filter(({ model }) => modelMatches(
     { ...model, state: showInventory ? model.state : states.get(model.id) ?? model.state }, find, role, runtime, showInventory ? 'all' : state,
@@ -181,68 +179,59 @@ export function LibraryModels({ api, inventory, suggestions, modelFolder, invent
   }
 
   return (
-    <Tabs value={view} onValueChange={(value) => { if (typeof value === 'string') setView(value); }}>
-      <div className="flex min-w-0 items-center justify-between gap-3">
-        <TabsList aria-label="Models view">
-          <TabsTrigger value="inventory">Inventory</TabsTrigger>
-          <TabsTrigger value="suggestions">Suggestions</TabsTrigger>
-        </TabsList>
-        <HuggingFaceDownload api={api} />
-      </div>
+    <>
       <HuggingFaceTransfers api={api} tasks={tasks} />
-      <TabsContent value={view} className="grid gap-3">
-        {showInventory ? <div className="flex min-w-0 items-center gap-3 px-1 text-sm">
-          <p className="flex-1 wrap-anywhere text-secondary-text">
-            Models folder{modelFolder && <> <code className="font-mono text-foreground">{modelFolder}</code></>}
-          </p>
-          <Link to="/settings/storage" className={buttonVariants({ variant: 'link', size: 'sm' })}>Storage settings</Link>
-          <Button variant="outline" size="sm" disabled={rescanning} onClick={rescan}>Rescan</Button>
-        </div> : missing.length > 0 && <section className="glass-card flex items-center justify-between gap-3 p-(--card-pad)" aria-label="Recommended models">
-          <div>
-            <SectionHeading>Recommended models</SectionHeading>
-            <p className="text-secondary-text">{missing.length} {missing.length === 1 ? 'model' : 'models'} missing</p>
-          </div>
-          <Button disabled={!recommended.length} onClick={() => recommended.forEach(start)}>Download recommended</Button>
-        </section>}
-        {showInventory && inventoryError && <InlineError message="The models folder could not be fully scanned." detail={inventoryError} />}
-        <section className="glass-card grid gap-3 p-(--card-pad)" aria-label={showInventory ? 'Local models' : 'Suggested models'}>
-          <div className="flex items-end gap-3" aria-label="Model filters">
-            <Field className="min-w-0 flex-2"><FieldLabel htmlFor="model-find">Find</FieldLabel><Input id="model-find" value={find} onChange={(event) => setFind(event.currentTarget.value)} placeholder="Model, path, repository" /></Field>
-            <Field className="min-w-28 flex-1"><FieldLabel htmlFor="model-role">Role</FieldLabel><NativeSelect className="w-full" id="model-role" value={role} onChange={(event) => setRole(event.currentTarget.value)}>
-              <option value="all">All roles</option>
-              {runnerRoles.map((value) => <option key={value} value={value}>{runnerRoleLabel(value)}</option>)}
-            </NativeSelect></Field>
-            <Field className="min-w-28 flex-1"><FieldLabel htmlFor="model-runtime">Runtime</FieldLabel><NativeSelect className="w-full" id="model-runtime" value={runtime} onChange={(event) => setRuntime(event.currentTarget.value)}>
-              <option value="all">All runtimes</option><option value="llamacpp">llama.cpp</option><option value="litert">LiteRT-LM</option>
-            </NativeSelect></Field>
-            {!showInventory && <Field className="min-w-28 flex-1"><FieldLabel htmlFor="model-state">State</FieldLabel><NativeSelect className="w-full" id="model-state" value={state} onChange={(event) => setState(event.currentTarget.value)}>
-              <option value="all">All states</option>{Object.entries(modelStates).map(([value, { label }]) => <option key={value} value={value}>{label}</option>)}
-            </NativeSelect></Field>}
-          </div>
-          {runners === undefined && rows.some(({ model }) => model.state === 'present' && managedFile(model)) &&
-            <p role="status" className="text-secondary-text">Delete is unavailable until runner assignments load.</p>}
-          {visible.length ? <Table aria-label={showInventory ? 'Model inventory' : 'Model suggestions'}>
-            <TableHeader><TableRow className="border-(--hairline)"><TableHead>Model</TableHead><TableHead>Role</TableHead><TableHead>Runtime</TableHead>
-              <TableHead>Size</TableHead><TableHead>State</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader>
-            <TableBody>{visible.map((row) => <ModelRow key={row.model.id} api={api} row={row} runners={runners}
-              inventory={showInventory} start={() => start(row.model.id)} />)}</TableBody>
-          </Table> : !(showInventory && inventoryError && inventory.length === 0) && <p className="text-secondary-text">{showInventory && inventory.length === 0
-            ? 'No model files are present in this folder.'
-            : 'No models match these filters.'}</p>}
-        </section>
-        {!showInventory && <Collapsible className="glass-card grid gap-2 p-(--card-pad)">
-          <CollapsibleTrigger render={<Button variant="ghost" />} className="w-full justify-between">
-            <span>Download source · {nextcloudURL.trim() ? 'Nextcloud public share' : 'Hugging Face'}</span>
-            <ChevronDown data-icon="inline-end" aria-hidden="true" />
-          </CollapsibleTrigger>
-          <CollapsibleContent className="flex items-end gap-2">
-            <Field className="flex-1"><FieldLabel htmlFor="model-source">Nextcloud public share URL</FieldLabel>
-              <Input id="model-source" type="url" value={nextcloudURL} onChange={(event) => setNextcloudURL(event.currentTarget.value)} autoComplete="off" spellCheck={false} />
-            </Field>
-            <Button variant="outline" disabled={nextcloudURL === ''} onClick={() => setNextcloudURL('')}>Clear source</Button>
-          </CollapsibleContent>
-        </Collapsible>}
-      </TabsContent>
-    </Tabs>
+      {showInventory ? <div className="flex flex-wrap items-center gap-3 text-sm">
+        <p className="flex-1 wrap-anywhere text-secondary-text">
+          Models folder{modelFolder && <> <code className="font-mono text-foreground">{modelFolder}</code></>}
+        </p>
+        <Link to="/settings/storage" className={buttonVariants({ variant: 'link', size: 'sm' })}>Storage settings</Link>
+        <Button variant="outline" size="sm" disabled={rescanning} onClick={rescan}>Rescan</Button>
+      </div> : missing.length > 0 && <section className="flex flex-wrap items-center justify-between gap-3" aria-label="Recommended models">
+        <div>
+          <SectionHeading>Recommended models</SectionHeading>
+          <p className="text-secondary-text">{missing.length} {missing.length === 1 ? 'model' : 'models'} missing</p>
+        </div>
+        <Button disabled={!recommended.length} onClick={() => recommended.forEach(start)}>Download recommended</Button>
+      </section>}
+      {showInventory && inventoryError && <InlineError message="The models folder could not be fully scanned." detail={inventoryError} />}
+      <section className="grid grid-cols-1 gap-3" aria-label={showInventory ? 'Local models' : 'Suggested models'}>
+        <div className="flex flex-wrap items-end gap-3" aria-label="Model filters">
+          <Field className="min-w-48 flex-2"><FieldLabel htmlFor="model-find">Find</FieldLabel><Input id="model-find" value={find} onChange={(event) => setFind(event.currentTarget.value)} placeholder="Model, path, repository" /></Field>
+          <Field className="min-w-28 flex-1"><FieldLabel htmlFor="model-role">Role</FieldLabel><NativeSelect className="w-full" id="model-role" value={role} onChange={(event) => setRole(event.currentTarget.value)}>
+            <option value="all">All roles</option>
+            {runnerRoles.map((value) => <option key={value} value={value}>{runnerRoleLabel(value)}</option>)}
+          </NativeSelect></Field>
+          <Field className="min-w-28 flex-1"><FieldLabel htmlFor="model-runtime">Runtime</FieldLabel><NativeSelect className="w-full" id="model-runtime" value={runtime} onChange={(event) => setRuntime(event.currentTarget.value)}>
+            <option value="all">All runtimes</option><option value="llamacpp">llama.cpp</option><option value="litert">LiteRT-LM</option>
+          </NativeSelect></Field>
+          {!showInventory && <Field className="min-w-28 flex-1"><FieldLabel htmlFor="model-state">State</FieldLabel><NativeSelect className="w-full" id="model-state" value={state} onChange={(event) => setState(event.currentTarget.value)}>
+            <option value="all">All states</option>{Object.entries(modelStates).map(([value, { label }]) => <option key={value} value={value}>{label}</option>)}
+          </NativeSelect></Field>}
+        </div>
+        {runners === undefined && rows.some(({ model }) => model.state === 'present' && managedFile(model)) &&
+          <p role="status" className="text-secondary-text">Delete is unavailable until runner assignments load.</p>}
+        {visible.length ? <Table className="table-fixed wrap-anywhere" aria-label={showInventory ? 'Model inventory' : 'Model suggestions'}>
+          <TableHeader><TableRow className="border-(--hairline)"><TableHead>Model</TableHead><TableHead className="w-24">Role</TableHead><TableHead className="w-24">Runtime</TableHead>
+            <TableHead className="w-24">Size</TableHead><TableHead className="w-1/4">State</TableHead><TableHead className="w-28 text-right">Action</TableHead></TableRow></TableHeader>
+          <TableBody>{visible.map((row) => <ModelRow key={row.model.id} api={api} row={row} runners={runners}
+            inventory={showInventory} start={() => start(row.model.id)} />)}</TableBody>
+        </Table> : !(showInventory && inventoryError && inventory.length === 0) && <p className="text-secondary-text">{showInventory && inventory.length === 0
+          ? 'No model files are present in this folder.'
+          : 'No models match these filters.'}</p>}
+      </section>
+      {!showInventory && <Collapsible className="grid grid-cols-1 gap-2 border-t border-(--hairline) pt-3">
+        <CollapsibleTrigger render={<Button variant="ghost" />} className="w-full justify-between">
+          <span>Download source · {nextcloudURL.trim() ? 'Nextcloud public share' : 'Hugging Face'}</span>
+          <ChevronDown data-icon="inline-end" aria-hidden="true" />
+        </CollapsibleTrigger>
+        <CollapsibleContent className="flex items-end gap-2">
+          <Field className="flex-1"><FieldLabel htmlFor="model-source">Nextcloud public share URL</FieldLabel>
+            <Input id="model-source" type="url" value={nextcloudURL} onChange={(event) => setNextcloudURL(event.currentTarget.value)} autoComplete="off" spellCheck={false} />
+          </Field>
+          <Button variant="outline" disabled={nextcloudURL === ''} onClick={() => setNextcloudURL('')}>Clear source</Button>
+        </CollapsibleContent>
+      </Collapsible>}
+    </>
   );
 }

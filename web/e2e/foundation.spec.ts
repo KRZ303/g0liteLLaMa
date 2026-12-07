@@ -377,6 +377,7 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1512, height: 98
       ['/tools/benchmark', 'Tools', 'Benchmark', 'Retrieval benchmark'],
       ['/api-explorer', 'API explorer'],
       ['/library/models', 'Library', 'Models'],
+      ['/library/suggestions', 'Library', 'Suggestions'],
       ['/library/runtimes', 'Library', 'Runtimes'],
       ['/settings/account', 'Settings', 'Account and API key'],
       ['/settings/storage', 'Settings', 'Storage'],
@@ -397,7 +398,7 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1512, height: 98
         await expect(page.getByRole('heading', { name: toolHeading, exact: true })).toBeVisible();
       } else if (pageTitle === 'Library') {
         await expect(page.getByRole('tab', { name: new RegExp(`^${sectionTitle}\\b`), selected: true })).toBeVisible();
-        await expect(page.getByText(sectionTitle === 'Models' ? 'Fixture main.gguf' : 'Fixture CPU', { exact: true })).toBeVisible();
+        await expect(page.getByText(sectionTitle === 'Runtimes' ? 'Fixture CPU' : 'Fixture main.gguf', { exact: true })).toBeVisible();
       } else if (sectionTitle) {
         await expect(page.getByRole('heading', { name: sectionTitle, exact: true })).toBeVisible();
       }

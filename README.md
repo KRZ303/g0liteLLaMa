@@ -545,7 +545,7 @@ Inventory refreshes while open. Use **Rescan** to refresh immediately.
 Inventory includes unfamiliar formats and models without an installed runtime.
 Compatible models copied by hand or downloaded before ownership receipts remain available to New runner.
 Manage those files in the displayed folder. Library offers Delete for unchanged files with a matching download receipt.
-Open **Suggestions** for the built-in downloads.
+Open **Library → Suggestions** for the built-in downloads.
 Choose **Download from Hugging Face** to paste a repository or file link and select files.
 Downloads continue after navigation, reload, or window hide. Quitting the app cancels them.
 Nextcloud public-share URLs remain renderer-memory/per-download values, and
@@ -629,7 +629,7 @@ the core. Restarting the core clears the results.
 
 ### Run local decisions
 
-1. Download **Julia-1** in **Library → Models**.
+1. Download **Julia-1** in **Library → Suggestions**.
 2. Open **New runner** and launch Julia-1 with the **Decision** role.
 3. Open **Tools → Decisions** and select the running Decision runner.
 4. Enter a text or JSON state.

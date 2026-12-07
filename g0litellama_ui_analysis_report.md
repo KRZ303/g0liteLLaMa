@@ -102,13 +102,13 @@ The response view shows the status and returned data. Copied client examples use
 
 ## Library, Settings, and Setup
 
-Library Models opens on Inventory. It shows the active folder and its files, including models without a compatible runtime.
-Rescan updates the list immediately. Grouped entries expose their member files.
-Suggestions holds the built-in downloads, including Julia-1.
+Library has one row of tabs for Models, Suggestions, and Runtimes.
+Models shows files in the active folder, including those without a compatible runtime. Rescan refreshes the list immediately.
+Grouped entries expand in place. Filenames, paths, runner IDs, and diagnostics wrap within their columns as the window changes width.
+Suggestions holds the built-in downloads, including Julia-1. Both model tables keep row actions visible.
 Download from Hugging Face accepts a file or repository link and lets the user choose files.
-Library Runtimes shows installed
-candidates alongside backend state, evidence, Probe, and Override. A runtime
-removal asks for confirmation.
+Runtimes lists candidates and backends under each runtime heading. Dividers separate rows in the workspace.
+Each backend row shows its state, evidence, and available Probe and Override actions. Removing a runtime requires confirmation.
 The llama.cpp row shows the stable version and build tag together, such as
 `v1.1.0 (b12774)`. LiteRT-LM shows its package version.
 
@@ -167,7 +167,11 @@ WebKit rendered the gate at 1280×820 and the workspace at 1360×880 CSS pixels,
 The WebKit view filled the borderless AppKit window. Each capture shows the themed border across all four outer edges.
 [Desktop frame and scrollbar captures](docs/screenshots/current/README.md#december-7-desktop-frame-and-scrollbars)
 
-The December 7 captures show Inventory, Suggestions, a Hugging Face file selection, New runner, API explorer, and expanded Logs.
+The December 7 Library captures show Models, Suggestions, and Runtimes at 1280×820 CSS pixels in a hidden macOS Wails development window.
+At that width and at 1440×900, the workspace and table fit long paths and runner IDs.
+[Library captures](docs/screenshots/current/README.md#december-7-library-resizing)
+
+The earlier December 7 captures show a Hugging Face file selection, New runner, API explorer, and expanded Logs.
 A hidden macOS arm64 Wails development window rendered them at 1441×867 CSS pixels and 2× scale.
 The display measured 1512×982 logical pixels, with a 1453×949 usable area.
 The Hugging Face download used a public repository. API explorer reached the core and a disposable runner with scripted responses.

@@ -32,6 +32,7 @@ I tested the result on Windows on November 20. Claude reviewed WU-28 to WU-31 th
 | `/tools/decisions` | Tools, Decisions |  |
 | `/tools/benchmark` | Tools, Benchmark |  |
 | `/library/models` | Library, Models | /library opens this tab |
+| `/library/suggestions` | Library, Suggestions | Built-in model downloads |
 | `/library/runtimes` | Library, Runtimes |  |
 | `/settings/account` | Settings, Account and API key | /settings opens this section |
 | `/settings/storage` | Settings, Storage |  |
@@ -226,7 +227,7 @@ Notes:
 
 ### Library, Runtimes
 
-Everything about a runtime in its card.
+Each runtime section groups its candidates and backends.
 
 - Address: `/library/runtimes`
 - Replaces: The Runtimes section of Resources and the readiness sections of System.
@@ -234,22 +235,22 @@ Everything about a runtime in its card.
 Structure:
 
 - **Tabs**
-  - Models opens Inventory. Runtimes shows the installed candidate count.
+  - Models, Suggestions, and Runtimes share one tab row. Runtimes shows the installed candidate count.
 - **Hardware line**
   - CPU, core count, accelerators, NPU.
   - Details opens Settings, About this machine.
-- **Runtime card**
-  - One card for each runtime: llama.cpp and LiteRT-LM.
-  - A runtime with several candidates for this host lists each candidate in the card, with its own state and actions.
+- **Runtime section**
+  - LiteRT-LM and llama.cpp have separate headings in the workspace.
+  - Each candidate has a row with its state and actions. Long diagnostic paths wrap within the row.
   - Name, platform, and state: Installed, Not installed, or Unavailable with the reason.
   - The version beside the platform. llama.cpp shows the stable version and build tag, for example `v1.1.0 (b12774)`.
   - The recommended mark.
   - Install or Update, and Remove.
   - Select, when more than one candidate of the runtime is installed.
-  - The task progress and Cancel in the card.
+  - Task progress and Cancel on the candidate row.
   - A missing prerequisite with the action that resolves it.
-  - The LiteRT-LM card shows the `uv` state.
-- **Backend row, inside the card**
+  - The LiteRT-LM heading shows the `uv` state.
+- **Backend rows**
   - Backend name and effective state.
   - The detected state and the probe result in words.
   - Evidence and recovery expands the reason, sources, and diagnostic messages.
@@ -261,17 +262,18 @@ Structure:
 
 Notes:
 
-- `LR-1` (moved) A one-line hardware summary sits where it explains readiness. The full inventory is in Settings.
-- `LR-2` (moved) The backend readiness matrix moves from System into the runtime it belongs to. One runtime card answers "is it installed" and "which backends work".
+- `LR-1` (moved) The hardware summary wraps to the available width. The full inventory is in Settings.
+- `LR-2` (moved) Each runtime section shows its install state and which backends work.
 - `LR-3` (renamed) Override on each backend row, and Probe on each row that the core can probe. Today that is LiteRT-LM CPU and GPU. The Override menu has three entries: Use detected state, Force on, Force off. Each has one line that says what it does. They replace "Disable", "Enable with warning", "Clear override" and "Run and mark failed".
 - `LR-4` (kept) Install acts here, as today. A missing prerequisite shows what to do about it. The recommended mark comes from WU-23.
 - `LR-5` (removed) The summary cards Ready, Needs evidence and Blocked, and the second runtime list on System.
 
-### Library, Models
+### Library, Models and Suggestions
 
-Inventory lists the files in the active model folder. Suggestions lists the built-in downloads.
+Models lists the files in the active model folder. Suggestions lists the built-in downloads.
+The filters and table sit directly in the workspace. The model and state columns resize with the window.
 
-- Address: `/library/models`
+- Models opens at `/library/models`. Suggestions opens at `/library/suggestions`.
 - Replaces: The Models section of Resources.
 
 Structure:
@@ -280,6 +282,7 @@ Structure:
   - Show the effective folder, a link to Storage, and Rescan. Refresh while visible.
   - Include local models with unknown formats or no compatible runtime. Show file paths and sizes.
   - Expand a grouped model to see its files.
+  - Wrap long names, file paths, runner IDs, and diagnostics. Keep the action column visible at the minimum desktop width.
 - **Download from Hugging Face**
   - Resolve a model repository or file link. Select files at the resolved revision and follow the download task.
 - **Suggestions**
@@ -491,7 +494,7 @@ Each section and frame part of today has one line.
 | `M-09` | Frame: Drawer: Durable Activity and task cards | Activity panel, Tasks and events | moved |
 | `M-10` | Frame: Drawer: Raw logs | Activity panel, Logs, for all sources | moved |
 | `M-11` | Frame: Command palette | Stays. Gains New runner, Account, Embeddings, Rerank, Benchmark. A task entry opens the Activity panel. The selected runner keeps Start, Stop, and Restart (`F-10`) | kept |
-| `M-12` | Dashboard: This machine | Library, Runtimes (one line) and Settings, About (full) | moved |
+| `M-12` | Dashboard: This machine | Library, Runtimes (summary) and Settings, About (full) | moved |
 | `M-13` | Dashboard: llama.cpp and LiteRT-LM tiles | Library, Runtimes | moved |
 | `M-14` | Dashboard: Role rows: runtime and model pickers, Start, Use, two clear buttons | Runners, API routes: one runner picker per role | merged |
 | `M-15` | Dashboard: Runners header: Launch and Install per runtime | One New runner button | merged |
@@ -516,7 +519,7 @@ Each section and frame part of today has one line.
 | `M-34` | System: Account | Settings, Account and API key, and the account menu | moved |
 | `M-35` | System: Summary cards | Removed | removed |
 | `M-36` | System: Hardware inventory | Settings, About this machine | moved |
-| `M-37` | System: Backend readiness matrix | Library, Runtimes, inside each runtime card | moved |
+| `M-37` | System: Backend readiness matrix | Library, Runtimes, under each runtime heading | moved |
 | `M-38` | System: Backend probes | A Probe button on each backend row that the core can probe | moved |
 | `M-39` | System: Runtime and persistence paths | Settings, Storage and About | merged |
 | `M-40` | System: Maintenance and Factory Reset | Settings, Maintenance | moved |
@@ -621,7 +624,7 @@ The counts for the target are a design intent. They are not measured.
 - Today: 5 steps, 3 places, 2 changes of place.
 - Target: 3 steps, 2 places, 1 changes of place.
 
-1. Library: Library, Runtimes: each backend row of the runtime card shows its state.
+1. Open Library, Runtimes. Each backend row shows its state.
 2. Library: Press Probe on the row, where the core can probe that backend. Optional: Override.
 3. Runners: New runner: pick the backend.
 
@@ -687,7 +690,7 @@ I accepted all six on November 19.
 - `D-3` **Is launching a panel or a page?** A full page at `/runners/new` keeps the draft and the originating workspace.
 - `D-4` **One Tools page or three rail items?** One destination with three tabs and three URLs.
   - Not chosen: Embeddings, Rerank and Benchmark as rail items. The rail grows to seven for tools that are used rarely.
-- `D-5` **Where does backend readiness live?** Inside each runtime card in Library.
+- `D-5` **Where does backend readiness live?** Under each runtime heading in Library.
   - Not chosen: A separate Readiness tab in Library. It keeps the matrix view and keeps the split between a runtime and its backends.
 - `D-6` **Does the global inspector survive?** No. Its three blocks are a page name, a connection check and a colour legend.
   - Not chosen: Keep the panel and give it real content, such as the selected runner. The runner detail panel already does that job.
